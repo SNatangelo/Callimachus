@@ -67,7 +67,8 @@ def test_the_home_itself_is_never_opened_to_chrome(linux_home, line):
 
 
 @pytest.mark.parametrize("value", ["$HOME/Downloads/..", "$HOME/..", "$HOME/../..", "/"])
-def test_a_folder_holding_the_home_is_never_opened_to_chrome(linux_home, value):
+def test_a_folder_holding_the_home_is_never_opened_to_chrome(linux_home, monkeypatch, value):
+    monkeypatch.chdir(linux_home)  # on Windows "/" is the root of the current drive
     (linux_home / "Downloads").mkdir()
     _user_dirs(linux_home, f'XDG_DOWNLOAD_DIR="{value}"')
 

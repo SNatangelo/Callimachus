@@ -328,8 +328,9 @@ def test_an_id_given_to_a_later_process_does_not_hide_the_end():
     own = process_start(os.getpid())
     assert not process_has_gone(os.getpid(), own)
     assert process_has_gone(os.getpid(), own[:-1] + str((int(own[-1]) + 1) % 10))
-    if os.name == "nt":  # the system: may not be opened, yet lives
-        assert not process_has_gone(4, own)
+    # The system lives, and only an administrator may open it to read its start.
+    if os.name == "nt":
+        assert not process_has_gone(4, process_start(4) or own)
 
 
 def test_a_session_without_a_recent_sign_of_life_does_not_keep_the_run(run_dir):
