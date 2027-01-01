@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import tarfile
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -521,6 +522,55 @@ def test_qt_documents_use_pinned_series_and_reject_wrong_version(
     assert NOTICES._qt_gfdl_source().endswith(
         f"v{NOTICES._qt_version()}/LICENSES/GFDL-1.3-no-invariants-only.txt"
     )
+
+
+class _CutShort(io.BytesIO):
+    def read(self, *_args):
+        raise TimeoutError("The read operation timed out")
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://example.test/notice", code, "error", None, None)
+
+
+def _serve(monkeypatch, answers):
+    """Let each request meet the next answer; return the pauses between them."""
+    pauses = []
+
+    def fetch(_url, **_kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(NOTICES.urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(NOTICES.time, "sleep", pauses.append)
+    return pauses
+
+
+def test_a_notice_is_asked_again_when_the_connection_fails(monkeypatch):
+    answers = [
+        _CutShort(), ConnectionResetError(104, "Connection reset by peer"),
+        urllib.error.URLError("no route"), _http_error(503), io.BytesIO(b"licence"),
+    ]
+    pauses = _serve(monkeypatch, answers)
+    assert NOTICES._download("https://example.test/notice") == b"licence"
+    assert pauses == list(NOTICES.DOWNLOAD_PAUSES)
+    assert not answers
+
+
+def test_a_notice_that_never_arrives_stops_the_build(monkeypatch):
+    pauses = _serve(monkeypatch, [_CutShort() for _ in range(5)])
+    with pytest.raises(TimeoutError):
+        NOTICES._download("https://example.test/notice")
+    assert pauses == list(NOTICES.DOWNLOAD_PAUSES)
+
+
+def test_a_missing_notice_is_not_asked_again(monkeypatch):
+    pauses = _serve(monkeypatch, [_http_error(404)])
+    with pytest.raises(urllib.error.HTTPError):
+        NOTICES._download("https://example.test/notice")
+    assert pauses == []
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])

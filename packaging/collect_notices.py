@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.metadata as metadata
 import ast
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -15,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -32,6 +35,10 @@ QT_TERMS = {
     "GPL-2.0-only.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
     "Qt-GPL-exception-1.0.txt": "40678d338ce53cd93f8b22b281a2ecbcaa3ee65ce60b25ffb0c462b0530846b2",
 }
+# Seconds to wait before each new attempt at a notice that did not arrive.
+DOWNLOAD_PAUSES = (5, 15, 30, 60)
+
+
 def _qt_version(platform: str | None = None) -> str:
     return "6.12.1"
 
@@ -165,9 +172,28 @@ def _notice_files(distribution: metadata.Distribution) -> list[tuple[Path, Path]
     return candidates
 
 
+def _download(url: str) -> bytes:
+    """Read a notice, trying again when the connection or the server fails.
+
+    Only transport failures are repeated. A page that does not exist fails at
+    once, and every caller still checks the text it receives.
+    """
+    for pause in (*DOWNLOAD_PAUSES, None):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:
+            refused = (isinstance(error, urllib.error.HTTPError)
+                       and error.code < 500 and error.code not in (408, 429))
+            if refused or pause is None:
+                raise
+            print(f"notice download failed, next attempt in {pause} s: {url}: {error}", flush=True)
+            time.sleep(pause)
+    raise AssertionError("unreachable")
+
+
 def _download_checked(url: str, expected_hash: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=30) as response:
-        body = response.read()
+    body = _download(url)
     if hashlib.sha256(body).hexdigest() != expected_hash:
         raise RuntimeError(f"license text checksum mismatch: {url}")
     return body
@@ -204,8 +230,7 @@ def _python_license() -> tuple[bytes, str]:
                 if b"PYTHON SOFTWARE FOUNDATION LICENSE" in body.upper():
                     return body, str(candidate)
     url = f"https://raw.githubusercontent.com/python/cpython/v{version}/LICENSE"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        body = response.read()
+    body = _download(url)
     if b"PYTHON SOFTWARE FOUNDATION LICENSE" not in body.upper():
         raise RuntimeError(f"Python {version} license text is missing or unexpected: {url}")
     return body, url
@@ -541,8 +566,7 @@ def _fetch_qt_document(filename: str) -> bytes:
     if not re.fullmatch(r"[a-z0-9-]+\.html", filename):
         raise RuntimeError(f"unexpected Qt attribution path: {filename}")
     qt_version = _qt_version()
-    with urllib.request.urlopen(_qt_doc_source() + filename, timeout=30) as response:
-        body = response.read()
+    body = _download(_qt_doc_source() + filename)
     if f"Qt {qt_version}".encode("ascii") not in body or b"<h1" not in body:
         raise RuntimeError(f"Qt attribution page is not for {qt_version}: {filename}")
     return body
@@ -572,15 +596,14 @@ def add_qt_attributions(destination: Path, analysis_toc: Path) -> None:
         )
     if not pages or "qt-core" not in sections:
         raise RuntimeError("Qt attribution index did not identify the bundled modules")
-    with urllib.request.urlopen(_qt_gfdl_source(), timeout=30) as response:
-        gfdl = response.read()
+    gfdl = _download(_qt_gfdl_source())
     if b"GNU Free Documentation License" not in gfdl:
         raise RuntimeError("Qt documentation license text is missing")
     target = destination / "Qt-PySide6" / "attributions"
     target.mkdir(parents=True)
     (target / "licenses-used-in-qt.html").write_bytes(index_body)
     (target / "GFDL-1.3-no-invariants-only.txt").write_bytes(gfdl)
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         documents = list(executor.map(_fetch_qt_document, sorted(pages)))
     hashes = {}
     for filename, body in zip(sorted(pages), documents):
