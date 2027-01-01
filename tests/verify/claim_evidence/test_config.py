@@ -27,8 +27,6 @@ TYPESAFE_CAPABILITY = {
     "confidence_env": "TYPESAFE_MIN_CONFIDENCE",
     "policy_id": "typesafe-citation-confidence-v1",
     "pinned_model_pattern": r"jev-\d+\.\d+\.\d+",
-    "jury1_context_mode": "extractive_rag",
-    "jury1_context_help": "Configure deterministic extractive context.",
     "provider_label": "TypeSafe",
 }
 
@@ -56,29 +54,7 @@ def test_role_selectors_reject_unknown_tagged_model_ids(selector):
         )
 
 
-def test_typesafe_accepts_pinned_jev_for_extractive_rag_jury1():
-    config = resolve_config(
-        {
-            "CITATION_VERIFIER_VERIFY_BACKENDS": "typesafe",
-            "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "extractive_rag",
-            "CITATION_VERIFIER_MAX_SOURCE_CHARS": "10000",
-            "CITATION_VERIFIER_VERIFY_JURY2_LEVEL": "off",
-            "TYPESAFE_API_KEY": "test-secret",
-            "TYPESAFE_MODEL": "jev-1.13.0",
-            "TYPESAFE_MIN_CONFIDENCE": "0.8",
-        },
-        (ProviderEnvSpec("typesafe", "TYPESAFE_API_KEY", "TYPESAFE_MODEL", claim_evidence_capabilities=TYPESAFE_CAPABILITY),),
-        run_id="run-1",
-    )
-
-    assert config.providers[0].models == ("jev-1.13.0",)
-    assert config.providers[0].lanes[0].jury1_eligible is True
-    assert config.provider_confidence_threshold == 0.8
-    assert config.confidence_policy_id == "typesafe-citation-confidence-v1"
-    assert config.snapshot()["confidence_policy_id"] == "typesafe-citation-confidence-v1"
-
-
-def test_typesafe_jury1_rejects_non_rag_context_but_jury2_only_accepts_it():
+def test_typesafe_cannot_serve_jury1_under_any_context_mode_but_jury2_only_accepts_it():
     typesafe_env = {
         "TYPESAFE_API_KEY": "test-secret",
         "TYPESAFE_MODEL": "jev-1.13.0",
@@ -87,23 +63,19 @@ def test_typesafe_jury1_rejects_non_rag_context_but_jury2_only_accepts_it():
     typesafe_spec = ProviderEnvSpec(
         "typesafe", "TYPESAFE_API_KEY", "TYPESAFE_MODEL", claim_evidence_capabilities=TYPESAFE_CAPABILITY
     )
-    with pytest.raises(
-        ConfigError,
-        match=(
-            "TypeSafe Jury1 requires extractive_rag context. "
-            "Configure deterministic extractive context"
-        ),
-    ):
-        resolve_config(
-            {
-                **typesafe_env,
-                "CITATION_VERIFIER_VERIFY_BACKENDS": "typesafe",
-                "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "full_text",
-                "CITATION_VERIFIER_VERIFY_JURY2_LEVEL": "off",
-            },
-            (typesafe_spec,),
-            run_id="run-1",
-        )
+    for context_mode in ("full_text", "extractive_rag"):
+        with pytest.raises(ConfigError, match="TypeSafe cannot serve Jury1"):
+            resolve_config(
+                {
+                    **typesafe_env,
+                    "CITATION_VERIFIER_VERIFY_BACKENDS": "typesafe",
+                    "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": context_mode,
+                    "CITATION_VERIFIER_MAX_SOURCE_CHARS": "10000",
+                    "CITATION_VERIFIER_VERIFY_JURY2_LEVEL": "off",
+                },
+                (typesafe_spec,),
+                run_id="run-1",
+            )
 
     config = resolve_config(
         {
@@ -125,6 +97,8 @@ def test_typesafe_jury1_rejects_non_rag_context_but_jury2_only_accepts_it():
     typesafe_lane = config.providers[1].lanes[0]
     assert typesafe_lane.jury1_eligible is False
     assert typesafe_lane.jury2_eligible is True
+    assert config.provider_confidence_threshold == 0.8
+    assert config.confidence_policy_id == "typesafe-citation-confidence-v1"
 
 
 def test_common_config_has_no_typesafe_dependency_when_backend_is_absent():
@@ -360,17 +334,17 @@ def test_environment_and_failure_taxonomies_are_frozen():
     )
     assert MECHANICAL_REJECTION_CAUSES == {
         "schema_invalid", "evidence_cardinality_invalid", "grounding_invalid", "provenance_invalid",
-        "stage_disagreement",
     }
     assert TECHNICAL_FAILURE_CAUSES == {
         "rate_limited", "credential_invalid", "lane_unavailable", "timeout", "transport", "provider_failure",
+        "context_window_exceeded",
     }
     assert EXHAUSTION_CAUSES == {
         "jury1_technical", "jury1_guard", "jury2_technical", "no_consensus", "jury2_rejected",
     }
 
 
-def test_context_settings_require_limit_only_when_rag_can_be_selected():
+def test_context_settings_default_limit_only_when_rag_is_required():
     assert resolve_context_settings({}).profile == "large"
     settings = resolve_context_settings(
         {
@@ -379,18 +353,45 @@ def test_context_settings_require_limit_only_when_rag_can_be_selected():
         }
     )
     assert settings.max_source_chars == 12000
-    with pytest.raises(ConfigError, match="requires CITATION_VERIFIER_MAX_SOURCE_CHARS"):
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_CONTEXT_PROFILE": "small"}
+    ).max_source_chars == 12000
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_CONTEXT_PROFILE": "medium"}
+    ).max_source_chars == 60000
+    # Explicit extractive_rag with the large profile uses the medium budget.
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "extractive_rag"}
+    ).max_source_chars == 60000
+    # Blank (not just absent) behaves like absent.
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_CONTEXT_PROFILE": "small",
+         "CITATION_VERIFIER_MAX_SOURCE_CHARS": ""}
+    ).max_source_chars == 12000
+    # An explicit valid value always wins over the profile default.
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_CONTEXT_PROFILE": "small",
+         "CITATION_VERIFIER_MAX_SOURCE_CHARS": "5000"}
+    ).max_source_chars == 5000
+    # Large auto and full_text stay unbounded.
+    assert resolve_context_settings({}).max_source_chars is None
+    assert resolve_context_settings(
+        {"CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "full_text",
+         "CITATION_VERIFIER_CONTEXT_PROFILE": "small"}
+    ).max_source_chars is None
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "1.5", "abc", " 100", "100 "])
+def test_context_settings_invalid_explicit_limit_still_fails_closed(raw):
+    with pytest.raises(ConfigError):
         resolve_context_settings(
-            {"CITATION_VERIFIER_CONTEXT_PROFILE": "small"}
-        )
-    with pytest.raises(ConfigError, match="requires CITATION_VERIFIER_MAX_SOURCE_CHARS"):
-        resolve_context_settings(
-            {"CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "extractive_rag"}
+            {"CITATION_VERIFIER_CONTEXT_PROFILE": "small",
+             "CITATION_VERIFIER_MAX_SOURCE_CHARS": raw}
         )
 
 
 def test_final_contract_and_outcomes_are_current():
-    assert CONTRACT_ID == "verify-claim-evidence-v10"
+    assert CONTRACT_ID == "verify-claim-evidence-v11"
     assert VALID_OUTCOMES < CLAIM_EVIDENCE_OUTCOMES
 
 

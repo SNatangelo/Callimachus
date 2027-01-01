@@ -10,7 +10,8 @@ from html.parser import HTMLParser
 import re
 from urllib.parse import urljoin, urlsplit
 
-from ._issue_common import coordinate, target_status, text_key
+from ._issue_common import coordinate, has_supplement_locator, target_status, text_key
+from ..word_lists import record_list, word_list
 
 
 ISSUE_ATTESTATION = {
@@ -27,23 +28,10 @@ _VOID_TAGS = frozenset({
 # A route is evidence only for journals explicitly checked here.  Adding a
 # Springer title requires its canonical title, accepted citation aliases and
 # registered ISSNs to be reviewed together; this is not a publisher-wide claim.
-_JOURNALS = ({
-    "title": "Intensive Care Medicine",
-    "journal_id": "134",
-    "aliases": frozenset({
-        text_key("Intensive Care Medicine"), text_key("Intensive Care Med"),
-        text_key("Intensiv Care Med"),
-    }),
-    "issns": frozenset({"0342-4642", "1432-1238"}),
-}, {
-    "title": "Journal of Clinical Monitoring and Computing",
-    "journal_id": "10877",
-    "aliases": frozenset({
-        text_key("Journal of Clinical Monitoring and Computing"),
-        text_key("J Clin Monit Comput"),
-    }),
-    "issns": frozenset({"1387-1307", "1573-2614"}),
-})
+_JOURNALS = tuple(
+    {**record, "aliases": frozenset(map(text_key, record["aliases"])), "issns": frozenset(record["issns"])}
+    for record in record_list("curated_records", "springerlink_journals", ("title", "journal_id", "aliases", "issns"))
+)
 
 
 class _IssuePage(HTMLParser):
@@ -107,7 +95,9 @@ class _IssuePage(HTMLParser):
             self._card_depth -= 1
             if self._card_depth == 0:
                 title = " ".join("".join(self._title).split())
-                author = " ".join("".join(self._authors).split()) or None
+                # Author nodes are separate text runs; joining them with a
+                # space keeps adjacent names ("Rhodes A", "Evans L") apart.
+                author = " ".join(" ".join(self._authors).split()) or None
                 if not title or not self._url:
                     raise ValueError("SpringerLink article card lacks title or URL")
                 self.cards.append({"title": title, "url": self._url, "first_author": author})
@@ -137,6 +127,7 @@ def supports_issue_attestation(ref: dict) -> bool:
         and _journal(ref) is not None
         and str(coordinate(ref, "volume") or "").isdigit()
         and str(coordinate(ref, "issue") or "").isdigit()
+        and not has_supplement_locator(ref)
     )
 
 
@@ -162,7 +153,7 @@ def _members(body: str, *, journal: dict, volume: str, issue: str, url: str) -> 
     )
     if (
         len(count_matches) != 1 or parser.paged or issue_identity is None
-        or any(word in text.casefold() for word in ("access denied", "verify you are human", "captcha"))
+        or any(word in text.casefold() for word in word_list("web_pages", "springer_refusal_phrases"))
     ):
         raise ValueError("SpringerLink issue page is not a complete static TOC")
     declared = int(count_matches[0])

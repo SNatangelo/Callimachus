@@ -7,6 +7,7 @@ import urllib.parse
 
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends._chat_transport import (
+    incomplete_reply_error,
     credential_value,
     get_json_post,
     llm_timeout,
@@ -41,8 +42,16 @@ def _call_gemini_api(system: str, user: str, model: str, max_tokens: int = 1500)
         {"Content-Type": "application/json", "x-goog-api-key": key},
         timeout=llm_timeout(),
     )
+    block_reason = (data.get("promptFeedback") or {}).get("blockReason")
+    if block_reason:
+        raise incomplete_reply_error("gemini", block_reason)
     texts = []
     for cand in data.get("candidates", []):
+        finish = (cand or {}).get("finishReason")
+        # Anything but a normal stop (MAX_TOKENS, SAFETY, RECITATION, ...)
+        # means the candidate is cut or withheld.
+        if finish not in (None, "STOP", "FINISH_REASON_UNSPECIFIED"):
+            raise incomplete_reply_error("gemini", finish)
         parts = (((cand or {}).get("content") or {}).get("parts") or [])
         for part in parts:
             if isinstance(part.get("text"), str):

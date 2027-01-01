@@ -6,7 +6,7 @@ Callimachus uses several kinds of credentials, but they do not have the same pur
 
 | Need | Credential | How it is obtained | Where it belongs |
 |---|---|---|---|
-| Make report approval externally verifiable | HMAC signing key | Generate it locally once | A protected file exposed only to the trusted Stop hook or CI gate |
+| Make report approval externally verifiable | HMAC signing key | Generate it locally once | A protected file for the CI gate; a Stop hook's copy protects only where the agent's tools are denied it (the hook runs as the agent's user) |
 | Run Jury1/Jury2 through a credentialed HTTP LLM backend | LLM provider API key | Create it in that provider's official console | Compiled desktop: native OS vault; source: `.env` or a process/CI secret |
 | Improve source resolution or retrieval | Resolver/content API key | Register with the relevant data service | Compiled desktop: native OS vault; source: `.env` or a process/CI secret; optional |
 | Run through `claude_cli`, `codex_cli`, or `gemini_cli` | Existing CLI login | Sign in with the installed CLI | The CLI's own credential store; no API key is copied into `.env` |
@@ -16,7 +16,7 @@ Do not use an LLM API key as the signing key. For external report approval, do n
 
 ## Compiled desktop credentials
 
-In 2.0, saved API keys, tokens and passwords go to Windows Credential Manager,
+In the compiled desktop app, saved API keys, tokens and passwords go to Windows Credential Manager,
 macOS Keychain or Linux Secret Service. Non-secret endpoints, model selections
 and contact/settings values go to per-user `settings.conf`; the read-only
 inventory is `settings.defaults`. Native vault access has no plaintext fallback.
@@ -125,7 +125,7 @@ sudo python3 -c 'from core.app.commands.configure import generate_key; print(gen
 sudo chmod 600 /etc/citation-verifier/signing.key
 ```
 
-The helper retains an existing key rather than rotating it. This example assumes the trusted gate can read a root-owned file; use ownership for the dedicated trusted service account when it runs as another user.
+The helper retains an existing key rather than rotating it. This example assumes the trusted gate can read a root-owned file; use ownership for the dedicated trusted service account when it runs as another user. A Claude Code Stop hook runs as the agent's user, so it cannot read this file: this boundary is for CI or a service account.
 
 ### Check the key without disclosing it
 
@@ -157,6 +157,19 @@ The preferred arrangement is:
 constrained run process     -> cannot read the key
 trusted Stop hook / CI gate -> can read the key and verify or seal the report
 ```
+
+The Claude Code Stop hook enforces its side of this: it runs only the `run.py` of its own
+installation and hands it the key only when nothing in or above that installation, nor the
+hook's interpreter and its import path, is owned or writable by the agent's user, and the
+hook itself runs with `-E -s`. When it cannot show that, as in a checkout the agent owns or
+on native Windows, it blocks instead of signing.
+
+The Stop hook is not a separate identity, though: Claude Code runs it as the agent's own OS
+user. It cannot read a key only root can read, and whatever key file it can read, the agent's
+tools can read too. A hook-readable key protects the signature only if the deployment denies
+the agent's tools that path (for example with Claude Code's sandbox and permission deny rules
+covering the key file). Otherwise the Stop hook's signature does not bind the agent, and CI,
+signing under an identity the agent does not have, is the signing boundary.
 
 Never place `CITATION_VERIFIER_SIGNING_KEY_FILE` or the inline `CITATION_VERIFIER_SIGNING_KEY` in:
 
@@ -330,7 +343,7 @@ Publisher selection is deterministic and data-driven. DOI prefixes and official 
 
 ## Store provider keys safely
 
-For compiled desktop 2.0, use the native-vault workflow above. Copying its data
+For the compiled desktop app, use the native-vault workflow above. Copying its data
 directory does not copy the vault; `CALLIMACHUS_DATA_DIR` also selects a separate
 vault profile. Settings backups can contain credentials in plaintext unless
 password encryption is selected.

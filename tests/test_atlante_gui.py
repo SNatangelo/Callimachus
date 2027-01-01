@@ -9,22 +9,6 @@ import time
 
 import pytest
 
-from core.gui.atlante import filtered_source_page, matches_source, settings_category
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 def test_operational_resume_targets_displayed_run_and_keeps_latest_on_startup(qt):
     from core.gui.desktop import create_desktop_window
@@ -66,30 +50,10 @@ def _until(app, predicate):
     assert predicate()
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_runtime_action_layout_items_are_invalidated_when_new_analysis_moves(qt):
     import shiboken6
     from core.gui.desktop import create_desktop_window, load_translations
-    from core.gui.atlante import refresh_source_filters, update_analysis
+    from core.gui.presentation.desktop_layout import refresh_source_filters, update_analysis
     from PySide6 import QtWidgets
 
     window = create_desktop_window()
@@ -105,17 +69,18 @@ def test_runtime_action_layout_items_are_invalidated_when_new_analysis_moves(qt)
         update_analysis(window, text)
 
         assert not shiboken6.isValid(old_item)
-        assert footer.indexOf(button) == -1
-        assert actions.indexOf(button) >= 0
+        # Completed run: still re-created in the footer, now leftmost.
+        assert footer.indexOf(button) == 0
+        assert actions.indexOf(button) == -1
         assert shiboken6.isValid(button)
-        assert button.parentWidget() is actions.parentWidget()
+        assert button.parentWidget() is footer.parentWidget()
         refresh_source_filters(window, QtWidgets, text)
         assert set(window._atlas_filter_actions) == {
-            "supports", "partial", "contradicts", "related", "off_topic",
+            "supports", "uncertain", "partial", "contradicts", "related", "off_topic",
             "non_decidable", "technical",
         }
 
-        old_item = actions.itemAt(actions.indexOf(button))
+        old_item = footer.itemAt(footer.indexOf(button))
         window._current_report_path = lambda: None
         update_analysis(window, text)
 
@@ -134,10 +99,10 @@ def test_runtime_action_layout_items_are_invalidated_when_new_analysis_moves(qt)
 
 def test_install_analysis_invalidates_moved_legacy_card_items(qt, monkeypatch):
     import shiboken6
-    from core.gui import atlante
+    from core.gui.presentation import desktop_layout
     from core.gui.desktop import create_desktop_window
 
-    original_install_analysis = atlante.install_analysis
+    original_install_analysis = desktop_layout.install_analysis
 
     def capture_legacy_items(window, tab, source_pane, QtCore, QtWidgets, text):
         legacy_card = window.paper_drop.parentWidget()
@@ -164,15 +129,9 @@ def test_install_analysis_invalidates_moved_legacy_card_items(qt, monkeypatch):
         assert moved_items
         assert all(not shiboken6.isValid(item) for item in moved_items)
 
-    monkeypatch.setattr(atlante, "install_analysis", capture_legacy_items)
+    monkeypatch.setattr(desktop_layout, "install_analysis", capture_legacy_items)
     window = create_desktop_window()
     window.close()
-
-
-
-
-
-
 
 
 def test_library_pages_are_bounded_and_late_results_cannot_repopulate_departed_view(qt):
@@ -201,14 +160,6 @@ def test_library_pages_are_bounded_and_late_results_cannot_repopulate_departed_v
         assert window._cache_rows == [] and window.cache_table.rowCount() == 0
     finally:
         release.set(); window.close()
-
-
-
-
-
-
-
-
 
 
 def test_failed_library_page_leaves_loading_and_offers_retry(qt):
@@ -272,8 +223,6 @@ def test_a_discovered_single_model_does_not_select_itself(qt):
         window.close()
 
 
-
-
 def test_options_apply_commits_staged_values_and_cancel_keeps_current_values(qt):
     from core.gui.desktop import create_desktop_window
     from PySide6 import QtWidgets
@@ -298,8 +247,6 @@ def test_options_apply_commits_staged_values_and_cancel_keeps_current_values(qt)
         assert window.skip_parse_review.isChecked()
     finally:
         window.close()
-
-
 
 
 def test_leaving_analysis_closes_details_and_discards_pending_full_content(qt):
@@ -331,15 +278,3 @@ def test_leaving_analysis_closes_details_and_discards_pending_full_content(qt):
     finally:
         release.set()
         window.close()
-
-
-
-
-
-
-
-
-
-
-
-

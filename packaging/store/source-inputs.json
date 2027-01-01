@@ -118,7 +118,7 @@
       "sha256": "fa240dbf262be053f3898006d502d514936c818e422afdcf33921c63bed9bf2e",
       "size_bytes": 85055,
       "origin": "pinned upstream source archive",
-      "upstream_url": "https://github.com/yaml/libyaml/releases/download/0.2.5/yaml-0.2.5.tar.gz"
+      "upstream_url": "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz"
     },
     {
       "path": "sources/numpy-2.5.3.tar.gz",

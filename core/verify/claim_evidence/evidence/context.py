@@ -36,6 +36,12 @@ class EffectiveContext:
     def snapshot(self) -> dict[str, Any]:
         return {"mode": self.mode, "budget": self.budget, "text": self.text, "source_hash": self.source_hash, "context_hash": self.context_hash, "retrieval_algorithm": self.retrieval_algorithm, "retrieval_config": dict(self.retrieval_config), "ranges": [{"span_id": item.span_id, "raw_start": item.raw_start, "raw_end": item.raw_end, "text": item.text} for item in self.ranges]}
 
+    def visible_raw_ranges(self) -> tuple[tuple[int, int], ...]:
+        """Exact source ranges shown to a jury: the whole source, or each retrieved range."""
+        if self.mode == "full_text":
+            return ((0, len(self.text)),)
+        return tuple((item.raw_start, item.raw_end) for item in self.ranges)
+
 
 def _hash(value: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -78,7 +84,11 @@ def _body(mode: str, budget: int, text: str, source_hash: str, algorithm: str | 
 def _freeze(source_text: str, mode: str, budget: int, algorithm: str | None, config: tuple[tuple[str, str | int | bool], ...], ranges: tuple[RetrievedRange, ...]) -> EffectiveContext:
     text = source_text if mode == "full_text" else "\n\n".join(item.text for item in ranges)
     if len(text) > budget:
-        raise ContextError("effective context exceeds its frozen budget")
+        raise ContextError(
+            f"effective context has {len(text)} characters and exceeds its "
+            f"frozen budget of {budget} characters "
+            "(CITATION_VERIFIER_MAX_SOURCE_CHARS); it is never truncated to fit"
+        )
     source_hash = source_text_hash(source_text)
     body = _body(mode, budget, text, source_hash, algorithm, config, ranges)
     return EffectiveContext(mode, budget, text, source_hash, _hash(body), algorithm, config, ranges)

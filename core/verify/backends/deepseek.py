@@ -5,7 +5,9 @@
 import os
 
 from core.verify.backends._chat_transport import (
+    chat_completion_text,
     credential_value,
+    deepseek_json_model,
     get_json_post,
     llm_timeout,
     openai_reasoning_fields,
@@ -32,7 +34,7 @@ def _call_deepseek_api(
     if not key:
         raise RuntimeError(f"{ENV_DEEPSEEK_KEY} not set - cannot use the DeepSeek backend")
     resolved = resolve_model(model, ENV_DEEPSEEK_MODEL)
-    deepseek_json = resolved.lower().startswith("deepseek-v4-")
+    deepseek_json = deepseek_json_model(resolved)
     data = get_json_post()(
         f"{DEEPSEEK_BASE_URL}/chat/completions",
         {
@@ -53,11 +55,7 @@ def _call_deepseek_api(
         },
         timeout=llm_timeout(),
     )
-    choices = data.get("choices") or []
-    if choices:
-        message = choices[0].get("message") or {}
-        return (message.get("content") or "").strip()
-    return ""
+    return chat_completion_text(data, "deepseek")
 
 
 register(BackendSpec(

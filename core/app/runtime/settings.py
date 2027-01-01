@@ -21,6 +21,7 @@ from core.fetch.transport.http_headers import (
 from core.infra import startup_preflight as _startup_preflight
 from core.infra.integrity import signing as _signing
 from core.invocation import run_command
+from core.shared.child_window import child_window_flags
 
 PKG_DIR = str(resource_root())
 PHASES = [
@@ -65,14 +66,34 @@ _MODEL_SUGGESTIONS = {
 }
 ACTION_REQUIRED = 10
 GATE_FAILED = 20
+# Verify stopped in order because a typed provider rate limit excluded every
+# model admitted for one jury role. Open pairs stay resumable.
+PROVIDER_RATE_LIMITED = 22
 
 # A second resume on the same run found the run lock already held and exited
 # instead of racing the first process.
 RUN_LOCKED = 3
+# A driver that ended without closing its session keeps the run this long after
+# its last sign of life.
+DRIVER_LEASE_STALE_SECONDS = 120
+# How long a session this computer's clock cannot judge is watched before it
+# counts as silent: four heartbeats, so that a late one or two do not matter.
+DRIVER_WATCH_SECONDS = 60
+# This driver lost its run to another process (after a long sleep, or from
+# another computer) and stopped without writing to it again.
+RUN_TAKEN_OVER = 4
 
 _ACTIVE_PROGRESS_PHASE: ContextVar[str | None] = ContextVar(
     "callimachus_progress_phase", default=None
 )
+
+
+def unsupported_accuracy_message(accuracy) -> str:
+    """Explain a stored accuracy regime that this version no longer supports."""
+    return (
+        "the run was created with an accuracy regime this version no longer "
+        f"supports ({accuracy!r}); start a new run"
+    )
 
 
 def _model_suggestions_for(backend):
@@ -148,10 +169,6 @@ def _resolve_worker_count(st: dict | None = None, environ=None, total: int | Non
     return _fetch_worker_count(environ)
 
 
-def _blocking_fetch_need_items(need, accuracy, refs=None):
-    return list(need)
-
-
 def _print_signing_status():
     """Tell the user up front whether this process can emit a trusted HMAC seal."""
     if _signing.key_present():
@@ -194,7 +211,17 @@ def _config_issues(args, accuracy, mailto, gbooks, key_rows=None):
             "fix": (f"Pass `--accuracy <maximum|maximum_fallback|standard|abstract|standard_web>` "
                     f"or set ${ENV_ACCURACY} in .env."),
         })
-    if not _signing.key_present():
+    try:
+        signing_key_present = _signing.key_present()
+    except _signing.SigningKeyError as exc:
+        signing_key_present = True   # configured: the report phase will refuse to seal
+        issues.append({
+            "code": "signing_key_unavailable",
+            "summary": f"{exc} — the report cannot be sealed",
+            "fix": (f"Point {_signing.ENV_KEY_FILE} at a readable, non-empty key file, "
+                    "or unset it."),
+        })
+    if not signing_key_present:
         issues.append({
             "code": "signing_missing",
             "summary": "trusted HMAC is not enabled in this process — reports have only a sha256 content seal",
@@ -265,5 +292,6 @@ def _module(args, capture=True):
     """Run `python run.py <...>` from the repo root. Returns (rc, stdout, stderr)."""
     cmd = application_argv(*args, source_root=PKG_DIR)
     cwd = str(user_data_root()) if is_frozen() else PKG_DIR
-    p = subprocess.run(cmd, cwd=cwd, capture_output=capture, text=True)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=capture, text=True,
+                       creationflags=child_window_flags() if capture else 0)
     return p.returncode, (p.stdout or ""), (p.stderr or "")

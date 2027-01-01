@@ -1,7 +1,7 @@
 # core/verify/claim_evidence/adapters/llm/answer_codec.py
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Canonical durable encoding for completed v9 claim-evidence answers."""
+"""Canonical durable encoding for completed claim-evidence answers."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from typing import Any, TypeAlias
 
 from ...application.ports import FatalDispatchError
 from ...domain.fingerprint import FINGERPRINT_VERSION, answer_fingerprint
-from ...domain.jury1_flow import (
+from ...domain.jury1_decisions import (
     ContraryGateDecision,
     ExplanationEvidenceDecision,
     FullSupportGateDecision,
+    OverclaimGateDecision,
     SupportGateDecision,
     TopicGateDecision,
 )
@@ -21,15 +22,17 @@ from ...domain.replies import (
     ContraryGateAnswer,
     ExplanationEvidenceAnswer,
     FullSupportGateAnswer,
+    OverclaimGateAnswer,
     Jury2Answer,
     SupportGateAnswer,
     TopicGateAnswer,
 )
-from ...domain.types import Jury2Decision, LogicalRequest
+from ...domain.types import Jury2Decision, Jury2PassageVerdict, LogicalRequest
 
 
 CompletedAnswer: TypeAlias = (
     SupportGateAnswer
+    | OverclaimGateAnswer
     | FullSupportGateAnswer
     | ContraryGateAnswer
     | TopicGateAnswer
@@ -53,7 +56,18 @@ def durable_answer(answer: CompletedAnswer) -> dict[str, Any]:
     # their pre-policy canonical shape, while an abstention survives crash/replay.
     if not payload["decision"].get("provider_uncertain", False):
         payload["decision"].pop("provider_uncertain", None)
+    if isinstance(answer, Jury2Answer):
+        payload["decision"]["passages"] = [
+            asdict(item) for item in answer.decision.passages
+        ]
     if isinstance(answer, ExplanationEvidenceAnswer):
+        # Descriptive notes are kept only when present, so that a crash before the
+        # candidate is recorded does not lose them; other answers keep their shape.
+        for name in ("citation_role", "discrepancies", "diagnostics_status"):
+            if not payload["decision"][name]:
+                payload["decision"].pop(name)
+        if answer.decision.discrepancies:
+            payload["decision"]["discrepancies"] = list(answer.decision.discrepancies)
         payload["decision"]["evidence_span_ids"] = list(
             answer.decision.evidence_span_ids
         )
@@ -92,22 +106,27 @@ def _decode_stage(
     if stage == "support_gate":
         return SupportGateAnswer(
             *identity,
-            SupportGateDecision(decision["source_supports_any"], decision.get("provider_confidence"), decision.get("provider_uncertain", False)),
+            SupportGateDecision(decision["source_supports_any"]),
+        )
+    if stage == "overclaim_gate":
+        return OverclaimGateAnswer(
+            *identity,
+            OverclaimGateDecision(decision["answer"]),
         )
     if stage == "full_support_gate":
         return FullSupportGateAnswer(
             *identity,
-            FullSupportGateDecision(decision["source_supports_fully"], decision.get("provider_confidence"), decision.get("provider_uncertain", False)),
+            FullSupportGateDecision(decision["source_supports_fully"]),
         )
     if stage == "contrary_gate":
         return ContraryGateAnswer(
             *identity,
-            ContraryGateDecision(decision["paper_demonstrates_opposite"], decision.get("provider_confidence"), decision.get("provider_uncertain", False)),
+            ContraryGateDecision(decision["paper_demonstrates_opposite"]),
         )
     if stage == "topic_gate":
         return TopicGateAnswer(
             *identity,
-            TopicGateDecision(decision["same_specific_subject"], decision.get("provider_confidence"), decision.get("provider_uncertain", False)),
+            TopicGateDecision(decision["same_specific_subject"]),
         )
     if stage == "explanation_evidence":
         return ExplanationEvidenceAnswer(
@@ -119,17 +138,22 @@ def _decode_stage(
                 decision["incompatible_proposition"],
                 tuple(decision["evidence_span_ids"]),
                 decision["non_decidable_reason"],
-                decision.get("provider_confidence"),
-                decision.get("provider_uncertain", False),
+                citation_role=decision.get("citation_role"),
+                discrepancies=tuple(decision.get("discrepancies", ())),
+                diagnostics_status=decision.get("diagnostics_status"),
             ),
         )
     if stage == "jury2":
         return Jury2Answer(
             *identity,
             Jury2Decision(
-                decision["passages_fit_claim"],
-                decision["reason"],
-                decision.get("provider_confidence"),
+                tuple(
+                    Jury2PassageVerdict(
+                        item["id"], item["fits_claim"], item["reason"],
+                        item["provider_confidence"],
+                    )
+                    for item in decision["passages"]
+                ),
                 decision.get("provider_uncertain", False),
             ),
         )

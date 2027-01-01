@@ -27,7 +27,7 @@ files are neither loaded nor migrated by compiled releases. Re-enter required
 credentials in the Jury chooser or Settings; old files are not automatically
 deleted. Genuine process overrides retain priority, and existing explicit
 signing-key-file references retain their file-based behavior. See
-[Desktop packages](docs/user/en/09-desktop-packages.md#settings-and-credentials-in-20).
+[Desktop packages](docs/user/en/09-desktop-packages.md#settings-and-credentials).
 
 Settings export retains its existing optional password encryption. Choose the
 encrypted export when the backup includes credentials. Source/development use
@@ -52,7 +52,7 @@ ask the human, then rerun with a PTY; there is no `--yes` bypass.
 
 Callimachus now has two complementary deployment layers:
 
-1. **[Artifact integrity authority](docs/architecture/artifact-integrity.md)** — required for an audit-ready
+1. **Artifact integrity authority** — required for an audit-ready
    `parse → resolve → fetch → verify → report` run. It uses a separate OS UID,
    an external key and ledger, an immutable release, and a Unix-socket service.
    Follow the administrator runbook in
@@ -89,7 +89,15 @@ python run.py configure --headless --mailto you@example.org --accuracy standard 
 The window has a “How to get one ↗” button for the Google Books key, and the regime dropdown
 explains each grade. If you explicitly select Claude Code hook instructions, the generated
 manual patch places the signing key only into the **Stop hook's** environment, not the agent's
-shell. The rest of this page is the same setup done by hand, plus the why.
+shell. Run it from the installation the hooks will use: a keyed Stop hook blocks every turn
+when that installation or its interpreter is owned or writable by the agent's user, and
+always on native Windows; configure warns in both cases. Run as root, configure cannot see
+the agent's user, so instead it warns when the installation, its interpreter or a folder above
+them is not root's alone. It also warns that the Stop hook runs as the agent's user: another
+user cannot read a root-only key (as `--gen-key` creates there), so point the Stop command at
+the hook's own copy (section 2); an agent running as root blocks every turn, so run it as an
+unprivileged user or gate in CI only. The rest of this page is the same
+setup done by hand, plus the why.
 
 > tkinter ships with the official Python installers (Windows/macOS); on some Linux distros it
 > is a separate package (`sudo apt install python3-tk`). No display (server/ssh)? Use
@@ -100,26 +108,42 @@ shell. The rest of this page is the same setup done by hand, plus the why.
 ```bash
 sudo mkdir -p /etc/citation-verifier
 python3 -c "import secrets; print(secrets.token_hex(32))" | sudo tee /etc/citation-verifier/signing.key >/dev/null
-sudo chmod 600 /etc/citation-verifier/signing.key      # readable only by the trusted user
+sudo chmod 600 /etc/citation-verifier/signing.key      # readable only by its owner
 ```
 
 The key seals every approved report (HMAC). Anyone with it can both sign and verify, so it
-must **not** be readable from the agent's shell. A root-owned `chmod 600` file is the simplest
-boundary; on a hosted runner use the platform's secret store instead.
+must **not** be readable from the agent's shell. A `chmod 600` file owned by an identity the
+agent does not have (root, or the CI or service account that signs) is the simplest boundary;
+on a hosted runner use the platform's secret store instead. This root-only file is the
+**CI** key: the Claude Code Stop hook cannot read it (see the note in section 2).
 
 ## 2. Point the trusted side at the key — NOT the agent's shell
 
-The key must be present for the **hook / CI** process and absent from the agent's interactive
-environment. Prefer the file form (the agent can `env`, but not read a 600 file it doesn't own):
+The key must be present for the **CI** process (and a keyed Stop hook, below) and absent from
+the agent's interactive environment. Prefer the file form, which keeps it out of `env`:
 
 ```bash
-# In the hook / CI environment only:
+# In the CI environment only:
 export CITATION_VERIFIER_SIGNING_KEY_FILE=/etc/citation-verifier/signing.key
 ```
 
 Do **not** put `CITATION_VERIFIER_SIGNING_KEY[_FILE]` in the project `.env`, in
 `~/.bashrc` loaded by the agent, or anywhere the agent's `Bash` tool reads. If it leaks into
 the agent's env, the HMAC becomes decorative (the agent could re-sign a fabricated run).
+
+> **The Stop hook runs as the agent's own OS user.** Claude Code starts its hooks as the
+> same user as the agent and its tools, so the Stop hook cannot read a key only root can
+> read, and any key file the hook *can* read, the agent's `Bash` and `Read` tools can read
+> too. A hook-readable key therefore protects the signature only if the deployment denies
+> the agent's tools that path (for example with Claude Code's sandbox and permission deny
+> rules covering the key file). Without that denial the Stop hook's signature does not bind
+> the agent: CI, signing under an identity the agent does not have, is the signing boundary
+> (section 6).
+>
+> To key the Stop hook anyway, give it a **copy** of the key in a file the agent's OS user
+> can read (for example `/home/you/.config/citation-verifier/hook-signing.key`, `chmod 600`), name only that file in
+> the Stop command, and deny the agent's tools that path. The copy is the same key, so CI can
+> still check the hook's signatures.
 
 ## 3. Wire the hooks at USER level (so the agent can't disable them)
 
@@ -131,16 +155,30 @@ cage. Copy from `adapters/claude-code/settings.example.json`:
 {
   "hooks": {
     "UserPromptSubmit": [ { "hooks": [ { "type": "command",
-      "command": "python3 /abs/path/citation-verifier/adapters/claude-code/hooks/citation_arm.py" } ] } ],
+      "command": "/usr/bin/python3 -E -s /abs/path/citation-verifier/adapters/claude-code/hooks/citation_arm.py" } ] } ],
     "Stop":             [ { "hooks": [ { "type": "command",
-      "command": "python3 /abs/path/citation-verifier/adapters/claude-code/hooks/citation_verify_stop.py" } ] } ]
+      "command": "/usr/bin/python3 -E -s /abs/path/citation-verifier/adapters/claude-code/hooks/citation_verify_stop.py" } ] } ]
   }
 }
 ```
 
-Use **absolute paths** to the hook scripts. The `Stop` hook needs the signing key in its
-environment (step 2) so it can seal an approved report; if you run Claude Code such that
-hooks inherit a separate environment, set the key there.
+Use **absolute paths** to the hook scripts. A keyed `Stop` hook needs the hook's copy of the
+key (the note in step 2) in its environment so it can seal an approved report, for example
+`env CITATION_VERIFIER_SIGNING_KEY_FILE=/home/you/.config/citation-verifier/hook-signing.key` before the
+interpreter in its command; never the root-only CI key, which it cannot read.
+
+**The hooks must come from an installation the agent's user neither owns nor can write.**
+The Stop hook always runs the `run.py` of its own installation, never one in the working
+directory, and it hands the key to that runner only when it can show that nothing in or
+above the installation, nor the hook's interpreter (`/usr/bin/python3` above, not a project
+venv) and every entry of its import path, is owned or writable by the agent's user, and
+that the hook itself runs with `-E -s` (no user site, no `PYTHON*` settings). Otherwise it
+blocks the turn and never runs anything with the key: on POSIX a checkout the agent owns
+blocks, and on native Windows, where file permissions cannot be checked this way, a key in
+the Stop hook always blocks; run the hooks inside WSL against a root-owned install
+instead. A Stop hook without a key cannot sign, so it never releases a turn either: keep CI
+as the gate if you do not wire a keyed Stop hook. Runs the Stop hook launches itself carry
+`--agent-identity claude-code` and never receive the key.
 
 **Required for an agent-resistant deployment — put the armed sentinel out of the agent's reach.** The arm hook writes a
 sentinel (`pending.json`) that tells the Stop hook a verification was requested. By default
@@ -263,7 +301,7 @@ request-scoped decisions; the IPC key is removed from the child environment befo
 provider processes can inherit it. The run records the decision before connecting;
 failing to record it denies the connection. Closing/STOP/timeout denies pending
 requests. A non-desktop process without the owner channel has no implicit grant.
-Decisions use dedicated append-only SQLite relations in current run schema 118,
+Decisions use dedicated append-only SQLite relations in current run schema 158,
 separate from pipeline phase events. Create a fresh run for this schema; older
 run databases are not migrated or deleted.
 

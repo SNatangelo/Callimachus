@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
 
 from core.infra.integrity import signing as _signing
 from core.infra.integrity.execution_assurance import resolve_existing
-from core.infra.integrity.gate import IntegrityGateError
+from core.infra.integrity.gate import IntegrityGateError, IntegrityInUse
 from core.report.io import load_run_projection
 from core.verify import verify_run
 
@@ -35,6 +39,24 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _kept_summary(run_dir: str) -> dict[str, Any]:
+    """The AI summary of the page being replaced: a new look must not lose it."""
+    from core.report.ai_summary.publish import verified_page_summary
+    from core.report.ai_summary.selection import page_has_summary
+
+    if not page_has_summary(os.path.join(run_dir, "report.html")):
+        return {}
+    found = verified_page_summary(Path(run_dir))
+    if found is None:
+        print(
+            "[ai-summary] The page being replaced fails its verification, or its "
+            "AI summary contradicts the report: the summary is not carried over.",
+            file=sys.stderr,
+        )
+        return {}
+    return {"ai_summary": found["summary"], "ai_summary_metadata": found["metadata"]}
+
+
 def main() -> int:
     args = _parser().parse_args()
     if args.verify:
@@ -43,6 +65,18 @@ def main() -> int:
         result = verify_html_report(args.run, require_signature=_signing.key_present())
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0 if result["ok"] else 1
+    from core.report.publication import report_location
+    location = report_location(args.run)
+    if location["revision"] is not None:
+        # A published revision is immutable: its HTML companion is bound by
+        # the revision manifest when the revision is published.
+        html = os.path.join(location["directory"], "report.html")
+        raise SystemExit(
+            "HTML report generation stopped: the current report is the published "
+            f"revision {location['directory']}; "
+            + (f"its HTML companion is {html}" if os.path.exists(html) else
+               "it was published without an HTML companion, which cannot be added afterwards")
+        )
     try:
         resolved = resolve_existing(
             args.run,
@@ -52,6 +86,9 @@ def main() -> int:
         )
     except IntegrityGateError as exc:
         raise SystemExit(f"integrity assurance stopped HTML report: {exc}") from exc
+    except IntegrityInUse as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc
     except RuntimeError as exc:
         raise SystemExit(f"HTML report generation stopped: {exc}") from exc
     try:
@@ -68,6 +105,7 @@ def main() -> int:
             theme=args.theme,
             preview=args.preview_unverified,
             preview_failures=tuple(gate_result["failures"]),
+            **({} if args.preview_unverified else _kept_summary(args.run)),
         )
         path = write_html_report(
             args.run,
@@ -75,6 +113,9 @@ def main() -> int:
             preview=args.preview_unverified,
             gate=resolved.gate,
         )
+    except IntegrityInUse as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc
     except (IntegrityGateError, OSError, ValueError) as exc:
         raise SystemExit(f"HTML report generation stopped: {exc}") from exc
     print(json.dumps({

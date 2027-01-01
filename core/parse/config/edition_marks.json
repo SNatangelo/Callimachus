@@ -1,0 +1,6 @@
+{
+  "_comment": "Edition statements such as '3a ed.', '4e éd.' or '3. Aufl.' that stand between a title and its publisher and are not a title. One is a number, an ordinal mark and an edition word, with qualifiers before or after. English ordinals (1st, 2nd) are read elsewhere. Every list is required.",
+  "ordinal_marks": [".", ".ª", ".º", "a", "ª", "o", "º", "e", "è", "er", "re", "ère", "ème", "eme"],
+  "edition_words": ["ed", "éd", "edn", "edición", "edizione", "edição", "édition", "Aufl", "Auflage", "druk", "uitg", "wyd", "uppl", "udg", "utg", "vyd"],
+  "qualifiers": ["rev", "riv", "ampl", "ampliata", "augm", "aum", "corr", "correg", "erw", "erweiterte", "überarb", "überarbeitete", "vollst", "vollständig", "neubearb", "unveränd", "verb", "aktual", "aktualisierte", "actual", "actualizada", "mise à jour", "revue", "riveduta", "rivista", "aggiornata", "italiana", "revisada", "et", "und", "e", "y"]
+}

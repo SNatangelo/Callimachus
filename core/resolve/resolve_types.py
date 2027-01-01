@@ -63,6 +63,8 @@ class EvidencePayload:
     work_type: str | None
     via: str | None
     fulltext_availability: dict[str, Any] | None = None
+    matched_title_aliases: list[dict[str, Any]] | None = None
+    coordinate_identity_proof: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -77,6 +79,10 @@ class EvidencePayload:
         }
         if self.fulltext_availability is not None:
             payload["fulltext_availability"] = self.fulltext_availability
+        if self.matched_title_aliases:
+            payload["matched_title_aliases"] = self.matched_title_aliases
+        if self.coordinate_identity_proof is not None:
+            payload["coordinate_identity_proof"] = self.coordinate_identity_proof
         return payload
 
 
@@ -104,10 +110,17 @@ class Retraction:
     status: RetractionStatus
     checked_via: RetractionCheckedVia
     evidence: dict[str, Any]
+    # Retraction Watch data was usable when the retraction check was recorded for
+    # the source, and its export lists a reinstatement for a retracted work
+    # (informational: the work stays retracted).
+    registry_available: bool = False
+    registry_reinstated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "checked_via": self.checked_via,
             "evidence": self.evidence,
+            "registry_available": self.registry_available,
+            "registry_reinstated": self.registry_reinstated,
         }

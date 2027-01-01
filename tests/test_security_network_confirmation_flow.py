@@ -38,13 +38,13 @@ class ConfirmationFlowTests(unittest.TestCase):
         source=ROOT/"core/gui/desktop.py"
         tree=ast.parse(source.read_text(encoding="utf-8"))
         selected=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in {"_read_output","_get_network_permissions_store"}]
-        namespace={"__package__":"core.gui","time":time,"text":{"current_activity":"{activity}"},"_cooldown_seconds":lambda _:None,"_safe_activity_text":lambda data:data.decode().strip()}
+        namespace={"__package__":"core.gui","time":time,"text":{"current_activity":"{activity}"},"_cooldown_seconds":lambda _:None,"_safe_activity_text":lambda data:data.decode().strip(),"_rate_limit_excluded_model":lambda line:None,"_announce_credential_rejected":lambda line,text,show:None,"_announce_rejected_search_keys":lambda *_a:None,"_provider_rate_limit_stop":lambda line:None,"_two_numbered_lists_stop":lambda line,text:None,"_pandoc_keys_stop":lambda line,text:None,"_web_search_key_stop":lambda line,text:None,"_ai_summary_unavailable_reason":lambda line:None}
         exec(compile(ast.Module(body=selected,type_ignores=[]),str(source),"exec"),namespace)
         self.process=SimpleNamespace(stderr=b"",readAllStandardOutput=lambda:b"")
         def stderr():
             value=self.process.stderr;self.process.stderr=b"";return value
         self.process.readAllStandardError=stderr
-        self.window=SimpleNamespace(_process=self.process,_analysis_stdout_decoder=codecs.getincrementaldecoder("utf-8")(),_analysis_stderr_decoder=codecs.getincrementaldecoder("utf-8")(),_network_consent_controller=None,_cooldown_until=None,_update_cooldown_status=mock.Mock(),current_activity=SimpleNamespace(setText=mock.Mock()),_append_console_output=self.console.append)
+        self.window=SimpleNamespace(_process=self.process,_analysis_stdout_decoder=codecs.getincrementaldecoder("utf-8")(),_analysis_stderr_decoder=codecs.getincrementaldecoder("utf-8")(),_network_consent_controller=None,_cooldown_until=None,_manuscript_refusal=None,_rejected_search_keys={},_update_cooldown_status=mock.Mock(),current_activity=SimpleNamespace(setText=mock.Mock()),_append_console_output=self.console.append,statusBar=mock.Mock(),_console_controller=SimpleNamespace(append_output=self.console.append))
         self.namespace=namespace
         self.window.read_output=MethodType(namespace["_read_output"],self.window)
         outer=self

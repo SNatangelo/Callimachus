@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_builder():
-    path = ROOT / "packaging" / "build_windows_installer.py"
+    path = ROOT / "packaging" / "windows" / "build_installer.py"
     spec = importlib.util.spec_from_file_location("windows_installer_build", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -70,7 +70,7 @@ def test_builder_compiles_dist_to_installer_and_sha256(monkeypatch, tmp_path):
     assert argv[0] == "makensis.exe"
     assert f"/DDIST_DIR={dist}" in argv
     assert f"/DPACKAGING_DIR={ROOT / 'packaging'}" in argv
-    assert f"/DNSIS_LICENSE_FILE={ROOT / 'packaging' / 'NSIS-3.10-LICENSE.txt'}" in argv
+    assert f"/DNSIS_LICENSE_FILE={ROOT / 'packaging' / 'windows' / 'NSIS-3.10-LICENSE.txt'}" in argv
     assert "/DVC_RUNTIME_MINIMUM_VERSION=14.44.35211.0" in argv
     assert kwargs["check"] is True
     assert kwargs["cwd"] == ROOT
@@ -159,7 +159,7 @@ def test_minimum_runtime_version_includes_pyside_runtime_copy(monkeypatch, tmp_p
 
 
 def test_installer_runs_runtime_preflight_before_copying_bundle():
-    source = (ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
     on_init = source.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
     app_section = source.split('Section "Callimachus" SEC_APP', 1)[1]
     preflight_call = on_init.index("install_vc_runtime.ps1")
@@ -182,7 +182,7 @@ def test_installer_runs_runtime_preflight_before_copying_bundle():
 
 
 def test_installer_rejects_unsupported_windows_before_plugin_staging():
-    source = (ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
     on_init = source.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
     windows_version_gate = on_init.index("${AtLeastWin10}")
     windows_build_gate = on_init.index("${AtLeastBuild} 17763")
@@ -195,7 +195,7 @@ def test_installer_rejects_unsupported_windows_before_plugin_staging():
 
 
 def test_installer_license_page_is_informational_and_uses_distribution_license():
-    source = (ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
     welcome = source.index("!insertmacro MUI_PAGE_WELCOME")
     license_page = source.index('!insertmacro MUI_PAGE_LICENSE "${DIST_DIR}\\LICENSE"')
     directory = source.index("!insertmacro MUI_PAGE_DIRECTORY")
@@ -212,15 +212,15 @@ def test_installer_license_page_is_informational_and_uses_distribution_license()
 
 
 def test_installer_finish_page_links_to_callimachus_source():
-    source = (ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
 
     assert '!define MUI_FINISHPAGE_LINK "Callimachus source code"' in source
-    assert '!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/SNatangelo/CitationVerifier"' in source
+    assert '!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/SNatangelo/callimachus"' in source
     assert '!define MUI_FINISHPAGE_RUN "$INSTDIR\\Callimachus\\Callimachus.exe"' in source
 
 
 def test_installer_creates_and_removes_desktop_shortcut():
-    source = (ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
     app = source.split('Section "Callimachus" SEC_APP', 1)[1].split("SectionEnd", 1)[0]
     uninstall = source.split('Section "Uninstall"', 1)[1]
     assert 'CreateShortcut "$DESKTOP\\Callimachus.lnk" "$INSTDIR\\Callimachus\\Callimachus.exe"' in app
@@ -229,7 +229,7 @@ def test_installer_creates_and_removes_desktop_shortcut():
 
 
 def test_runtime_preflight_checks_trust_prompts_and_blocks_silent_download():
-    source = (ROOT / "packaging" / "install_vc_runtime.ps1").read_text(encoding="utf-8")
+    source = (ROOT / "packaging" / "windows" / "install_vc_runtime.ps1").read_text(encoding="utf-8")
 
     assert 'https://aka.ms/vc14/vc_redist.x64.exe' in source
     assert "Get-AuthenticodeSignature" in source

@@ -98,12 +98,5 @@ def test_typesafe_declares_its_decoder_and_verify_policy_at_registration():
         "confidence_env": "TYPESAFE_MIN_CONFIDENCE",
         "policy_id": "typesafe-citation-confidence-v1",
         "pinned_model_pattern": r"jev-\d+\.\d+\.\d+",
-        "jury1_context_mode": "extractive_rag",
-        "jury1_context_help": (
-            "Set CITATION_VERIFIER_VERIFY_CONTEXT_MODE=extractive_rag "
-            "and CITATION_VERIFIER_MAX_SOURCE_CHARS=<positive integer>, "
-            "or make every TypeSafe lane Jury2-only with "
-            "CITATION_VERIFIER_VERIFY_JURY2_ONLY=typesafe:<jev-model>."
-        ),
         "provider_label": "TypeSafe",
     }

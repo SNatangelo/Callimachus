@@ -1,0 +1,11 @@
+# Inputs of cryptography-build-lock.txt: the Intel macOS cryptography source-build venv
+# (prepare_cryptography.py, application Python 3.13). Regenerate the lock (from the
+# repository root) with the command in its header.
+-c ../release-constraints.txt
+-c cryptography-build-constraints.txt
+cffi==2.1.1
+maturin==1.14.1
+packaging==26.3
+pycparser==2.23
+setuptools==84.2.1
+wheel==0.48.0

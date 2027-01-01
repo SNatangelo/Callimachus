@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.app.settings import credentials as store
-from core.app.settings import macos_keychain
+from core.infra.platforms.credentials.macos import keychain as macos_keychain
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def vault(monkeypatch):
     monkeypatch.setattr(store, "platform", SimpleNamespace(system=lambda: "Darwin"))
     monkeypatch.setattr(store, "_trusted_backend", lambda: SimpleNamespace(get_password=authorize, set_password=backend.set_password, delete_password=backend.delete_password))
     from contextlib import nullcontext
-    from core.app.settings import macos_vault
+    from core.app.settings.platforms.macos import vault as macos_vault
     monkeypatch.setattr(macos_keychain, "read_without_ui", read)
     def read_item(service, account, *, interactive=False, reference=None):
         value=store._trusted_backend().get_password(service, account) if interactive else read(service, account)
@@ -101,7 +101,7 @@ def test_explicit_recovery_keeps_grants_and_updates_every_worker(vault):
         with ThreadPoolExecutor(max_workers=1) as pool:
             assert pool.submit(store.load_secret_values, {"OPENAI_API_KEY"}).result() == {"OPENAI_API_KEY": "synthetic-key"}
         assert len(vault.interactive) == 1
-        from core.app.settings import macos_vault
+        from core.app.settings.platforms.macos import vault as macos_vault
         assert account not in vault.values
         assert macos_vault.account("default") in vault.values
     # A new process/session has a cold cache; authorization stays on the item.
@@ -364,7 +364,7 @@ def test_repeated_builds_keep_one_account_per_key_and_preserve_other_profiles(va
         with store._macos_desktop_secret_session():
             with store.update_secret_values({name: "updated-synthetic"}):
                 pass
-    from core.app.settings import macos_vault
+    from core.app.settings.platforms.macos import vault as macos_vault
     assert set(vault.values) == {other, "default:DEEPSEEK_API_KEY", macos_vault.account("default")}
     assert vault.values[other] == "unrelated-profile"
     assert vault.values["default:DEEPSEEK_API_KEY"] == "other-provider"

@@ -659,7 +659,15 @@ def list_recoveries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return output
 
 
-def integrity_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+def integrity_summary(
+    conn: sqlite3.Connection, *, settled_ids: list[str] | None = None
+) -> dict[str, Any]:
+    """Summarise the local mirror.
+
+    ``settled_ids`` is the authority's word on which violations are explained.
+    The mirror alone does not know when a transition was open, so without it
+    only an override or a recovery settles one.
+    """
     checkpoints = list_checkpoints(conn)
     violations = [dict(row) for row in conn.execute(
         "SELECT * FROM artifact_integrity_violations ORDER BY observed_at, violation_id"
@@ -675,9 +683,19 @@ def integrity_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         if violation["difference_count"] != len(violation["differences"]):
             raise RuntimeError("artifact violation mirror has incomplete differences")
     overridden_ids = {row["violation_id"] for row in overrides}
+    # A recovery puts the signed checkpoint back, so it settles what was
+    # observed against that checkpoint before it, as the authority does.
+    recovered_at = {
+        row["expected_checkpoint_id"]: row["created_at"]
+        for row in recoveries if row["subject_scope"] == "run"
+    }
     unresolved = [
         row["violation_id"] for row in violations
-        if row["violation_id"] not in overridden_ids
+        if (
+            row["violation_id"] not in settled_ids if settled_ids is not None
+            else row["violation_id"] not in overridden_ids
+            and row["observed_at"] > recovered_at.get(row["expected_checkpoint_id"], "")
+        )
     ]
     if not checkpoints:
         state = "unverifiable"

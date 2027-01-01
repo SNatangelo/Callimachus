@@ -3,26 +3,49 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """OpenAI Responses API backend."""
 import os
+from urllib.parse import urlsplit
 
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends._chat_transport import (
-    credential_value, get_json_post, llm_timeout, reasoning_mode,
-    reasoning_effort,
+    credential_value, get_json_post, incomplete_reply_error, llm_timeout,
+    reasoning_mode, reasoning_effort,
 )
+from core.verify.backends.errors import ConfigError
 
 _OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 ENV_OPENAI_KEY = "OPENAI_API_KEY"
+ENV_OPENAI_BASE_URL = "OPENAI_BASE_URL"
 ENV_LLM_SEED = "CITATION_VERIFIER_LLM_SEED"
 
 
+def _has_foreign_base_url() -> bool:
+    """True when OPENAI_BASE_URL points anywhere but the official OpenAI API."""
+    base = (os.environ.get(ENV_OPENAI_BASE_URL) or "").strip()
+    if not base:
+        return False
+    try:
+        parts = urlsplit(base)
+        return not (parts.scheme == "https" and parts.hostname == "api.openai.com")
+    except ValueError:
+        return True
+
+
 def _available() -> bool:
-    base = (os.environ.get("OPENAI_BASE_URL") or "").strip()
-    if base and "api.openai.com" not in base:
+    if _has_foreign_base_url():
         return False  # non-official base → openai_compatible, not this backend
     return bool(os.environ.get(ENV_OPENAI_KEY))
 
 
 def _call_openai_api(system: str, user: str, model: str, max_tokens: int = 1500) -> str:
+    if _has_foreign_base_url():
+        # This backend only talks to api.openai.com; sending another
+        # provider's key there would leak it.  No request is made.
+        raise ConfigError(
+            f"{ENV_OPENAI_BASE_URL} is set to a non-OpenAI endpoint: the "
+            "`openai` backend only uses api.openai.com; use the "
+            "`openai_compatible` backend for that endpoint",
+            backend="openai",
+        )
     key = credential_value(ENV_OPENAI_KEY)
     if not key:
         raise RuntimeError(f"{ENV_OPENAI_KEY} not set - cannot use the OpenAI backend")
@@ -53,6 +76,14 @@ def _call_openai_api(system: str, user: str, model: str, max_tokens: int = 1500)
         },
         timeout=llm_timeout(),
     )
+
+    status = data.get("status")
+    if (status is not None and status != "completed") or data.get("incomplete_details"):
+        # "incomplete" (max_output_tokens / content_filter), "failed", ...
+        raise incomplete_reply_error(
+            "openai",
+            (data.get("incomplete_details") or {}).get("reason") or status,
+        )
 
     # _first_text_line equivalent inline
     def _collect_text(obj) -> list[str]:

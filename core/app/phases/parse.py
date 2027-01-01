@@ -10,8 +10,14 @@ import sys
 
 from core.parse import parse_manuscript
 from core.parse import orphan_match
+from core.parse import power_or_citation
+from core.parse.citation_schemes import _one_style
+from core.parse import reference_list_notices
+from core.parse.biblio.two_lists import TwoNumberedLists
+from core.parse.extractors import markdown_citeproc
 from core.style import detect as _style_detect
 from core.app.runtime.settings import ACTION_REQUIRED
+from core.infra.db.connection import run_source_mutation_lock
 from core.invocation import run_command
 
 
@@ -74,7 +80,13 @@ def _resume_manual_parse_review(st, *, _repo_open, _save_state, _progress):
         _save_state(st)
         reviews = [task for task in repo.list_tasks(slot="parse_review")
                    if task.task_kind == "manual_parse_review"]
-        cancelled = [task.task_id for task in reviews if task.status == "cancelled"]
+        superseded = {
+            row[0] for row in repo._conn.execute(
+                "SELECT prior_task_id FROM source_correction_task_successors"
+            )
+        }
+        cancelled = [task.task_id for task in reviews
+                     if task.status == "cancelled" and task.task_id not in superseded]
         if cancelled:
             print("manual Parse review cancelled: " + ", ".join(cancelled), file=sys.stderr)
             return "error"
@@ -83,6 +95,8 @@ def _resume_manual_parse_review(st, *, _repo_open, _save_state, _progress):
             _progress(f"manual Parse review: {len(pending)} task(s) still pending")
             return ACTION_REQUIRED
         for task in reviews:
+            if task.status == "cancelled" and task.task_id in superseded:
+                continue
             if task.status == "answered":
                 try:
                     repo.apply_manual_parse_review(task.task_id)
@@ -152,8 +166,12 @@ def _emit_manual_parse_review_tasks(st, repo, parse):
         ]
         candidates = [{"id": ref_id, "origin": "parser", "score": 1.0} for ref_id in raw_candidates]
         if not candidates:
-            orphan = next((x for x in (parse.get("_debug") or {}).get("orphans", []) if x.get("occurrence_id") == occurrence_id or x.get("marker_raw") == citation.get("marker_raw")), citation)
-            candidates = [{"id": ref.get("id") or ref.get("ref_id"), "origin": "orphan_match", "score": score} for score, ref in orphan_match.rank_candidates(orphan.get("surname"), orphan.get("year"), parse.get("references") or [])]
+            candidates = [
+                {"id": ref.get("id") or ref.get("ref_id"), "origin": "orphan_match", "score": score}
+                for score, ref in orphan_match.rank_candidates(
+                    citation.get("surname"), citation.get("year"), parse.get("references") or []
+                )
+            ]
         if not candidates:
             continue
         task_id = _review_task_id("citation_reference_review", occurrence_id)
@@ -225,11 +243,6 @@ def phase_parse(st, *, _progress, _configure_debug_mode, _repo_open, _save_state
         )
     _progress("parsing manuscript text (PDF extraction and reference detection)")
     run = st["run_dir"]
-    # The run's choice outlives the process it was made in: a resume re-parses in a
-    # shell that never saw the flag, so re-assert it from the state.
-    if st.get("verify_table_citations"):
-        os.environ[parse_manuscript.ENV_VERIFY_TABLE_CITATIONS] = "1"
-
     def _announce_ocr(_method_hint):
         _progress("manuscript appears to be a scanned PDF with no text layer — "
                   "running OCR automatically (this can take a while)")
@@ -238,13 +251,21 @@ def phase_parse(st, *, _progress, _configure_debug_mode, _repo_open, _save_state
         parse, debug_md = parse_manuscript.parse(
             st["input"], window=1,
             ocr_lang=st.get("ocr_lang") or "eng",
-            ocr_notice=_announce_ocr)
+            ocr_notice=_announce_ocr,
+            verify_tables=bool(st.get("verify_table_citations")))
+    except parse_manuscript.ManuscriptInputChanged as e:
+        print(f"{e} Restore the original file or start a fresh run.", file=sys.stderr)
+        return "error"
     except parse_manuscript.CitationMarkersLost as e:
         # Not a parser failure: the markers were destroyed before the file reached us,
         # and no re-run of ours can bring them back.  Never advise a .txt here — that
         # is the very conversion that loses superscript citations.
-        print(f"Refusing to verify a manuscript whose citations are missing.\n{e}",
-              file=sys.stderr)
+        print(f"{e.headline}\n{e}", file=sys.stderr)
+        return "error"
+    except TwoNumberedLists as e:
+        # The document was read; only its author can say which list [1] means.
+        # The desktop recognises this line (core/gui/analysis/activity_text.py).
+        print(f"[parse] two numbered lists: {e}", file=sys.stderr)
         return "error"
     except Exception as e:
         print("parse_manuscript failed. PDF best-effort: extract the text yourself and "
@@ -265,21 +286,35 @@ def phase_parse(st, *, _progress, _configure_debug_mode, _repo_open, _save_state
     if ms.get("ocr"):
         _progress(f"manuscript OCR complete ({ms.get('ocr_method')}); "
                   "verifying against machine-OCR'd text (recorded degradation)")
-    _configure_debug_mode(st)
-    with open(os.path.join(run, "parse_debug.md"), "w", encoding="utf-8") as f:
-        f.write(debug_md)
     repo = _repo_open(run)
     if repo is None:
         raise SystemExit(f"no sqlite run database found in {run}")
     cov = (parse.get("_debug") or {}).get("reference_coverage") or {}
+    missing_inputs = extract.get("missing_inputs") or []
+    if missing_inputs:
+        # The report reads coverage back from the run database, so the missing
+        # names travel with it.
+        cov = {**cov, "missing_latex_inputs": list(missing_inputs)}
     table_only = parse.get("table_only_citations") or []
     try:
+        if ms.get("sha256") != repo.get_run().input_sha256:
+            print("Manuscript input changed since the run started. "
+                  "Restore the original file or start a fresh run.", file=sys.stderr)
+            return "error"
+        _configure_debug_mode(st)
+        debug_path = os.path.join(run, "parse_debug.md")
+        with run_source_mutation_lock(run), open(debug_path, "w", encoding="utf-8") as f:
+            f.write(debug_md)
         repo.replace_parse_payload(
             claims=parse.get("claims") or [],
             references=parse.get("references") or [],
             citations=parse.get("citations") or [],
             manuscript_text=ms.get("full_text"),
             manuscript_identity=ms.get("title_evidence"),
+            manuscript_extraction={
+                key: ms.get(key)
+                for key in ("format", "citation_mode", "parser_version", "ocr", "ocr_method")
+            },
             table_only_citations=table_only,
             coverage=cov,
             parse_extract=(parse.get("_debug") or {}).get("extract") or {},
@@ -289,6 +324,10 @@ def phase_parse(st, *, _progress, _configure_debug_mode, _repo_open, _save_state
             footnote_note_parents=parse.get("footnote_note_parents") or [],
             ambiguities=parse.get("ambiguities") or [],
             orphan_diagnostics=(parse.get("_debug") or {}).get("orphans") or [],
+            # The driver enters Resolve only after style detection and the
+            # requested manual review below: an interruption before then
+            # resumes Parse instead of skipping them.
+            advance_phase=False,
         )
         repo.update_run_settings({
             "verify_table_citations": bool(parse.get("table_citations_verified")),
@@ -297,17 +336,43 @@ def phase_parse(st, *, _progress, _configure_debug_mode, _repo_open, _save_state
         repo.close()
     _report_coverage(cov, table_only, bool(parse.get("table_citations_verified")),
                      _progress)
+    if missing_inputs:
+        _progress("WARNING: LaTeX input file(s) not found and left out of the text: "
+                  + ", ".join(missing_inputs))
+    if extract.get("possible_citations"):
+        _progress("WARNING: " + power_or_citation.warning_text(extract["possible_citations"]))
+    if extract.get("raised_not_read"):
+        _progress("WARNING: " + _one_style.warning_text(extract["raised_not_read"]))
+    if extract.get(reference_list_notices.KEY):
+        # The desktop recognises this line (core/gui/analysis/activity_text.py).
+        _progress("WARNING: "
+                  + reference_list_notices.warning_text(extract[reference_list_notices.KEY]))
+    if keys := extract.get(markdown_citeproc.META_KEY):
+        # Only when told to parse anyway; the desktop recognises this line too.
+        _progress("WARNING: " + markdown_citeproc.warning_text(keys))
     if not parse.get("claims"):
         print("No claims with citation markers found — nothing to verify.", file=sys.stderr)
         return "error"
     # Style auto-detection (advisory): used only if the user did not pass --style.
+    # Only a clear winner (decision "use") is stored. A weaker guess is never
+    # stored as the run's style: the style axis stays unchecked and the stored
+    # style_confidence records why, instead of judging every entry by a guess.
     if not st.get("style"):
         det = _style_detect.detect(
             parse.get("references", []),
             (parse.get("manuscript") or {}).get("citation_mode"),
         )
-        st["style"] = det.get("suggested") or "vancouver"
         st["style_confidence"] = det.get("confidence")
+        if det.get("decision") == "use":
+            st["style"] = det["suggested"]
+            _progress(f"citation style detected: {st['style']} "
+                      f"(confidence {det['confidence']})")
+        else:
+            st["style"] = None
+            _progress("citation style not detected with confidence "
+                      f"({det.get('confidence')}; best guess "
+                      f"{det.get('suggested') or 'none'}): style axis not "
+                      "checked — pass --style to check it")
         _save_state(st)
     if st.get("manual_review"):
         repo = _repo_open(run)

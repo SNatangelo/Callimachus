@@ -73,7 +73,7 @@ def _surname(value):
 
 
 def _ref_author(ref):
-    for key in ("ay_surname", "surname", "first_author_surname"):
+    for key in ("ay_surname", "surname", "first_author_surname", "first_author"):
         value = _surname(ref.get(key))
         if value:
             return value

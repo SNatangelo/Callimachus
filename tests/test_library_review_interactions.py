@@ -11,7 +11,7 @@ def review(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6 import QtCore, QtGui, QtTest, QtWidgets
     from core.gui.desktop import load_translations
-    from core.gui.library_review import create_library_review_dialog
+    from core.gui.reviews.library import create_library_review_dialog
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     rows = [
@@ -32,65 +32,117 @@ def review(monkeypatch):
     app.processEvents()
 
 
-def test_select_all_excludes_unverified_and_stored_rows(review):
+def _row(dialog, index):
+    return dialog._row_widgets[index]
+
+
+def test_ready_rows_start_selected_and_select_all_excludes_unverified_and_stored_rows(review):
     app, QtCore, _QtGui, _QtTest, QtWidgets, dialog = review
     select_all = dialog.findChild(QtWidgets.QCheckBox, "librarySelectAll")
     assert select_all is not None
-    select_all.click()
+    # Identified rows are preselected; nothing else can be selected.
     assert {row["sha256"] for row in dialog.selected_rows()} == {"one"}
-    dialog.table.item(0, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
-    app.processEvents()
-    assert select_all.checkState() == QtCore.Qt.CheckState.Unchecked
-    select_all.click()
-    assert len(dialog.selected_rows()) == 1
+    assert select_all.checkState() == QtCore.Qt.CheckState.Checked
     select_all.click()
     assert dialog.selected_rows() == []
-    assert not (dialog.table.item(2, 0).flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-    assert not (dialog.table.item(1, 0).flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+    select_all.click()
+    assert {row["sha256"] for row in dialog.selected_rows()} == {"one"}
+    _row(dialog, 0).checkbox.setChecked(False)
+    app.processEvents()
+    assert select_all.checkState() == QtCore.Qt.CheckState.Unchecked
+    assert dialog.selected_rows() == []
+    for index in (1, 2):  # unidentified and stored rows are not selectable
+        assert not _row(dialog, index).checkbox.isEnabled()
+        assert not _row(dialog, index).checkbox.isChecked()
 
 
-@pytest.mark.parametrize("dark", [False, True])
-def test_checkbox_cell_padding_tick_and_keyboard_toggle_once(review, dark):
+def test_save_button_counts_only_confirmed_rows(review):
+    app, QtCore, _QtGui, QtTest, QtWidgets, dialog = review
+    from core.gui.desktop import load_translations
+
+    text = load_translations("it")
+    assert dialog.save_button.text() == text["library_save_papers_one"]
+    assert dialog.save_button.isEnabled()
+    _row(dialog, 0).checkbox.setChecked(False)
+    assert dialog.save_button.text() == text["library_save_papers_none"]
+    assert not dialog.save_button.isEnabled()
+    _row(dialog, 0).checkbox.setChecked(True)
+    assert dialog.save_button.text() == text["library_save_papers_one"]
+    saves = []
+    dialog.save_requested.connect(saves.append)
+    dialog.save_button.click()
+    assert [row["sha256"] for row in saves[0]] == ["one"]
+    # More confirmed rows change the count.
+    dialog._rows.append({"file": "b.pdf", "sha256": "four", "_session_id": "session",
+                         "_file_id": "four", "title": "B", "status": "identified"})
+    dialog._row_widgets.append(dialog._make_row(3))
+    dialog._refresh_row(3)
+    dialog._relayout()
+    dialog._row_widgets[3].checkbox.setChecked(True)
+    assert dialog.save_button.text() == text["library_save_papers"].format(count=2)
+
+
+def test_rows_are_grouped_with_counters_and_no_old_selection_help(review):
+    app, _QtCore, _QtGui, _QtTest, QtWidgets, dialog = review
+    headers = {key: header for key, header in dialog._group_headers.items() if header.isVisibleTo(dialog)}
+    assert set(headers) == {"ready", "review"}  # no unreadable row, so no empty group
+    assert headers["ready"].count.text() == "1"  # the saved row is listed but not counted and headers["review"].count.text() == "1"
+    assert dialog.findChild(QtWidgets.QLabel, "libraryReviewHelp") is None
+    assert not hasattr(dialog, "table") and not hasattr(dialog, "edit_identity_button")
+    # Every row offers the same fixed-width Review button; there is no "more" or discard action.
+    buttons = [_row(dialog, index).review_button for index in range(3)]
+    assert {button.width() for button in buttons} == {120}
+    names = {button.objectName() for button in dialog.findChildren(QtWidgets.QPushButton)}
+    assert not {name for name in names if "more" in name.lower() or "discard" in name.lower()}
+    assert not buttons[2].isEnabled()  # a stored row cannot be re-identified
+
+
+def test_doi_origin_is_shown_only_when_the_data_exists(review):
+    app, _QtCore, _QtGui, _QtTest, _QtWidgets, dialog = review
+    assert "10.1234/one" in _row(dialog, 0).meta.full_text()
+    assert "·" not in _row(dialog, 0).meta.full_text().replace("DOI 10.1234/one", "")
+    assert "page" not in _row(dialog, 0).meta.full_text()
+    dialog._rows[0]["doi_origin"] = "page 1"
+    dialog._refresh_row(0)
+    assert _row(dialog, 0).meta.full_text().endswith("10.1234/one · page 1")
+
+
+def test_row_checkbox_toggles_once_with_click_and_keyboard(review):
     app, QtCore, _QtGui, QtTest, _QtWidgets, dialog = review
-    dialog.set_dark_theme(dark)
+    box = _row(dialog, 0).checkbox
+    assert box.isChecked()
+    QtTest.QTest.mouseClick(box, QtCore.Qt.MouseButton.LeftButton)
+    assert not box.isChecked()
+    box.setFocus()
+    QtTest.QTest.keyClick(box, QtCore.Qt.Key.Key_Space)
     app.processEvents()
-    checkbox = dialog.table.item(0, 0)
-    rect = dialog.table.visualItemRect(checkbox)
-    padding = QtCore.QPoint(rect.right() - 3, rect.center().y())
-    QtTest.QTest.mouseClick(dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=padding)
-    assert checkbox.checkState() == QtCore.Qt.CheckState.Checked
-    QtTest.QTest.mouseClick(dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=padding)
-    assert checkbox.checkState() == QtCore.Qt.CheckState.Unchecked
-    indicator = QtCore.QPoint(rect.left() + 8, rect.center().y())
-    QtTest.QTest.mouseClick(dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=indicator)
-    assert checkbox.checkState() == QtCore.Qt.CheckState.Checked
-    dialog.table.setCurrentCell(0, 0)
-    dialog.table.setFocus()
-    QtTest.QTest.keyClick(dialog.table, QtCore.Qt.Key.Key_Space)
-    app.processEvents()
-    assert checkbox.checkState() == QtCore.Qt.CheckState.Unchecked
+    assert box.isChecked()
 
 
-def test_explicit_editor_assigns_identity_without_saving_or_losing_file_tokens(review):
+def test_inline_editor_assigns_identity_without_saving_or_losing_file_tokens(review):
     app, QtCore, _QtGui, _QtTest, QtWidgets, dialog = review
     saves = []
     dialog.save_requested.connect(saves.append)
     requests = []
     dialog.set_identity_enabled(True)
     dialog.identity_requested.connect(lambda row, scheme, identifier: requests.append((row, scheme, identifier)))
-    dialog.table.setCurrentCell(1, 3)
-    button = dialog.findChild(QtWidgets.QPushButton, "libraryEditIdentity")
-    assert button is not None and button.isEnabled()
+    button = _row(dialog, 1).review_button
+    assert button.isEnabled()
     from core.gui.desktop import load_translations
-    assert button.text() == load_translations("it")["library_edit_identity"]
+    assert button.text() == load_translations("it")["library_review_button"]
     button.click()
     app.processEvents()
-    editor = dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor")
+    editor = dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor")
     assert editor is not None and editor.isVisible()
+    assert dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor") is None  # inline, not a second window
+    assert editor.findChild(QtWidgets.QPushButton, "libraryIdentityOk").text() == load_translations("it")["library_confirm_identity"]
     changes = {
         "Title": "Identità assegnata manualmente",
         "Doi": "10.1234/manual",
         "Pmid": "123456",
+        "Pmcid": "PMC123",
+        "Arxiv": "2401.00001",
+        "Isbn": "9780000000002",
         "Year": "2024",
         "Authors": "Ada Ricercatrice; Bruno Autore",
     }
@@ -98,90 +150,64 @@ def test_explicit_editor_assigns_identity_without_saving_or_losing_file_tokens(r
         field = editor.findChild(QtWidgets.QLineEdit, f"libraryIdentity{suffix}")
         assert field is not None
         field.setText(value)
+    assert editor.findChild(QtWidgets.QPushButton, "libraryIdentitySegmentPmid") is not None  # identifier type segments
+    assert editor.findChild(QtWidgets.QPushButton, "libraryIdentityLookup") is not None
     editor.findChild(QtWidgets.QPushButton, "libraryIdentityOk").click()
     app.processEvents()
     assert saves == []
     assert len(requests) == 1 and requests[0][1:] == ("", "")
-    assert not dialog.table.item(1, 0).flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable
+    assert not _row(dialog, 1).checkbox.isEnabled()
     dialog.apply_identity_result(dict(requests[0][0], status="identified", reason_code=None, reason=None))
-    assert dialog.table.item(1, 3).text() == changes["Title"]
-    dialog.table.item(1, 0).setCheckState(QtCore.Qt.CheckState.Checked)
-    selected = dialog.selected_rows()[0]
+    assert _row(dialog, 1).title.full_text() == changes["Title"]
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is None  # confirmed: editor closes
+    assert _row(dialog, 1).checkbox.isChecked()  # confirmed rows are selected for saving
+    selected = [row for row in dialog.selected_rows() if row["sha256"] == "two"][0]
     assert selected["title"] == changes["Title"]
     assert selected["doi"] == changes["Doi"]
     assert selected["pmid"] == changes["Pmid"]
     assert selected["year"] == changes["Year"]
     assert selected["authors"] == changes["Authors"]
     assert selected["_session_id"] == "session" and selected["_file_id"] == "two"
-    assert not dialog.table.item(2, 3).flags() & QtCore.Qt.ItemFlag.ItemIsEditable
+    assert dialog._group_of(dialog._rows[1]) == "ready"
 
 
-def test_bibliographic_double_click_opens_identity_editor_without_inline_edit(review):
+def test_review_button_opens_and_closes_inline_editor_without_requesting_identity(review):
     app, QtCore, _QtGui, QtTest, QtWidgets, dialog = review
     requests = []
     dialog.identity_requested.connect(
         lambda row, scheme, identifier: requests.append((row, scheme, identifier))
     )
-    item = dialog.table.item(1, 3)
-    assert not item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable
-    rect = dialog.table.visualItemRect(item)
-    QtTest.QTest.mouseClick(
-        dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=rect.center()
-    )
-    QtTest.QTest.mouseDClick(
-        dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=rect.center()
-    )
+    _row(dialog, 1).review_button.click()
     app.processEvents()
-    editor = dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor")
+    editor = dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor")
     assert editor is not None and editor.isVisible()
-    assert item.text() == ""
     assert requests == []
     assert dialog._rows[1]["status"] == "unidentified"
-    editor.close()
+    _row(dialog, 1).review_button.click()  # the same button closes it again
     app.processEvents()
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is None
 
 
-def test_file_double_click_edits_identity_and_open_button_emits_current_full_path(review):
+def test_file_link_and_editor_open_file_emit_the_full_path(review):
     app, QtCore, _QtGui, QtTest, QtWidgets, dialog = review
     opened = []
     dialog.file_open_requested.connect(opened.append)
 
-    # The button works for a stored row too, using the original full path.
-    dialog.table.setCurrentCell(2, 3)
-    button = dialog.findChild(QtWidgets.QPushButton, "libraryOpenFile")
-    assert button is not None and button.isEnabled()
-    button.click()
+    # The file name is a link, also for a stored row, and carries the full path on hover.
+    link = _row(dialog, 2).file_link
+    assert link.toolTip() == "saved.pdf"
+    link.activated.emit()
     assert opened == ["saved.pdf"]
-    assert dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor") is None
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is None
 
-    # File-name column is table column 1 (column 0 is the selection checkbox).
-    item = dialog.table.item(1, 1)
-    rect = dialog.table.visualItemRect(item)
-    QtTest.QTest.mouseClick(
-        dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=rect.center()
-    )
-    QtTest.QTest.mouseDClick(
-        dialog.table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=rect.center()
-    )
+    _row(dialog, 1).review_button.click()
     app.processEvents()
-    assert opened == ["saved.pdf"]
-    editor = dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor")
-    assert editor is not None and editor.isVisible()
+    editor = dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor")
+    editor.findChild(QtWidgets.QPushButton, "libraryIdentityOpenFile").click()
+    assert opened == ["saved.pdf", "unknown.pdf"]
     editor.findChild(QtWidgets.QPushButton, "libraryIdentityCancel").click()
     app.processEvents()
-    button.click()
-    assert opened == ["saved.pdf", "unknown.pdf"]
-
-
-def test_review_table_is_read_only_and_checkbox_remains_usable(review):
-    app, QtCore, _QtGui, _QtTest, QtWidgets, dialog = review
-    for row in range(dialog.table.rowCount()):
-        for column in range(1, dialog.table.columnCount()):
-            assert not dialog.table.item(row, column).flags() & QtCore.Qt.ItemFlag.ItemIsEditable
-    assert dialog.table.editTriggers() == QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers
-    dialog.table.item(0, 0).setCheckState(QtCore.Qt.CheckState.Checked)
-    app.processEvents()
-    assert len(dialog.selected_rows()) == 1
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is None
 
 
 def test_review_uses_light_and_dark_callimachus_colours(review):
@@ -190,28 +216,28 @@ def test_review_uses_light_and_dark_callimachus_colours(review):
     dialog.set_dark_theme(False)
     app.processEvents()
     light_background = dialog.palette().color(QtGui.QPalette.ColorRole.Window)
-    light_text = dialog.table.palette().color(QtGui.QPalette.ColorRole.Text)
-    identified = dialog.table.item(0, 2).background().color()
-    manual = dialog.table.item(1, 2).background().color()
-    assert identified != manual
-    assert manual == dialog.table.item(1, 10).background().color()
+    light_sheet = dialog.styleSheet()
+    for tone in ("#145e34", "#6e4800", "#8f2434"):  # ready, review, unreadable
+        assert tone in light_sheet
     dialog.set_dark_theme(True)
     app.processEvents()
     dark_background = dialog.palette().color(QtGui.QPalette.ColorRole.Window)
-    dark_text = dialog.table.palette().color(QtGui.QPalette.ColorRole.Text)
+    dark_sheet = dialog.styleSheet()
     assert light_background.lightness() > dark_background.lightness() + 80
-    assert dark_text.lightness() > light_text.lightness() + 80
-    assert dialog.table.item(1, 2).background().color() != manual
-    assert dialog.table.item(0, 2).background().color() != dialog.table.item(1, 2).background().color()
+    for tone in ("#b5eed3", "#ffe0a1", "#ffb8bd"):
+        assert tone in dark_sheet and tone not in light_sheet
+    assert _row(dialog, 0).reason.property("tone") == "ready"
+    assert _row(dialog, 1).reason.property("tone") == "review"
     dialog.apply_saved([{"_session_id": "session", "_file_id": "two", "status": "stored"}])
-    assert dialog.table.item(1, 2).background().color() == dialog.table.item(0, 2).background().color()
+    assert _row(dialog, 1).reason.property("tone") == "ready"
+    assert dialog._group_headers["review"].isHidden()
 
 
 @pytest.mark.parametrize("language", ["en", "it"])
 def test_details_are_rendered_from_external_catalogue_instead_of_backend_english(review, language):
     app, QtCore, _QtGui, _QtTest, QtWidgets, _dialog = review
     from core.gui.desktop import load_translations
-    from core.gui.library_review import create_library_review_dialog
+    from core.gui.reviews.library import create_library_review_dialog
 
     text = load_translations(language)
     text["library_reason_choose_doi"] = "TRANSLATED DETAIL FROM CATALOGUE"
@@ -222,7 +248,7 @@ def test_details_are_rendered_from_external_catalogue_instead_of_backend_english
     }]
     dialog = create_library_review_dialog(QtCore, QtWidgets, text, rows)
     try:
-        detail = dialog.table.item(0, 10)
+        detail = dialog._row_widgets[0].reason
         assert detail.text() == text["library_reason_choose_doi"]
         assert "Internal English" not in detail.toolTip()
         dialog.apply_saved([{**rows[0], "status": "needs_review"}])
@@ -287,19 +313,19 @@ def test_open_library_and_identity_editor_follow_main_window_theme(tmp_path, mon
             time.sleep(0.01)
         dialog = window._library_dialog
         assert dialog is not None
-        dialog.table.setCurrentCell(0, 3)
-        dialog.findChild(QtWidgets.QPushButton, "libraryEditIdentity").click()
+        dialog._row_widgets[0].review_button.click()
         app.processEvents()
-        editor = dialog.findChild(QtWidgets.QDialog, "libraryIdentityEditor")
+        editor = dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor")
         assert editor is not None and editor.isVisible()
         role = QtGui.QPalette.ColorRole.Window
+        text_role = QtGui.QPalette.ColorRole.WindowText
         initial_dialog = dialog.palette().color(role).lightness()
-        initial_editor = editor.palette().color(role).lightness()
+        initial_editor = editor.palette().color(text_role).lightness()  # the editor is transparent
         window._dark = True
         window._apply_theme()
         app.processEvents()
         assert initial_dialog > dialog.palette().color(role).lightness() + 80
-        assert initial_editor > editor.palette().color(role).lightness() + 80
+        assert editor.palette().color(text_role).lightness() > initial_editor + 80
     finally:
         if window._library_dialog is not None:
             for child in window._library_dialog.findChildren(QtWidgets.QDialog):
@@ -318,48 +344,37 @@ def test_identity_editor_reserves_readable_fields_and_separated_rows(
     app, C, G, Q, W, dialog = review
     dialog.set_dark_theme(dark)
     if font_size != 13:
-        from core.gui.atlante import stylesheet as atlante_stylesheet
+        from core.gui.presentation.desktop_layout import stylesheet as atlante_stylesheet
         from core.gui.desktop import _stylesheet
 
         dialog.setStyleSheet(
             _stylesheet(dark=dark, font_size=font_size)
             + atlante_stylesheet(dark=dark, font_size=font_size)
         )
-    dialog.table.setCurrentCell(1, 3)
-    dialog.edit_identity_button.click()
+    dialog.resize(560, requested_height)
+    _row(dialog, 1).review_button.click()
     app.processEvents()
     editor = dialog._identity_editor
     assert editor is not None
 
-    # Exercise a compact requested size; the form scrolls instead of shrinking
-    # edit controls into overlapping rows.
-    editor.resize(560, requested_height)
-    app.processEvents()
-    scroll_area = editor.findChild(W.QScrollArea, "libraryIdentityFieldsScroll")
-    assert scroll_area is not None and scroll_area.widget() is not None
     fields = [
         editor.findChild(W.QLineEdit, f"libraryIdentity{suffix}")
         for _key, suffix in dialog.identity_fields
     ]
     assert all(fields)
-    minimum_gap = max(
-        8,
-        max((field.fontMetrics().height() + 2) // 3 for field in fields),
-    )
-    global_tops = [field.mapToGlobal(C.QPoint(0, 0)).y() for field in fields]
-    fields_layout = editor.findChild(W.QFormLayout)
-    for previous, current, previous_top, current_top in zip(
-        fields, fields[1:], global_tops, global_tops[1:]
-    ):
-        # QWidget height includes its complete frame border, so this checks
-        # the visible border-to-border separation in screen coordinates.
-        gap = current_top - (previous_top + previous.height())
-        assert gap >= minimum_gap, (
-            f"{previous.objectName()} to {current.objectName()}: gap={gap}, "
-            f"required={minimum_gap}, editor={editor.size()}, "
-            f"previous={previous.geometry()} at y={previous_top}, "
-            f"current={current.geometry()} at y={current_top}"
-        )
+    fields = [field for field in fields if field.isVisible()]  # identifiers live in the shared identifier input
+    assert len(fields) >= 3
+    minimum_gap = max(8, max((field.fontMetrics().height() + 2) // 3 for field in fields))
+    rects = [
+        C.QRect(field.mapToGlobal(C.QPoint(0, 0)), field.size()) for field in fields
+    ]
+    for first in range(len(fields)):
+        for second in range(first + 1, len(fields)):
+            a, b = rects[first], rects[second]
+            assert not a.intersects(b), (fields[first].objectName(), fields[second].objectName())
+            if a.left() < b.right() and b.left() < a.right():  # same column: rows stay separated
+                gap = max(b.top() - a.bottom(), a.top() - b.bottom()) - 1
+                assert gap >= minimum_gap, (fields[first].objectName(), fields[second].objectName(), gap)
 
     for field in fields:
         option = W.QStyleOptionFrame()
@@ -370,17 +385,8 @@ def test_identity_editor_reserves_readable_fields_and_separated_rows(
         assert field.height() >= field.sizeHint().height()
         assert contents.height() > 0
 
-    scroll_bar = scroll_area.verticalScrollBar()
-    if scroll_bar.maximum() > 0:
-        scroll_bar.setValue(scroll_bar.maximum())
-        app.processEvents()
-        viewport_top = scroll_area.viewport().mapToGlobal(C.QPoint(0, 0)).y()
-        last_top = fields[-1].mapToGlobal(C.QPoint(0, 0)).y()
-        assert last_top >= viewport_top
-        assert (
-            last_top + fields[-1].height()
-            <= viewport_top + scroll_area.viewport().height()
-        )
+    # The list scrolls instead of squeezing the editor.
+    assert dialog.scroll.horizontalScrollBar().maximum() == 0
 
 
 def test_manual_identity_confirmation_has_distinct_progress_copy(review):
@@ -388,11 +394,89 @@ def test_manual_identity_confirmation_has_distinct_progress_copy(review):
     from core.gui.desktop import load_translations
 
     dialog.set_identity_enabled(True)
-    dialog.table.setCurrentCell(1, 3)
-    dialog.edit_identity_button.click()
+    _row(dialog, 1).review_button.click()
     app.processEvents()
     editor = dialog._identity_editor
     dialog.identity_requested.connect(lambda *_args: dialog.set_busy(True))
     editor.findChild(W.QPushButton, "libraryIdentityOk").click()
     assert editor.findChild(W.QLabel, "libraryIdentityStatus").text() == load_translations("it")["library_confirming_identity"]
     dialog.set_busy(False)
+
+
+def test_escape_is_ignored_while_busy_and_closes_the_editor_before_the_dialog(review):
+    app, QtCore, _QtGui, QtTest, QtWidgets, dialog = review
+    _row(dialog, 1).review_button.click()
+    app.processEvents()
+    editor = dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor")
+    title = editor.findChild(QtWidgets.QLineEdit, "libraryIdentityTitle")
+    title.setFocus()
+    title.setText("A draft")
+
+    dialog.set_busy(True)
+    QtTest.QTest.keyClick(title, QtCore.Qt.Key.Key_Escape)
+    app.processEvents()
+    assert dialog.isVisible() and editor.isVisible() and title.text() == "A draft"
+
+    dialog.set_busy(False)
+    QtTest.QTest.keyClick(title, QtCore.Qt.Key.Key_Escape)  # first Esc: only the editor closes
+    app.processEvents()
+    assert dialog.isVisible()
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is None
+    QtTest.QTest.keyClick(dialog, QtCore.Qt.Key.Key_Escape)  # second Esc closes the dialog
+    app.processEvents()
+    assert not dialog.isVisible()
+
+
+def test_close_button_closes_the_dialog_even_with_an_open_editor(review):
+    app, _QtCore, _QtGui, _QtTest, QtWidgets, dialog = review
+    _row(dialog, 1).review_button.click()
+    app.processEvents()
+    assert dialog.findChild(QtWidgets.QFrame, "libraryIdentityEditor") is not None
+    dialog.close_button.click()
+    app.processEvents()
+    assert not dialog.isVisible()
+
+
+def test_ready_counter_excludes_rows_that_are_already_saved(review):
+    _app, _QtCore, _QtGui, _QtTest, _QtWidgets, dialog = review
+    # One identified row and one already-saved row are both listed under Ready.
+    assert dialog._group_headers["ready"].count.text() == "1"
+    from core.gui.desktop import load_translations
+    assert dialog.save_button.text() == load_translations("it")["library_save_papers_one"]
+    assert len(dialog.selected_rows()) == 1
+
+
+def test_elided_label_survives_deletion_with_a_pending_restyle(review):
+    app, QtCore, _QtGui, _QtTest, QtWidgets, _dialog = review
+    import sys
+    import shiboken6
+    from core.gui.presentation.library_rows import elided_label
+
+    errors = []
+    previous = sys.excepthook
+    sys.excepthook = lambda *info: errors.append(info)
+    try:
+        label = elided_label(QtCore, QtWidgets, None, "A long title that needs elision")
+        font = label.font()
+        font.setPointSize(font.pointSize() + 2)
+        label.setFont(font)  # queues the deferred re-elision
+        shiboken6.delete(label)
+        for _ in range(3):
+            app.processEvents()
+    finally:
+        sys.excepthook = previous
+    assert errors == []
+
+
+def test_fit_to_text_label_minimum_follows_the_live_font(review):
+    app, QtCore, _QtGui, _QtTest, QtWidgets, _dialog = review
+    from core.gui.presentation.library_rows import elided_label
+
+    label = elided_label(QtCore, QtWidgets, None, "Mostra testo", link=True)
+    label.fit_to_text(24)
+    before = label.minimumSizeHint().width()
+    assert before == label.fontMetrics().horizontalAdvance("Mostra testo") + 24
+    font = label.font()
+    font.setPointSize(font.pointSize() + 6)
+    label.setFont(font)
+    assert label.minimumSizeHint().width() > before

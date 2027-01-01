@@ -1,0 +1,82 @@
+{
+  "_comment": "Names of LaTeX commands and environments that tell the citations of a paper: those made with a command (tex.py) and the bracketed numbers typed by hand (tex_typed_citations.py). Add one to cover a new class or package without touching code. Capitals count.",
+
+  "_comment_one_list_citations": "Commands with one list of keys: \\cite{k1,k2}. Each is read with a capital too. \\citeauthor, \\citetitle and \\nocite print no citation and stay out.",
+  "one_list_citations": [
+    "cite", "citep", "citet", "citealp", "citealt", "citeyear", "citeyearpar", "parencite", "autocite",
+    "textcite", "footcite", "shortcite", "citenum", "onlinecite", "fullcite", "footfullcite", "smartcite",
+    "supercite", "footcitetext"
+  ],
+
+  "_comment_many_lists_citations": "Commands with several lists of keys (biblatex): \\cites[p. 1]{k1}[p. 2]{k2}. Each is read with a capital too.",
+  "many_lists_citations": [
+    "cites", "parencites", "textcites", "smartcites", "autocites", "footcites", "supercites"
+  ],
+
+  "_comment_citing_name_parts": "A command whose name holds one of these cites: then no typed number is read.",
+  "citing_name_parts": ["cite", "Cite", "CITE"],
+
+  "_comment_citing_commands": "Commands that cite under a name with none of those parts.",
+  "citing_commands": ["bibentry"],
+
+  "_comment_other_input_commands": "Commands that bring in a file the parser does not inline.",
+  "other_input_commands": ["subfile", "subfileinclude", "import", "subimport", "includefrom", "inputfrom"],
+
+  "_comment_code_environments": "Environments whose content is code, never running text.",
+  "code_environments": ["verbatim", "verbatim*", "Verbatim", "Verbatim*", "lstlisting", "minted", "alltt"],
+
+  "_comment_code_commands": "Commands whose argument is code or an address.",
+  "code_commands": ["verb", "lstinline", "mintinline", "url", "path", "nolinkurl", "code", "href"],
+
+  "_comment_delimiter_commands": "Of the code commands, those that may close their code with any character: \\verb|x|.",
+  "delimiter_commands": ["verb", "lstinline", "mintinline"],
+
+  "_comment_language_commands": "Of the code commands, those that name a language before the code.",
+  "language_commands": ["mintinline"],
+
+  "_comment_math_environments": "Formula environments, without the star.",
+  "math_environments": [
+    "equation", "align", "alignat", "flalign", "gather", "multline", "eqnarray", "math", "displaymath", "array",
+    "split", "cases", "subarray", "IEEEeqnarray", "dmath", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix",
+    "Vmatrix", "smallmatrix"
+  ],
+
+  "_comment_front_matter_commands": "Commands that open a title, author or affiliation line.",
+  "front_matter_commands": ["title", "author", "affiliation", "affil", "address", "institute", "email", "date", "thanks"],
+
+  "_comment_centred_environments": "Environments of title pages and centred blocks.",
+  "centred_environments": ["center", "flushleft", "flushright", "titlepage"],
+
+  "_comment_prose_environments": "Only inside these environments, and inside the braces of the prose commands, is text running text.",
+  "prose_environments": [
+    "document", "abstract", "itemize", "enumerate", "description", "quote", "quotation", "figure", "figure*",
+    "table", "table*", "minipage", "frontmatter", "sloppypar", "small", "footnotesize", "theorem", "lemma",
+    "proof", "definition", "corollary", "remark", "example", "proposition", "conjecture", "keyword",
+    "keywords", "IEEEkeywords", "multicols", "columns", "column", "frame", "block", "appendices", "appendix",
+    "singlespace", "doublespace", "onehalfspace", "spacing", "linenumbers", "highlights",
+    "acknowledgments", "acknowledgements", "acks"
+  ],
+
+  "_comment_prose_commands": "Commands whose braces hold running text.",
+  "prose_commands": [
+    "textbf", "textit", "emph", "textrm", "textsf", "textsc", "textup", "textmd", "textsl", "underline",
+    "uline", "mbox", "footnote", "footnotetext", "caption", "abstract", "section", "subsection",
+    "subsubsection", "paragraph", "subparagraph", "chapter", "textcolor", "href", "hl", "textsuperscript"
+  ],
+
+  "_comment_abbreviations": "Abbreviations, besides those of core/parse/parser_text.py, after which no sentence begins.",
+  "abbreviations": ["refs."],
+
+  "_comment_interval_words": "Words that make the pair or range after them an interval or a scale, not a citation.",
+  "interval_words": [
+    "range", "ranges", "ranged", "ranging", "scale", "scales", "interval", "intervals", "between", "within",
+    "score from", "scores from", "scored from", "values from", "values of", "varied from", "varies from",
+    "fall in", "falls in", "fell in", "lie in", "lies in", "lay in"
+  ],
+
+  "_comment_interval_linking_words": "Small words that may stand, at most two, between an interval word and the numbers.",
+  "interval_linking_words": ["a", "an", "the", "of", "from", "in", "on", "over", "to", "at", "with", "within", "between", "its", "their", "was", "is", "were", "are"],
+
+  "_comment_item_joiners": "Words that, like a comma, open the next item of a list announced by a colon.",
+  "item_joiners": ["and", "or"]
+}

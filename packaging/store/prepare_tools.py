@@ -206,6 +206,7 @@ def rows(manifest: dict):
     yield manifest["qt_libclang"]["extractor"]
     yield manifest["perl"]
     yield manifest["rust"]
+    yield manifest["rust_lingua"]
     yield manifest["nasm"]
 
 
@@ -283,6 +284,10 @@ def prepare(tools_root: Path, manifest: dict, *, download_only: bool):
     rust = manifest["rust"]
     extract_tar_xz(downloaded[rust["filename"]], tools_root / rust["destination"])
     materialize_rust(tools_root / rust["destination"])
+    # Lingua alone needs Rust 1.88 (let-chains); it gets its own prefix so cryptography keeps 1.85.
+    rust_lingua = manifest["rust_lingua"]
+    extract_tar_xz(downloaded[rust_lingua["filename"]], tools_root / rust_lingua["destination"])
+    materialize_rust(tools_root / rust_lingua["destination"])
 
     # The CMake and Ninja wheels are verified against the immutable versioned PyPI file records.
     for name, (row, archive) in pypi_wheels.items():
@@ -291,7 +296,7 @@ def prepare(tools_root: Path, manifest: dict, *, download_only: bool):
     expected_tools = [
         tools_root / nasm["destination"] / nasm["executable"],
         tools_root / "python-build-tools/cmake/cmake/data/bin/cmake.exe",
-        tools_root / "python-build-tools/ninja/ninja/data/bin/ninja.exe",
+        tools_root / "python-build-tools/ninja/ninja-1.13.2.data/scripts/ninja.exe",
     ]
     for path in expected_tools:
         if not path.is_file():

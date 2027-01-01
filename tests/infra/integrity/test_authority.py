@@ -23,6 +23,7 @@ from core.infra.integrity import (
     IntegrityAuthorityClient,
 )
 from core.infra.integrity import authority as authority_module
+from core.infra.integrity.liveness import DEAD
 from core.infra.integrity.service import WorkerCapabilityRegistry, serve
 
 
@@ -62,6 +63,8 @@ def _authority(tmp_path):
         protected_root=str(protected_root),
         authority_id="test-authority",
         enforce_permissions=False,
+        # Whoever left a lease open in these tests has died.
+        owner_liveness=lambda _identity: DEAD,
     )
     return authority, protected_root, authority_root
 
@@ -130,6 +133,119 @@ def test_authority_detects_file_and_local_database_rewrite(tmp_path):
         "difference_kind": "changed",
         "logical_path": "artifact.txt",
     }]
+
+
+def test_report_publication_uses_last_committed_pointer_across_real_crash(tmp_path):
+    from core.report.publication import new_revision, stage_manifest, stage_pointer
+
+    authority, protected_root, authority_root = _authority(tmp_path)
+    run_dir = _run(protected_root)
+    _mirror_checkpoint(run_dir, authority.enroll(str(run_dir), caller_role="trusted_writer"))
+    lease = authority.begin_transition(
+        str(run_dir), checkpoint_kind="report", caller_role="trusted_writer",
+        authenticated_caller="uid:writer", authenticated_process="process:first",
+    )["lease"]
+    publication_id, directory = new_revision(str(run_dir))
+    Path(directory, "report.md").write_text("first report", encoding="utf-8")
+    Path(directory, "report.journal.md").write_text("first journal", encoding="utf-8")
+    first = stage_manifest(publication_id, directory)
+    stage_pointer(str(run_dir), first)
+    repo = RunRepository.open(str(run_dir))
+    repo.update_run_phase("done")
+    repo.close()
+    result = authority.commit_transition(
+        str(run_dir), lease_id=lease["lease_id"], caller_role="trusted_writer",
+        authenticated_caller="uid:writer", authenticated_process="process:first",
+    )
+    _mirror_checkpoint(run_dir, result)
+    assert authority.committed_report_publication(str(run_dir))["publication"] == first
+
+
+    child = """
+import os, sys
+from pathlib import Path
+from core.infra.db import RunRepository
+from core.infra.integrity import FileAuthority
+from core.report.publication import new_revision, stage_manifest, stage_pointer
+authority_root, protected_root, run_dir = sys.argv[1:4]
+authority = FileAuthority(authority_root=authority_root,
+    key_file=str(Path(authority_root, 'key')), protected_root=protected_root,
+    authority_id='test-authority', enforce_permissions=False)
+authority.begin_transition(run_dir, checkpoint_kind='report', caller_role='trusted_writer',
+    authenticated_caller='uid:writer', authenticated_process='process:crashed')
+publication_id, directory = new_revision(run_dir)
+Path(directory, 'report.md').write_text('candidate report', encoding='utf-8')
+Path(directory, 'report.journal.md').write_text('candidate journal', encoding='utf-8')
+stage_pointer(run_dir, stage_manifest(publication_id, directory))
+repo = RunRepository.open(run_dir)
+repo.update_run_phase('resolve')
+repo.close()
+os._exit(73)
+"""
+    project_root = Path(__file__).resolve().parents[3]
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = os.pathsep.join(filter(None, (str(project_root), environment.get("PYTHONPATH"))))
+    exited = subprocess.run(
+        [sys.executable, "-c", child, str(authority_root), str(protected_root), str(run_dir)],
+        cwd=str(project_root), env=environment, capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert exited.returncode == 73, exited.stderr
+    selected = authority.committed_report_publication(str(run_dir))
+    assert selected["publication"] == first
+    assert selected["pending"] is True
+    assert Path(directory, "report.md").read_text(encoding="utf-8") == "first report"
+    assert authority.recover_pipeline_transition(
+        str(run_dir), caller_role="trusted_writer", authenticated_caller="uid:writer",
+        authenticated_process="process:recovery",
+    )["status"] == "recovered"
+    assert authority.committed_report_publication(str(run_dir))["publication"] == first
+
+    unrelated = authority.begin_transition(
+        str(run_dir), checkpoint_kind="external_input", caller_role="trusted_writer",
+        authenticated_caller="uid:writer", authenticated_process="process:recovery",
+    )["lease"]
+    new_id, new_dir = new_revision(str(run_dir))
+    Path(new_dir, "report.md").write_text("unrelated report", encoding="utf-8")
+    Path(new_dir, "report.journal.md").write_text("unrelated journal", encoding="utf-8")
+    stage_pointer(str(run_dir), stage_manifest(new_id, new_dir))
+    with pytest.raises(AuthorityIntegrityError, match="only a completed report checkpoint"):
+        authority.commit_transition(
+            str(run_dir), lease_id=unrelated["lease_id"], caller_role="trusted_writer",
+            authenticated_caller="uid:writer", authenticated_process="process:recovery",
+        )
+    assert authority.committed_report_publication(str(run_dir))["publication"] == first
+
+
+def test_source_correction_receipt_reads_only_last_protected_database_snapshot(tmp_path):
+    authority, protected_root, _ = _authority(tmp_path)
+    run_dir = _run(protected_root)
+    repo = RunRepository.open(str(run_dir))
+    repo.replace_parse_payload(
+        claims=[], references=[{"ref_id": "r1", "ref_number": 1, "raw_entry": "Combined entry"}], citations=[],
+    )
+    target = repo.source_correction_target("r1")
+    repo.close()
+    _mirror_checkpoint(run_dir, authority.enroll(str(run_dir), caller_role="trusted_writer"))
+    lease = authority.begin_transition(
+        str(run_dir), checkpoint_kind="external_input", caller_role="trusted_writer",
+        authenticated_caller="uid:writer", authenticated_process="process:writer",
+    )["lease"]
+    repo = RunRepository.open(str(run_dir))
+    repo.create_source_correction_request(
+        request_id="a" * 32, target_ref_id="r1", base_sha256=target["base_sha256"],
+        source_texts=["First source", "Second source"], channel_id="b" * 64,
+        producer_class="local_operator_unattested", producer_identity="desktop-control",
+    )
+    repo.apply_source_correction_request("a" * 32)
+    repo.close()
+    assert authority.committed_source_correction_request(str(run_dir), "a" * 32)["request"] is None
+    committed = authority.commit_transition(
+        str(run_dir), lease_id=lease["lease_id"], caller_role="trusted_writer",
+        authenticated_caller="uid:writer", authenticated_process="process:writer",
+    )
+    receipt = authority.committed_source_correction_request(str(run_dir), "a" * 32)
+    assert receipt["checkpoint_id"] == committed["checkpoint"]["checkpoint_id"]
+    assert receipt["request"]["status"] == "applied"
 
 
 def test_agent_cannot_enroll_or_commit_clean_transition(tmp_path):
@@ -260,6 +376,31 @@ def test_aborted_transition_closes_lease_without_authorising_mutation(tmp_path):
         authenticated_caller="uid:writer",
     )["lease"]
     assert replacement["lease_id"] != lease["lease_id"]
+
+
+def test_abort_over_changed_artifacts_keeps_the_lease_for_recovery(tmp_path):
+    authority, protected_root, _ = _authority(tmp_path)
+    run_dir = _run(protected_root)
+    enrolled = authority.enroll(str(run_dir), caller_role="trusted_writer")
+    _mirror_checkpoint(run_dir, enrolled)
+    caller = {"caller_role": "trusted_writer", "authenticated_caller": "uid:writer"}
+    lease = authority.begin_transition(
+        str(run_dir), checkpoint_kind="phase_boundary",
+        authenticated_process="process:failed", **caller,
+    )["lease"]
+    (run_dir / "artifact.txt").write_text("partial phase output", encoding="utf-8")
+
+    result = authority.abort_transition(
+        str(run_dir), lease_id=lease["lease_id"], reason="phase raised",
+        authenticated_process="process:failed", **caller,
+    )
+
+    assert result == {"status": "recovery_pending", "lease_id": lease["lease_id"]}
+    recovered = authority.recover_pipeline_transition(
+        str(run_dir), authenticated_process="process:resume", **caller,
+    )
+    assert recovered["status"] == "recovered"
+    assert (run_dir / "artifact.txt").read_text(encoding="utf-8") == "original"
 
 
 def test_debug_override_closes_interrupted_transition_before_new_checkpoint(tmp_path):

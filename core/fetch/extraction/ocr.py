@@ -49,10 +49,15 @@ import tempfile
 import threading
 from pathlib import Path
 
-try:
-    from core.fetch.extraction import pdf as _pdf
-except ImportError:
-    import pdf as _pdf
+if not __package__:
+    # Direct ``python core/fetch/extraction/ocr.py`` runs: import the sibling
+    # extraction modules from the repository package, as core/fetch/service.py does.
+    _REPOSITORY_ROOT = str(Path(__file__).resolve().parents[3])
+    if _REPOSITORY_ROOT not in sys.path:
+        sys.path.insert(0, _REPOSITORY_ROOT)
+
+from core.fetch.extraction import pdf as _pdf
+from core.shared.child_window import child_window_flags
 
 OCR_TIMEOUT = 600   # OCR is slow; allow up to 10 min per document
 # Each Fetch identity batch renders at most three pages. Allow 90 seconds for
@@ -213,6 +218,8 @@ def _ocrmypdf(pdf_path: str, lang: str, pages: tuple[int, ...] | None = None) ->
             ["ocrmypdf", "--force-ocr", "--language", lang,
              "--sidecar", sidecar, pdf_path, out_pdf],
             check=True, capture_output=True, timeout=OCR_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=child_window_flags(),
         )
         if os.path.exists(sidecar):
             text = open(sidecar, encoding="utf-8", errors="replace").read()
@@ -241,6 +248,8 @@ def _tesseract_poppler(pdf_path: str, lang: str, dpi: int,
         subprocess.run(
             command + [pdf_path, prefix],
             check=True, capture_output=True, timeout=OCR_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=child_window_flags(),
         )
         rendered = sorted(f for f in os.listdir(tmpdir) if f.endswith(".png"))
         if not rendered:
@@ -253,6 +262,8 @@ def _tesseract_poppler(pdf_path: str, lang: str, dpi: int,
             res = subprocess.run(
                 ["tesseract", img, "stdout", "-l", lang],
                 check=True, capture_output=True, timeout=OCR_TIMEOUT,
+                stdin=subprocess.DEVNULL,
+                creationflags=child_window_flags(),
             )
             chunks.append(res.stdout.decode("utf-8", errors="replace"))
         text = "\n\n".join(chunks)

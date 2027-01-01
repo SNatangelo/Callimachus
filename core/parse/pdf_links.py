@@ -35,10 +35,9 @@ import os
 import re
 
 # Named-destination patterns that denote a reference anchor, loaded from an
-# external JSON (editable without touching code).  These are only a fast
-# accelerator: a destination that lands in the bibliography region is treated as
-# a reference anchor regardless of its name (see _ref_anchor_names), so an
-# unknown publisher's scheme still works without being listed.
+# external JSON (editable without touching code).  Besides these, a destination
+# that lands in the bibliography region counts when its name still reads like a
+# reference anchor (see _ref_anchor_names and _REGION_REF_NAME_RE).
 _ANCHORS_JSON = os.path.join(
     os.path.dirname(__file__), "config", "link_anchors.json")
 
@@ -65,9 +64,19 @@ def _name_looks_like_ref(name: str) -> bool:
 
 try:
     from core.parse import parser_text as _parser_text
+    from core.parse.extractors.pdf_biblio_cleanup import page_debris, page_debris_line
 except ImportError:  # pragma: no cover - direct-execution import path
     import parser_text as _parser_text
+    from pdf_biblio_cleanup import page_debris, page_debris_line
 _BIB_HEADING_RE = _parser_text.bibliography_heading_re()
+
+# Past the heading, a destination is a reference anchor only if its name reads like
+# one (cite.key, bib12, ref3, b7, CR14).  Figure, table, section and appendix
+# destinations also land after the heading and are not entries.
+_REGION_REF_NAME_RE = re.compile(
+    r"^(?:(?:cite|bibr?|ref|reference)(?:[._:\-]\S+|\d\S*)?|b[._:\-]?\d+|(?:bm_)?cr[._:\-]?\d+)$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -79,6 +88,7 @@ class Citation:
     text: str          # the in-text text under the link rect (may be a fragment)
     target: str        # destination name it points to (== a Reference.name)
     years: set = field(default_factory=set)  # year(s) carried by / adjacent to it
+    through: str = ""  # for a number: the text of its line up to the end of the link
 
 
 @dataclass
@@ -90,12 +100,16 @@ class Reference:
     y: float           # top-down y of the entry start on its page
     text: str = ""     # entry text, sliced between consecutive anchors
     key: str | None = None   # citation key parsed from the name, when encoded
+    col: int = 0       # reading-order column of the anchor on its page
+    x: float = 0.0     # left edge of the anchor
 
 
 @dataclass
 class LinkLayer:
     references: dict[str, Reference] = field(default_factory=dict)
     citations: list[Citation] = field(default_factory=list)
+    # Why the last-resort reference recovery declined to use this layer, if it did.
+    recovery_refusal: str | None = None
 
     def resolved(self) -> list[tuple[Citation, Reference]]:
         """Citations whose target is a known reference anchor."""
@@ -248,7 +262,8 @@ def _augment_citations(doc, citations: list["Citation"]) -> list["Citation"]:
                               max(m.rect[2], c.rect[2]), max(m.rect[3], c.rect[3]))
                     m.text = (m.text + " " + c.text).strip()
                     continue
-        merged.append(Citation(page=c.page, rect=c.rect, text=c.text, target=c.target))
+        merged.append(Citation(page=c.page, rect=c.rect, text=c.text, target=c.target,
+                               through=c.through))
 
     words_by_page: dict[int, list] = {}
     for c in merged:
@@ -279,16 +294,30 @@ def _augment_citations(doc, citations: list["Citation"]) -> list["Citation"]:
     return merged
 
 
-def _column(x_left: float, page_width: float) -> int:
-    """Reading-order column index (two-column max) from a block's LEFT edge.
+def _column_starts(xs, page_width: float) -> list[float]:
+    """Left edges of a page's text columns: its block x-starts, clustered.
+
+    Starts closer than 15% of the page width are one column (indents, wrapped
+    lines); any number of columns is found, not just two.
+    """
+    gap = page_width * 0.15
+    starts: list[float] = []
+    last = None
+    for x in sorted(float(v) for v in xs):
+        if last is None or x - last > gap:
+            starts.append(x)
+        last = x
+    return starts
+
+
+def _column(x_left: float, starts: list[float]) -> int:
+    """Reading-order column index from a block's LEFT edge.
 
     Keyed on the left edge, not the centre: a full-width single-column entry and
-    its short continuation lines all start at the left margin (column 0), while a
-    genuine right-column entry starts past the page midpoint (column 1).  Using
-    the centre would split a full-width line (centre ≈ midpoint) from its own
-    short wrapped lines.
+    its short continuation lines all start at the left margin, while a genuine
+    right-column entry starts at the next column start.
     """
-    return 0 if x_left < page_width / 2.0 else 1
+    return max(0, bisect.bisect_right(starts, x_left) - 1)
 
 
 def _bibliography_region(doc) -> tuple[int, float] | None:
@@ -312,14 +341,14 @@ def _bibliography_region(doc) -> tuple[int, float] | None:
 def _ref_anchor_names(doc, dests: dict) -> set[str]:
     """Destination names that denote a reference anchor: either the name matches
     a known pattern (fast path), or the destination lands in the bibliography
-    region (generic — covers any producer's naming)."""
+    region under a name that reads like a reference anchor."""
     region = _bibliography_region(doc)
     names: set[str] = set()
     for name, dest in dests.items():
         if _name_looks_like_ref(name):
             names.add(name)
             continue
-        if region is None:
+        if region is None or not _REGION_REF_NAME_RE.match(name):
             continue
         page_no = dest.get("page")
         pt = _dest_point(dest)
@@ -332,6 +361,95 @@ def _ref_anchor_names(doc, dests: dict) -> set[str]:
         if (page_no, y_top) >= region:  # at or after the References heading
             names.add(name)
     return names
+
+
+def _is_debris(text: str, shapes: set, notes: set) -> bool:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return bool(lines) and all(page_debris_line(ln, shapes, notes) for ln in lines)
+
+
+def _block_pieces(block, anchor_ys: list[float]) -> list[tuple[float, str]]:
+    """(y, text) pieces of one block: the block whole, or its lines when an anchor
+    falls inside it (two entries in one block are split at the second anchor)."""
+    x0, y0, _x1, y1, text = block[:5]
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    height = (y1 - y0) / len(lines) if lines else 0.0
+    inside = any(y0 + 0.9 * height < ay < y1 - 0.1 * height for ay in anchor_ys)
+    if len(lines) < 2 or not inside:
+        return [(y0, (text or "").replace("\n", " ").strip())]
+    return [(y0 + (i + 0.5) * height, line) for i, line in enumerate(lines)]
+
+
+def _slice_entry_texts(anchors, blocks_by_page, widths):
+    """Entry text of each anchor, and its column, from the page text blocks.
+
+    Each block (or line, where one block holds two entries) goes to the latest
+    anchor at or before it in column-aware reading order, so an entry collects its
+    own blocks across line wraps, column breaks and page breaks without absorbing
+    a neighbour.  Page furniture and page-bottom notes between the last entry of a
+    page and the next page are not entry text.
+    """
+    starts = {
+        pno: _column_starts(
+            [b[0] for b in blocks_by_page.get(pno, ())]
+            + [a["x"] for a in anchors if a["page"] == pno], widths[pno])
+        for pno in widths
+    }
+    placed = sorted(
+        (((a["page"], _column(a["x"], starts[a["page"]]), a["y"] - 3.0), a) for a in anchors),
+        key=lambda item: (item[0], _name_order(item[1]["name"])),
+    )
+    positions = [pos for pos, _a in placed]
+    names = [a["name"] for _pos, a in placed]
+    buckets: dict[str, list[tuple]] = {name: [] for name in names}
+    for pno, blocks in blocks_by_page.items():
+        for b in blocks:
+            if not (b[4] or "").strip():
+                continue
+            col = _column(b[0], starts[pno])
+            ys = [p[2] for p in positions if p[0] == pno and p[1] == col]
+            for y, piece in _block_pieces(b, ys):
+                pos = (pno, col, y)
+                i = bisect.bisect_right(positions, pos) - 1
+                if i >= 0:  # a block before the first anchor is the heading
+                    buckets[names[i]].append((pos, piece))
+
+    page_text = "\f".join(
+        "\n".join(t for _pos, t in sorted(
+            (((_column(b[0], starts[pno]), b[1]), b[4].strip()) for b in blocks_by_page[pno]
+             if (b[4] or "").strip()), key=lambda item: item[0]))
+        for pno in sorted(blocks_by_page))
+    shapes, notes = page_debris(page_text) if page_text else (set(), set())
+    texts: dict[str, str] = {}
+    for index, name in enumerate(names):
+        own_page = positions[index][0]
+        last_on_page = index + 1 == len(names) or positions[index + 1][0] != own_page
+        kept = [
+            (pos, t) for pos, t in sorted(buckets[name], key=lambda item: item[0])
+            if not ((last_on_page or pos[0] != own_page) and _is_debris(t, shapes, notes))
+        ]
+        texts[name] = " ".join(t.replace("\n", " ").strip() for _pos, t in kept).strip()
+    return texts, {name: positions[i][1] for i, name in enumerate(names)}
+
+
+def _page_lines(page) -> list[list]:
+    """Every text line of *page* as ``(character, box)`` pairs."""
+    return [
+        [(char["c"], char["bbox"]) for span in line["spans"] for char in span["chars"]]
+        for block in page.get_text("rawdict")["blocks"]
+        for line in block.get("lines", ())
+    ]
+
+
+def _text_through(lines: list[list], rect) -> str:
+    """The text of a line up to the last character under *rect*."""
+    for chars in lines:
+        under = [index for index, (_char, box) in enumerate(chars)
+                 if rect.x0 <= (box[0] + box[2]) / 2 <= rect.x1
+                 and rect.y0 <= (box[1] + box[3]) / 2 <= rect.y1]
+        if under:
+            return "".join(char for char, _box in chars[max(0, under[-1] - 30):under[-1] + 1])
+    return ""
 
 
 def extract_link_layer(path: str) -> LinkLayer | None:
@@ -351,14 +469,15 @@ def extract_link_layer(path: str) -> LinkLayer | None:
 
     try:
         dests = doc.resolve_names() if hasattr(doc, "resolve_names") else {}
-        # Names that are reference anchors: known naming pattern OR a destination
-        # landing in the bibliography region (generic, any producer).
+        # Names that are reference anchors: known naming pattern OR a
+        # reference-like name landing in the bibliography region.
         anchor_names = _ref_anchor_names(doc, dests)
 
         # 1) Collect in-text citation hotspots (named links to ref anchors).
         citations: list[Citation] = []
         ref_names: set[str] = set()
         for pno, page in enumerate(doc):
+            lines = None
             for l in page.get_links():
                 if l.get("kind") != fitz.LINK_NAMED:
                     continue
@@ -370,7 +489,12 @@ def extract_link_layer(path: str) -> LinkLayer | None:
                     text = page.get_textbox(rect).replace("\n", " ").strip()
                 except Exception:
                     text = ""
+                through = ""
+                if any(char.isdigit() for char in text):
+                    lines = _page_lines(page) if lines is None else lines
+                    through = _text_through(lines, rect)
                 citations.append(Citation(
+                    through=through,
                     page=pno,
                     rect=(rect.x0, rect.y0, rect.x1, rect.y1),
                     text=text,
@@ -381,10 +505,8 @@ def extract_link_layer(path: str) -> LinkLayer | None:
         if not citations:
             return None
 
-        # 2) Resolve each reference anchor to a column-aware reading position.
-        # PDF destination y is bottom-up; flip to top-down and derive the column
-        # from x so two-column bibliographies read down each column, not across.
-        # A tiny upward nudge keeps an anchor just above its own first line.
+        # 2) Resolve each reference anchor to a position (page, x, top-down y).
+        # PDF destination y is bottom-up; flip it to top-down with the page height.
         anchors: list[dict] = []
         for name in sorted(ref_names, key=_name_order):
             dest = dests.get(name)
@@ -396,54 +518,32 @@ def extract_link_layer(path: str) -> LinkLayer | None:
             pt = _dest_point(dest)
             if pt is None:
                 continue
-            x, y_pdf = pt
-            page = doc[page_no]
-            y_top = page.rect.height - y_pdf
-            col = _column(x, page.rect.width)
             anchors.append({
-                "name": name, "page": page_no, "y": y_top,
-                "pos": (page_no, col, y_top - 3.0),
+                "name": name, "page": page_no, "x": pt[0],
+                "y": doc[page_no].rect.height - pt[1],
             })
 
         if not anchors:
             return None
 
-        # 3) Assemble each reference from the text blocks between consecutive
-        # anchors, in column-aware reading order.  PyMuPDF's "blocks" mode groups
-        # words into layout blocks (a column-correct paragraph/line unit); each
-        # block is assigned to the latest anchor at or before it in reading order,
-        # so a reference collects exactly its own blocks — across line wraps,
-        # column breaks and page breaks — without absorbing a neighbour.
-        anchors.sort(key=lambda a: (a["pos"], _name_order(a["name"])))
-        anchor_positions = [a["pos"] for a in anchors]
-        anchor_names = [a["name"] for a in anchors]
-        buckets: dict[str, list[tuple]] = {a["name"]: [] for a in anchors}
+        # 3) Assemble each reference from the text blocks of its anchor.
         read_blocks = _blocks_reader(doc)
+        blocks_by_page: dict[int, list] = {}
+        widths: dict[int, float] = {}
         for pno in sorted({a["page"] for a in anchors}):
-            page = doc[pno]
-            pw = page.rect.width
+            widths[pno] = doc[pno].rect.width
             try:
-                blocks = read_blocks(page)
+                blocks_by_page[pno] = list(read_blocks(doc[pno]))
             except Exception:
-                blocks = []
-            for b in blocks:
-                x0, y0, x1, y1, btext = b[0], b[1], b[2], b[3], b[4]
-                if not (btext or "").strip():
-                    continue
-                pos = (pno, _column(x0, pw), y0)
-                i = bisect.bisect_right(anchor_positions, pos) - 1
-                if i < 0:
-                    continue  # block before the first anchor (e.g. "References")
-                buckets[anchor_names[i]].append((pos, btext))
-
-        references: dict[str, Reference] = {}
-        for a in anchors:
-            blks = sorted(buckets[a["name"]], key=lambda t: t[0])
-            text = " ".join(t[1].replace("\n", " ").strip() for t in blks).strip()
-            references[a["name"]] = Reference(
-                name=a["name"], page=a["page"], y=a["y"],
-                text=text, key=_key_from_name(a["name"]),
+                blocks_by_page[pno] = []
+        texts, columns = _slice_entry_texts(anchors, blocks_by_page, widths)
+        references = {
+            a["name"]: Reference(
+                name=a["name"], page=a["page"], y=a["y"], text=texts[a["name"]],
+                key=_key_from_name(a["name"]), col=columns[a["name"]], x=a["x"],
             )
+            for a in anchors
+        }
 
         # Merge split citation boxes and tag each with the year(s) it carries,
         # so an orphan (surname, year) can be paired to the exact link target.

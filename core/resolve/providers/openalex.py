@@ -16,11 +16,43 @@ import urllib.parse
 
 try:
     from .. import sources as _sources
+    from ..evidence.title_records import normalize_title_aliases
+    from ._article_search import supports_article_search as supports
+    from ._batch_binding import BatchBinding
+    from ._batch_diagnostics import with_batch_note
+    from ._openalex.title_search import records_for_title
+    from ._openalex.work_result import (
+        NAME,
+        _canonical_openalex_work_id,
+        _filter_safe,
+        _fulltext_links,
+        _hosted_pdf_id,
+        _hosted_pdf_url,
+        _is_openalex_hosted_content_url,
+        _reconstruct_abstract,
+        _result_from_records,
+    )
 except ImportError:
     from resolve import sources as _sources
+    from resolve.evidence.title_records import normalize_title_aliases
+    from resolve.providers._article_search import supports_article_search as supports
+    from resolve.providers._batch_binding import BatchBinding
+    from resolve.providers._batch_diagnostics import with_batch_note
+    from resolve.providers._openalex.title_search import records_for_title
+    from resolve.providers._openalex.work_result import (
+        NAME,
+        _canonical_openalex_work_id,
+        _filter_safe,
+        _fulltext_links,
+        _hosted_pdf_id,
+        _hosted_pdf_url,
+        _is_openalex_hosted_content_url,
+        _reconstruct_abstract,
+        _result_from_records,
+    )
+from ..word_lists import record_list
 
 
-NAME = "openalex"
 CREDENTIAL_SPECS = ({
     "provider": "openalex",
     "env_name": "OPENALEX_API_KEY",
@@ -28,86 +60,43 @@ CREDENTIAL_SPECS = ({
     "label": "OpenAlex",
 },)
 RESOLVE_NAME = "openalex_search"
+
+
+def _raise_identifier_repair_cooldown(exc: BaseException, resolve_mod) -> None:
+    """Propagate only pre-send cooldowns from the explicit repair capability."""
+    http = resolve_mod._http
+    if isinstance(exc, http.ProviderCooldownDeferred):
+        raise exc
+    if isinstance(exc, http._host_limiter.HostCooldownExceeded):
+        raise http.ProviderCooldownDeferred(
+            not_before=resolve_mod.time.monotonic() + exc.wait_seconds,
+            provider=RESOLVE_NAME,
+            physical_429_count=getattr(exc, "physical_429_count", 0),
+            physical_429_tokens=getattr(exc, "physical_429_tokens", ()),
+        ) from exc
+
+
 MANIFEST = {
     "origin": "openalex",
     "weak_abstract_origin": True,
 }
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
-JOURNAL_COVERAGE = {"resolver": "openalex", "rule_version": "openalex-source-issn/v1"}
 _IDSIA_MIRROR_BASE = "https://sferics.idsia.ch/pub/juergen/"
 _IDSIA_ALIAS_MAP = {
-    "ch7.ps.gz": "gradientflow.pdf",
-    "fki-207-95.ps.gz": "lstm.pdf",
-    "fki-207-95r.ps.gz": "lstm.pdf",
-    "fki-207-95rev.ps.gz": "lstm.pdf",
-    "lstm.ps.gz": "lstm.pdf",
-}
+    record["file"]: record["copy"] for record in record_list("curated_records", "idsia_moved_files", ("file", "copy"))}
 MAX_CANDIDATE_ITEMS = 4
 _BATCH_ENV = "CITATION_VERIFIER_OPENALEX_BATCH"
 _BATCH_LOCAL = threading.local()
 _BATCH_SELECT = (
     "id,doi,title,publication_year,authorships,abstract_inverted_index,"
-    "open_access,best_oa_location,primary_location,locations,has_fulltext"
+    "open_access,best_oa_location,primary_location,locations,has_fulltext,"
+    "has_content,content_urls,is_retracted"
 )
 _FETCH_WORK_FIELDS = (
-    "id", "doi", "title", "open_access", "best_oa_location",
-    "primary_location", "locations", "has_fulltext",
+    "id", "doi", "title", "publication_year", "open_access",
+    "best_oa_location", "primary_location", "locations", "has_fulltext",
+    "has_content", "content_urls",
 )
-
-
-def _http_error_body(exc: urllib.error.HTTPError) -> str | None:
-    try:
-        body = exc.read()
-    except Exception:
-        return None
-    if isinstance(body, bytes):
-        return body.decode("utf-8", errors="replace")
-    return str(body) if body is not None else None
-
-
-def probe_journal_coverage(authority: dict) -> dict:
-    """Use OpenAlex's exact source-by-ISSN route; title search is inadmissible."""
-    from core.resolve import service as resolve_mod
-    issns = authority.get("issns") if isinstance(authority, dict) else ()
-    if not isinstance(issns, tuple) or not issns:
-        raise ValueError("coverage authority has no registered ISSN")
-    replies = []
-    for issn in issns:
-        url = f"https://api.openalex.org/sources/issn:{urllib.parse.quote(issn)}"
-        try:
-            status, body = resolve_mod._get(url)
-            payload = json.loads(body)
-            returned_issns = payload.get("issn") if isinstance(payload, dict) else None
-            if not isinstance(returned_issns, list):
-                returned_issns = []
-            if isinstance(payload, dict) and isinstance(payload.get("issn_l"), str):
-                returned_issns = [*returned_issns, payload["issn_l"]]
-            if (
-                not isinstance(payload, dict)
-                or not isinstance(payload.get("id"), str)
-                or not payload["id"].strip()
-                or issn.casefold() not in {
-                    str(value).strip().casefold() for value in returned_issns
-                    if isinstance(value, str) and value.strip()
-                }
-            ):
-                raise ValueError("OpenAlex source response is malformed")
-            replies.append((issn, int(status), payload, url, None))
-        except urllib.error.HTTPError as exc:
-            replies.append((issn, exc.code, None, url, _http_error_body(exc)))
-        except Exception as exc:
-            return {"resolver": "openalex", "rule_version": JOURNAL_COVERAGE["rule_version"], "status": "incomplete", "provider_journal_id": None, "work_count": None, "source_url": url, "http_status": None, "response": None, "query_contract": "GET /sources/issn:{issn}", "completion": "incomplete", "reason": f"network: {type(exc).__name__}"}
-    found = next((item for item in replies if item[1] == 200), None)
-    if found:
-        issn, status, payload, url, _error_body = found
-        return {"resolver": "openalex", "rule_version": JOURNAL_COVERAGE["rule_version"], "status": "covered", "provider_journal_id": str(payload["id"]), "work_count": payload.get("works_count") if type(payload.get("works_count")) is int else None, "source_url": url, "http_status": status, "response": payload, "query_contract": "GET /sources/issn:{issn}", "completion": "complete", "reason": "exact OpenAlex ISSN source record exists"}
-    if all(item[1] == 404 for item in replies):
-        response = {"queries": [
-            {"issn": issn, "http_status": status, "source_url": url, "body": error_body}
-            for issn, status, _payload, url, error_body in replies
-        ]}
-        return {"resolver": "openalex", "rule_version": JOURNAL_COVERAGE["rule_version"], "status": "not_covered", "provider_journal_id": None, "work_count": None, "source_url": replies[0][3], "http_status": 404, "response": response, "query_contract": "GET /sources/issn:{issn}", "completion": "complete", "reason": "all registered ISSNs returned OpenAlex 404"}
-    return {"resolver": "openalex", "rule_version": JOURNAL_COVERAGE["rule_version"], "status": "incomplete", "provider_journal_id": None, "work_count": None, "source_url": replies[0][3], "http_status": next((item[1] for item in replies if item[1] != 404), None), "response": None, "query_contract": "GET /sources/issn:{issn}", "completion": "incomplete", "reason": "exact OpenAlex ISSN coverage probe did not complete"}
 
 
 def batch_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -248,15 +237,11 @@ class OpenAlexBatchSession:
         return completed
 
     def _append_ref_mapping_once(self, entry, operation_id, ref_id) -> None:
-        if not ref_id or not operation_id:
-            return
-        with self._lock:
-            if ref_id in entry.mapped_ref_ids:
-                return
-            entry.mapped_ref_ids.add(ref_id)
         from core.resolve import transport_telemetry
 
-        transport_telemetry.append_ref_mapping(operation_id, ref_id)
+        transport_telemetry.append_ref_mapping_once(
+            self._lock, entry.mapped_ref_ids, operation_id, ref_id,
+        )
 
     def _dispatch(self, *, get_fn, normalize_doi, email, environ) -> None:
         # A short wait collects simultaneous phase workers.  It is injectable
@@ -402,37 +387,54 @@ def new_batch_session(*, coalesce_delay: float = 0.01, sleep_fn=time.sleep) -> O
     return OpenAlexBatchSession(coalesce_delay=coalesce_delay, sleep_fn=sleep_fn)
 
 
-class _BatchBinding:
-    def __init__(self, session):
-        self._session = session
-        self._previous = None
-
-    def __enter__(self):
-        self._previous = getattr(_BATCH_LOCAL, "session", None)
-        _BATCH_LOCAL.session = self._session
-        return self._session
-
-    def __exit__(self, *_exc):
-        _BATCH_LOCAL.session = self._previous
-
-
 def bind_batch_session(session):
-    return _BatchBinding(session)
-
-
-def supports(ref: dict) -> bool:
-    from core.resolve import service as resolve_mod
-
-    return (
-        not ref.get("url")
-        and resolve_mod._article_like_resolution_candidate(ref)
-    )
+    return BatchBinding(session, _BATCH_LOCAL)
 
 
 def _api_key(environ: dict[str, str] | None = None) -> str | None:
-    env = environ or os.environ
+    env = os.environ if environ is None else environ
     value = str(env.get("OPENALEX_API_KEY") or "").strip()
     return value or None
+
+
+def owns_request_url(candidate: dict) -> bool:
+    """Claim the hosted-content origin independent of persisted identity context."""
+    return _is_openalex_hosted_content_url(
+        candidate.get("url") if isinstance(candidate, dict) else None
+    )
+
+
+def request_headers(
+    candidate: dict, environ: dict[str, str] | None = None
+) -> dict[str, str] | None:
+    """Bind a key only to a canonical hosted PDF with its matching Work context."""
+    url = candidate.get("url") if isinstance(candidate, dict) else None
+    if not _is_openalex_hosted_content_url(url):
+        return None
+    work_number = _hosted_pdf_id(url)
+    context = candidate.get("identity_context")
+    if (
+        not work_number
+        or not isinstance(context, dict)
+        or context.get("provider") != NAME
+    ):
+        return {}
+    context_id = _canonical_openalex_work_id(context.get("provider_record_id"))
+    identifiers = context.get("identifiers")
+    identifier_id = (
+        _canonical_openalex_work_id(identifiers.get("openalex_id"))
+        if isinstance(identifiers, dict)
+        else None
+    )
+    if (
+        context_id != work_number
+        or identifier_id != context_id
+    ):
+        return {}
+    api_key = _api_key(environ)
+    if not api_key:
+        return {}
+    return {"Authorization": f"Bearer {api_key}"}
 
 
 def enabled(*, email=None, environ=None, **kwargs) -> bool:
@@ -562,64 +564,6 @@ def landing_to_pdf(
     return raw_source_pdf_url(url)
 
 
-def _reconstruct_abstract(resolve_mod, inv_idx: dict | None) -> str | None:
-    if not isinstance(inv_idx, dict) or not inv_idx:
-        return None
-    positions = {}
-    max_pos = -1
-    for token, offsets in inv_idx.items():
-        if not isinstance(token, str) or not isinstance(offsets, list):
-            continue
-        for pos in offsets:
-            if not isinstance(pos, int) or pos < 0:
-                continue
-            positions[pos] = token
-            if pos > max_pos:
-                max_pos = pos
-    if max_pos < 0:
-        return None
-    words = [positions.get(i, "") for i in range(max_pos + 1)]
-    text = " ".join(word for word in words if word).strip()
-    return text or None
-
-
-def _fulltext_links(resolve_mod, rec: dict, *, include_doi: bool) -> list[dict]:
-    fl_links = []
-    seen = set()
-
-    def add(url: str | None, content_type: str, version: str | None = None) -> None:
-        if not url or url in seen:
-            return
-        seen.add(url)
-        row = {"url": url, "content_type": content_type}
-        if version:
-            row["content_version"] = resolve_mod._sources.content_version_for(url, version)
-        fl_links.append(row)
-
-    if include_doi:
-        doi_raw = rec.get("doi") or ""
-        doi = re.sub(r"^https?://doi\.org/", "", doi_raw, flags=re.IGNORECASE) or None
-        if doi:
-            add(f"https://doi.org/{doi}", "doi")
-    oa_info = rec.get("open_access") or {}
-    if isinstance(oa_info, dict):
-        add(oa_info.get("oa_url"), "pdf")
-    for key in ("best_oa_location", "primary_location"):
-        loc = rec.get(key) or {}
-        if not isinstance(loc, dict):
-            continue
-        version = loc.get("version")
-        add(loc.get("pdf_url"), "pdf", version)
-        add(resolve_mod._openalex_raw_source_pdf_url(loc.get("raw_source_name")), "pdf", version)
-    for loc in rec.get("locations") or []:
-        if not isinstance(loc, dict):
-            continue
-        version = loc.get("version")
-        add(loc.get("pdf_url"), "pdf", version)
-        add(resolve_mod._openalex_raw_source_pdf_url(loc.get("raw_source_name")), "pdf", version)
-    return fl_links
-
-
 def _official_arxiv_id(url: str | None) -> str | None:
     """Return an arXiv identifier only from an official arxiv.org route."""
     parsed = urllib.parse.urlsplit(str(url or ""))
@@ -642,7 +586,7 @@ def enrich(ref: dict) -> dict | None:
 
     def result_from_record(rec: dict) -> dict:
         fl_links = _fulltext_links(resolve_mod, rec, include_doi=True)
-        return {
+        result = {
             "status": "resolved",
             "via": "openalex",
             "matched_title": rec.get("title"),
@@ -650,6 +594,40 @@ def enrich(ref: dict) -> dict | None:
             "fulltext_links": fl_links,
             "reason": None,
         }
+        requested_doi = resolve_mod._normalize_doi_value(ref.get("doi"))
+        returned_doi = resolve_mod._normalize_doi_value(rec.get("doi"))
+        if (
+            rec.get("is_retracted") is True and requested_doi and returned_doi
+            and requested_doi.casefold() == returned_doi.casefold()
+        ):
+            # Positive-only: OpenAlex's flag can lag, so False is no evidence.
+            result["retracted"] = True
+            result["doi"] = returned_doi
+        record_id = rec.get("id")
+        title = rec.get("title")
+        comparison_title_key = resolve_mod._title_key(ref.get("title"))
+        if (
+            requested_doi and returned_doi
+            and requested_doi.casefold() == returned_doi.casefold()
+            and isinstance(record_id, str) and record_id.strip()
+            and comparison_title_key
+        ):
+            if (
+                isinstance(title, str) and title.strip()
+                and resolve_mod._title_key(title) != comparison_title_key
+            ):
+                result["identifiers"] = {
+                    "doi": returned_doi,
+                    "openalex_id": record_id.strip(),
+                }
+                result["matched_title_aliases"] = normalize_title_aliases([{
+                    "title": title.strip(),
+                    "provider": "openalex",
+                    "provider_record_id": record_id.strip(),
+                    "identifier": {"scheme": "doi", "value": returned_doi},
+                    "source_field": "title",
+                }])
+        return result
 
     batch = getattr(_BATCH_LOCAL, "session", None)
     predecessor = None
@@ -669,8 +647,9 @@ def enrich(ref: dict) -> dict | None:
         "filter": f"doi:{doi}",
         "per_page": "1",
         "select": (
-            "doi,title,abstract_inverted_index,open_access,best_oa_location,"
-            "primary_location,locations"
+            "id,doi,title,publication_year,abstract_inverted_index,open_access,"
+            "best_oa_location,primary_location,locations,has_content,content_urls,"
+            "is_retracted"
         ),
     }
     if resolve_mod._http._CONTACT_EMAIL:
@@ -722,162 +701,19 @@ def enrich(ref: dict) -> dict | None:
         }
 
 
-def _to_crossref_like(oa_rec: dict) -> dict:
-    authors = oa_rec.get("authorships") or []
-    author_list = []
-    if authors:
-        fa = authors[0].get("author") or {}
-        surname = parts[-1] if (parts := fa.get("display_name", "").strip().split()) else None
-        if surname:
-            author_list.append({"family": surname})
-    title = oa_rec.get("title")
-    pub_year = oa_rec.get("publication_year")
-    venue = None
-    loc = oa_rec.get("primary_location") or {}
-    source = loc.get("source") or {}
-    # A repository is a location/version carrier, not the publication venue.
-    # Projecting its display name as ``container-title`` creates a fictitious
-    # venue conflict against the journal named by the citation.
-    if source and str(source.get("type") or "").casefold() != "repository":
-        venue = source.get("display_name")
-    return {
-        "title": [title] if title else None,
-        "author": author_list,
-        "published-print": {"date-parts": [[pub_year]]} if pub_year else {},
-        "container-title": [venue] if venue else [],
-    }
-
-
-def _filter_safe(text: str) -> str:
-    cleaned = (text or "").replace(",", " ").replace("|", " ").replace("?", " ")
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def _result_from_records(
-    ref: dict, results: list[dict], *, resolve_mod, via: str,
-    year_filter_applied: bool, reason: str,
-    identity_search_complete: bool | None = None,
-) -> dict:
-    """Apply the scalar OpenAlex admission rules to one or more records."""
-    def identity_search(outcome: str) -> dict:
-        if identity_search_complete is None:
-            return {}
-        return {
-            "identity_search": {
-                "resolver": "openalex",
-                "query_contract": "OpenAlex bounded title search",
-                "completion": "complete" if identity_search_complete else "incomplete",
-                "outcome": outcome if identity_search_complete else "inconclusive",
-            },
-        }
-
-    year = ref.get("year")
-    if not results:
-        return {
-            "status": "unverified",
-            "via": via,
-            "reason": "no results on OpenAlex",
-            "resolution_basis": "metadata_search",
-            "existence_confidence": "low",
-            **identity_search("no_compatible_identity"),
-        }
-    best_rec = None
-    best_score = -1.0
-    best_profile = None
-    for rec in results:
-        msg = _to_crossref_like(rec)
-        profile = resolve_mod._metadata_match_profile(ref, msg, rec.get("title") or "")
-        if profile["score"] > best_score:
-            best_score = profile["score"]
-            best_rec = rec
-            best_profile = profile
-
-    matched_title = (best_rec or {}).get("title")
-    overlap = best_profile["title_overlap"] if best_profile else None
-    year_mismatch = bool(
-        not year_filter_applied
-        and ref.get("year") is not None
-        and best_rec is not None
-        and best_rec.get("publication_year") is not None
-        and int(ref["year"]) != int(best_rec["publication_year"])
-        and best_score < 0.60
-    )
-    if year_mismatch:
-        return {
-            "status": "unverified",
-            "via": via,
-            "matched_title": matched_title,
-            "reason": (
-                f"year mismatch (cited {ref['year']}, "
-                f"matched {best_rec['publication_year']}, score {best_score:.3f})"
-            ),
-            "resolution_basis": "metadata_search",
-            "existence_confidence": "low",
-            "metadata_match": best_profile,
-            **identity_search("candidate_incompatible"),
-        }
-    if overlap is not None and overlap < resolve_mod.TITLE_MISMATCH_MAX:
-        return {
-            "status": "unverified",
-            "via": via,
-            "matched_title": matched_title,
-            "reason": (
-                f"title too dissimilar (overlap {overlap:.3f} < {resolve_mod.TITLE_MISMATCH_MAX}); "
-                "author/year match is not enough to identify the cited work"
-            ),
-            "resolution_basis": "metadata_search",
-            "existence_confidence": "low",
-            "metadata_match": best_profile,
-            **identity_search("candidate_incompatible"),
-        }
-    if best_rec is None or best_score < 0.30:
-        return {
-            "status": "unverified",
-            "via": via,
-            "matched_title": matched_title,
-            "reason": (
-                f"best match below confidence threshold "
-                f"(score {best_score:.3f}, overlap {overlap})"
-            ),
-            "resolution_basis": "metadata_search",
-            "existence_confidence": "low",
-            "metadata_match": best_profile,
-            **identity_search("candidate_incompatible"),
-        }
-
-    oa_info = best_rec.get("open_access") or {}
-    fl_links = _fulltext_links(resolve_mod, best_rec, include_doi=True)
-    has_fetchable_fulltext = resolve_mod._links_have_fulltext(fl_links)
-    availability = {
-        "status": "available" if has_fetchable_fulltext else "unknown",
-        "scope": "provider",
-        "observed_by": via,
-        "reason": (
-            "OpenAlex exposed a fetchable full-text location"
-            if has_fetchable_fulltext
-            else "provider returned no known full-text location"
-        ),
-    }
-    return {
-        "status": "resolved",
-        "via": via,
-        "matched_title": matched_title,
-        "abstract": _reconstruct_abstract(resolve_mod, best_rec.get("abstract_inverted_index")),
-        "retracted": False,
-        "reason": reason,
-        "resolution_basis": "metadata_search",
-        "existence_confidence": "medium",
-        # A missing OpenAlex location is provider-scoped negative evidence, not
-        # proof that the work has no full text elsewhere.
-        "fulltext_exists": True if has_fetchable_fulltext else "unknown",
-        "fulltext_availability": availability,
-        "oa_status": oa_info.get("oa_status") or "unknown",
-        "fulltext_links": fl_links,
-        "metadata_match": best_profile,
-    }
-
-
 def discover(ref: dict) -> dict | None:
+    return _discover(ref, identifier_fallback=False)
+
+
+def supports_identifier_fallback(ref: dict) -> bool:
+    return supports(ref)
+
+
+def discover_identifier_fallback(ref: dict) -> dict | None:
+    return _discover(ref, identifier_fallback=True)
+
+
+def _discover(ref: dict, *, identifier_fallback: bool) -> dict | None:
     from core.resolve import service as resolve_mod
 
     """Title+author search on OpenAlex - covers journals, arXiv, conference papers, etc."""
@@ -891,16 +727,8 @@ def discover(ref: dict) -> dict | None:
         }
     batch_note = None
 
-    def with_batch_note(result: dict) -> dict:
-        if batch_note is None:
-            return result
-        out = dict(result)
-        reason = str(out.get("reason") or "").strip()
-        out["reason"] = f"{reason}; {batch_note}" if reason else batch_note
-        return out
-
     batch = getattr(_BATCH_LOCAL, "session", None)
-    if batch is not None and batch_enabled():
+    if not identifier_fallback and batch is not None and batch_enabled():
         batch_record, batch_outcome = batch.lookup(
             ref.get("doi"),
             get_fn=resolve_mod._get,
@@ -910,7 +738,7 @@ def discover(ref: dict) -> dict | None:
         )
         if batch_record is not None:
             batch_note = "OpenAlex batch matched declared DOI"
-            return with_batch_note(_result_from_records(
+            return with_batch_note(batch_note, _result_from_records(
                 ref, [batch_record], resolve_mod=resolve_mod, via=via,
                 year_filter_applied=False, reason="OpenAlex DOI batch match",
                 identity_search_complete=None,
@@ -921,14 +749,14 @@ def discover(ref: dict) -> dict | None:
             batch_note = "batch unavailable; scalar fallback"
     year = ref.get("year")
 
-    def _search_oa(yr: int | None) -> tuple[list[dict], bool]:
+    def _search_oa(yr: int | None, rows: int) -> tuple[list[dict], bool]:
+        """Records in relevance order, and whether they are every match."""
         filters = [f"title.search:{_filter_safe(title[:200])}"]
-        yr_applied = False
         if yr is not None:
             filters.append(f"publication_year:{yr}")
-            yr_applied = True
         params: dict[str, str] = {
-            "filter": ",".join(filters), "per_page": "3", "select": _BATCH_SELECT,
+            "filter": ",".join(filters), "per_page": str(rows),
+            "select": f"{_BATCH_SELECT},type" if identifier_fallback else _BATCH_SELECT,
         }
         if resolve_mod._http._CONTACT_EMAIL:
             params["mailto"] = resolve_mod._http._CONTACT_EMAIL
@@ -965,40 +793,41 @@ def discover(ref: dict) -> dict | None:
         )
         if status != 200 or not records_valid:
             raise ValueError("OpenAlex title search response is malformed")
-        return results, yr_applied
+        meta = payload.get("meta")
+        count = meta.get("count") if isinstance(meta, dict) else None
+        return results, type(count) is int and count <= len(results)
 
     year_filter_applied = False
     identity_search_complete = True
     for oa_attempt in range(2):
         try:
-            results, year_filter_applied = _search_oa(year)
-            if year is not None and len(results) < 3:
-                try:
-                    results_no_year, _ = _search_oa(None)
-                except Exception:
-                    identity_search_complete = False
-                    results_no_year = []
-                seen_ids = set(record.get("id") for record in results)
-                for record in results_no_year:
-                    if record.get("id") not in seen_ids:
-                        results.append(record)
-                results = results[:5]
-                year_filter_applied = False
+            results, year_filter_applied, identity_search_complete = records_for_title(
+                year, _search_oa,
+            )
             break
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
                 resolve_mod.time.sleep(1.0 * (oa_attempt + 1))
                 continue
-            return with_batch_note({"status": "unresolved", "via": via, "reason": f"HTTP {exc.code}"})
+            return with_batch_note(batch_note, {
+                "status": "unresolved", "via": via, "reason": f"HTTP {exc.code}",
+            })
         except Exception as exc:
-            return with_batch_note({"status": "unresolved", "via": via, "reason": f"network: {type(exc).__name__}"})
+            if identifier_fallback:
+                _raise_identifier_repair_cooldown(exc, resolve_mod)
+            return with_batch_note(batch_note, {
+                "status": "unresolved", "via": via, "reason": f"network: {type(exc).__name__}",
+            })
     else:
-        return with_batch_note({"status": "unresolved", "via": via,
-                                "reason": "rate_limited (HTTP 429) - NOT fabrication; falling back to arXiv"})
-    return with_batch_note(_result_from_records(
+        return with_batch_note(batch_note, {
+            "status": "unresolved", "via": via,
+            "reason": "rate_limited (HTTP 429) - NOT fabrication; falling back to arXiv",
+        })
+    return with_batch_note(batch_note, _result_from_records(
         ref, results, resolve_mod=resolve_mod, via=via,
         year_filter_applied=year_filter_applied, reason="OpenAlex title search match",
         identity_search_complete=identity_search_complete,
+        repair_mode=identifier_fallback,
     ))
 
 
@@ -1040,6 +869,9 @@ def candidate_items(
         url = str(url or "").strip()
         if not url or url in seen or len(out) >= MAX_CANDIDATE_ITEMS:
             return
+        hosted = _is_openalex_hosted_content_url(url)
+        if hosted and _hosted_pdf_url(hit) != url:
+            return
         location = location if isinstance(location, dict) else {}
         item_context = dict(identity_context)
         arxiv_id = _official_arxiv_id(url)
@@ -1050,10 +882,16 @@ def candidate_items(
         out.append({
             "method": NAME,
             "url": url,
-            "kind": kind_from_url(url),
-            "content_version": _sources.content_version_for(url, location.get("version")),
+            "kind": "pdf" if hosted else kind_from_url(url),
+            "content_version": (
+                _sources.UNKNOWN_VERSION if hosted else
+                _sources.content_version_for(url, location.get("version"))
+            ),
             "discovered_via": NAME,
-            "discovery_reason": f"OpenAlex location source: {source}",
+            "discovery_reason": (
+                "OpenAlex hosted full-text PDF"
+                if hosted else f"OpenAlex location source: {source}"
+            ),
             "provenance": [NAME],
             "identity_context": item_context,
             **({"fallback_stage": "oa_alternate"} if source == "location" else {}),
@@ -1067,6 +905,7 @@ def candidate_items(
     open_access = hit.get("open_access")
     if isinstance(open_access, dict):
         add(open_access.get("oa_url"), {}, source="open_access")
+    add(_hosted_pdf_url(hit), {}, source="hosted_content")
 
     locations = []
     for key in ("best_oa_location", "primary_location"):

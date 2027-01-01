@@ -31,7 +31,7 @@ class NetworkPermissionSchemaTests(unittest.TestCase):
         self.bootstrap.ensure_schema(self.conn)
 
     def test_full_bootstrap_preserves_existing_current_schema_contract(self):
-        self.assertEqual(self.bootstrap.require_current_schema_structure(self.conn), 118)
+        self.assertEqual(self.bootstrap.require_current_schema_structure(self.conn), self.schema.SCHEMA_VERSION)
         # Reuse the existing broad schema assertions with the actual bootstrap;
         # only the unrelated application repository startup is omitted.
         path = ROOT / "tests/infra/test_current_run_schema.py"

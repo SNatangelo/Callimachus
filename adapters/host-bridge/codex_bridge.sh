@@ -17,6 +17,6 @@ PROMPT="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json; d=json.load(sys.
 OUT_FILE="$(mktemp)"
 trap 'rm -f "$OUT_FILE"' EXIT
 printf '%s' "$PROMPT" | codex exec --skip-git-repo-check --sandbox read-only \
-    --output-last-message "$OUT_FILE" --model "$MODEL" - >/dev/null 2>&1 || true
-ANSWER="$(cat "$OUT_FILE" 2>/dev/null || true)"
+    --output-last-message "$OUT_FILE" --model "$MODEL" - >/dev/null 2>&1
+ANSWER="$(cat "$OUT_FILE")"
 printf '%s' "$ANSWER" | python3 -c 'import sys,json; print(json.dumps({"text": sys.stdin.read()}))'

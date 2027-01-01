@@ -31,6 +31,7 @@ from core.app.runtime_paths import (
     show_startup_error,
     user_data_root,
 )
+from core.app.runtime.run_takeover import close_driver, driver_in_charge
 from core.app.settings.credentials import (
     is_secret_setting,
     load_secret_values,
@@ -39,7 +40,7 @@ from core.app.settings.credentials import (
     update_secret_values,
 )
 
-from core.app.cache_maintenance import deactivate_reusable_texts
+from core.app.cache_maintenance import clear_temporary_copies, deactivate_reusable_texts, mutate_library
 from core.app.library.importer import LibraryImporter
 from core.app.commands.configure import (
     default_key_path,
@@ -58,16 +59,17 @@ from core.app.desktop import (
     load_run_overview,
     load_run_snapshot,
     load_run_summary,
+    load_claim_results,
     load_source_detail,
     load_source_page,
 )
+from core.app.desktop_verification_records import partial_outcome_names
 from core.app.settings.config import (
     _dotenv_values,
     available_verify_backend_options,
     discover_verify_backend_options,
     effective_environment,
     gui_engine_defaults,
-    institutional_access_config,
     load_gui_settings_inventory,
     preview_verify_configuration,
     selected_verify_environment,
@@ -83,20 +85,29 @@ from core.app.providers.discovery import (
     check_provider,
     discover_local_providers,
 )
-from core.app.providers.readiness import check_verify_readiness
+from core.app.providers.readiness import check_verify_startup
 from core.gui.guided_fetch_viewmodel import GuidedFetchViewModel
 from core.app.guided_fetch import pending_ocr_count, source_display_title
 from core.infra.db import RunRepository
+from core.report.markdown.existence_labels import shown_verdict
 from core.report.human.public_export import export_public_html
+from core.gui.report_export.signing_scope import (
+    desktop_signing_scope,
+    set_signing_environment_provider,
+)
 
 
 def _export_desktop_report(run_dir, output, **kwargs):
     """Human-requested historical redaction does not require the old signing key."""
-    return export_public_html(
-        run_dir, output,
-        allow_unverified_signature=kwargs.get("historical", False),
-        **kwargs,
-    )
+    if kwargs.get("historical", False):
+        return export_public_html(
+            run_dir, output, allow_unverified_signature=True, **kwargs,
+        )
+    # A current export verifies the HMAC with the key the run was signed with.
+    with desktop_signing_scope():
+        return export_public_html(
+            run_dir, output, allow_unverified_signature=False, **kwargs,
+        )
 
 
 
@@ -107,6 +118,9 @@ def _root() -> Path:
 def _new_run_dir(runs_root: Path, manuscript: str) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(manuscript).stem).strip(".-")
+    # Cap the name so deep run artefacts stay well inside MAX_PATH; the
+    # timestamp and the suffix loop below keep truncated names unique.
+    stem = stem[:40].rstrip("._-")
     base = runs_root / f"{stamp}-{stem or 'paper'}"
     candidate = base
     suffix = 2
@@ -138,6 +152,7 @@ def _reference_rows(
         pair_by_ref.setdefault(str(pair.get("ref_id") or ""), []).append(pair)
     rows = []
     active_phase = snapshot.get("phase")
+    parse_review_refs = frozenset(snapshot.get("parse_review_ref_ids") or ())
     for appearance_order, reference in enumerate(
         snapshot.get("source_inventory") or (), start=appearance_offset + 1
     ):
@@ -180,8 +195,12 @@ def _reference_rows(
         else:
             phase = "parse"
             status = "in_corso" if active_phase == "parse" else "in_attesa"
+        # A Supports that does not credit the claim, and any verdict Jury 2 failed
+        # to check or was not sure enough about, are unconfirmed.
         outcomes = sorted({
-            str(pair.get("terminal_outcome"))
+            "uncertain" if pair.get("terminal_cause") in {"jury2_technical", "jury2_provider_uncertain"}
+            or (pair.get("terminal_outcome") == "supports" and pair.get("crediting") is not True)
+            else str(pair.get("terminal_outcome"))
             for pair in terminal if pair.get("terminal_outcome")
         })
         jury1_outcomes = sorted({
@@ -192,10 +211,8 @@ def _reference_rows(
             and pair.get("winner_call_id")
             and pair.get("jury1_outcome")
         })
-        result = ", ".join(
-            [f"Jury1: {outcome}" for outcome in jury1_outcomes]
-            or outcomes
-        ) or ""
+        result = ", ".join([f"Jury1: {outcome}" for outcome in jury1_outcomes]
+                           + [outcome for outcome in outcomes if outcome not in jury1_outcomes])
         row = {
             "ref_id": ref_id,
             "ref_number": source_number,
@@ -206,12 +223,22 @@ def _reference_rows(
             "status": status,
             "verification_in_progress": any(pair.get("in_progress") is True for pair in open_pairs),
             "verification_pending": bool(open_pairs),
+            "verification_closed_pairs": len(terminal),
             "availability": fetched.get("tier") or "none",
             "risk_signal": guided.risk_label if guided is not None else "",
             "risk_tooltip": guided.risk_tooltip if guided is not None else "",
             "review_labels": guided.review_label if guided is not None else "",
             "review_tooltip": guided.review_tooltip if guided is not None else "",
+            "parse_review_pending": ref_id in parse_review_refs,
+            "resolve_status": resolved.get("status"),
+            "bibliographic_verdict": shown_verdict(
+                resolved, reference=parsed, concern=reference.get("bibliographic_concern"),
+                review_labels=reference.get("bibliographic_review_labels") or (),
+            ),
+            "fetch_task_pending": bool(fetched.get("pending_tasks")),
+            "text_availability": fetched.get("current_text_availability"),
             "result": result,
+            "partial_names": partial_outcome_names(pairs),
         }
         if include_details:
             row["details"] = {
@@ -224,7 +251,7 @@ def _reference_rows(
             row["outcomes"] = outcomes
             row["jury1_outcomes"] = jury1_outcomes
             row["technical_errors"] = any(
-                pair.get("resolution") in {"jury1_technical", "jury2_technical"}
+                pair.get("terminal_cause") in {"jury1_technical", "jury2_technical"}
                 for pair in pairs
             )
         rows.append(row)
@@ -247,33 +274,25 @@ def _history_rows(runs_root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _history_brief_row(brief: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **brief,
+        "paper": (brief.get("input") or {}).get("label")
+        or brief.get("run_id")
+        or Path(str(brief["run_dir"])).name,
+        "summary_pending": brief.get("available") is True,
+    }
+
+
 def _history_brief_rows(runs_root: Path) -> list[dict[str, Any]]:
-    return [
-        {
-            **brief,
-            "paper": (brief.get("input") or {}).get("label")
-            or brief.get("run_id")
-            or Path(str(brief["run_dir"])).name,
-            "summary_pending": brief.get("available") is True,
-        }
-        for brief in discover_run_briefs(str(runs_root))
-    ]
+    return [_history_brief_row(brief) for brief in discover_run_briefs(str(runs_root))]
 
 
 def _history_page_rows(
     runs_root: Path, *, offset: int, limit: int,
 ) -> dict[str, Any]:
     page = load_history_page(str(runs_root), offset=offset, limit=limit)
-    rows = [
-        {
-            **brief,
-            "paper": (brief.get("input") or {}).get("label")
-            or brief.get("run_id")
-            or Path(str(brief["run_dir"])).name,
-            "summary_pending": brief.get("available") is True,
-        }
-        for brief in page["rows"]
-    ]
+    rows = [_history_brief_row(brief) for brief in page["rows"]]
     return {**page, "rows": rows}
 
 
@@ -541,6 +560,22 @@ def main(argv: list[str] | None = None) -> int:
         values.update(run_environment_defaults)
         return values
 
+    def local_catalog_environment() -> dict[str, str]:
+        """Resolve only the non-secret setting used to locate the local store."""
+        state_dir = "CITATION_VERIFIER_STATE_DIR"
+        values = {
+            state_dir: value
+            for name, value in _dotenv_values(env_path).items()
+            if name == state_dir
+        }
+        process = gui_process_environment()
+        if state_dir in process:
+            values[state_dir] = process[state_dir]
+        if state_dir in run_environment_defaults:
+            values[state_dir] = run_environment_defaults[state_dir]
+        values.setdefault(state_dir, "")
+        return values
+
     def source_service_check_callback(
         name: str, updates: dict[str, object],
     ) -> dict[str, object]:
@@ -561,11 +596,6 @@ def main(argv: list[str] | None = None) -> int:
                 + ", ".join(shadowed)
                 + ". Remove those overrides before editing them here."
             )
-        if any(name in updates for name in (
-            "CALLIMACHUS_INSTITUTIONAL_FETCH", "CALLIMACHUS_INSTITUTIONAL_PROFILE",
-            "CALLIMACHUS_INSTITUTION", "CALLIMACHUS_INSTITUTIONAL_LOGIN_URL",
-        )):
-            institutional_access_config({**environment(), **updates})
         if is_frozen():
             secret_updates = {
                 name: value for name, value in updates.items()
@@ -631,6 +661,7 @@ def main(argv: list[str] | None = None) -> int:
         from core.gui.desktop import (
             _load_language_preference,
             _load_settings_environment_preferences,
+            read_llm_role_preferences,
             run_desktop,
         )
     except ModuleNotFoundError as exc:
@@ -653,6 +684,22 @@ def main(argv: list[str] | None = None) -> int:
 
     current_run: dict[str, str | None] = {"value": None}
 
+    def library_store_recovery_callback(
+        action: str, *, expected=None, destination_parent=None,
+    ):
+        from core.app.library_recovery import (
+            inspect_library_store, recover_legacy_library_store,
+        )
+
+        values = environment()
+        anchor = _cache_anchor(runs_root, current_run["value"])
+        if action == "inspect":
+            return inspect_library_store(anchor, environ=values)
+        return recover_legacy_library_store(
+            anchor, action, environ=values, expected=expected,
+            destination_parent=destination_parent,
+        )
+
     def llm_available() -> bool:
         current_environment = environment()
         return bool(
@@ -673,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         return {
             **{
                 key: value for key, value in snapshot.items()
-                if key not in {"source_inventory", "verification_pairs"}
+                if key not in {"source_inventory", "verification_pairs", "verification_rows"}
             },
             "fetch_paused": (
                 snapshot.get("fetch_paused")
@@ -737,6 +784,33 @@ def main(argv: list[str] | None = None) -> int:
             source_root=root,
         )
 
+    def correction_target(run_dir: str, ref_id: str) -> dict[str, Any]:
+        repo = RunRepository.open_readonly(run_dir)
+        try:
+            run = repo.get_run()
+            return {**repo.source_correction_target(ref_id),
+                    "run_id": run.run_id, "run_status": run.status}
+        finally:
+            repo.close()
+
+    def correction_command(run_dir: str, completed: bool) -> dict[str, Any]:
+        # The run may have finished while its correction editor was open.
+        completed = completed or load_run_brief(run_dir).get("run_status") == "completed"
+        if completed:
+            child = _new_run_dir(runs_root, f"{Path(run_dir).name}-source-revision")
+            command = application_argv(
+                "--run", str(child), "--fork-completed-source-correction", run_dir,
+                "--proceed", source_root=root,
+            )
+            return {"command": command, "run_dir": str(child), "environment": {}}
+        command = list(resume_builder(run_dir))
+        command.append("--await-source-correction")
+        return {"command": command, "run_dir": run_dir, "environment": {}}
+
+    def correction_receipt(run_dir: str, parent_run_id: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+        from core.app.source_corrections.receipts import read_source_correction_receipt
+        return read_source_correction_receipt(run_dir, parent_run_id, request, environment=environment())
+
     def skip_manual_tasks(run_dir: str) -> int:
         """Apply only explicit negative manual decisions selected in the GUI."""
         repo = RunRepository.open_readonly(run_dir)
@@ -785,6 +859,14 @@ def main(argv: list[str] | None = None) -> int:
         return len(manual) + ocr_count
 
     def report_command(row: dict[str, Any]) -> list[str]:
+        if row.get("preview_unverified") is True:
+            return application_argv(
+                "report-html",
+                "--run",
+                str(row["run_dir"]),
+                "--preview-unverified",
+                source_root=root,
+            )
         return application_argv(
             "report",
             "--run",
@@ -802,22 +884,29 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
 
+    def jury_catalog_preview(
+        catalogs: Mapping[str, Mapping[str, Any]],
+        selected: Mapping[str, Sequence[str]],
+        level: str | None = None,
+    ) -> dict[str, object]:
+        values = environment()
+        if level is None:
+            level = str(values.get("CITATION_VERIFIER_VERIFY_JURY2_LEVEL") or "medium")
+        try:
+            remembered = read_llm_role_preferences()
+        except (ModuleNotFoundError, ValueError):
+            remembered = None
+        return catalog_verify_preview(
+            values, catalogs, selected, jury2_level=level,
+            remembered_selectors=set().union(*(remembered or {}).values()),
+        )
+
     def verify_fork_command(
         row: dict[str, Any],
         selected_roles: Mapping[str, Sequence[str]],
         catalogs: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
-        current_environment = environment()
-        level = str(
-            current_environment.get("CITATION_VERIFIER_VERIFY_JURY2_LEVEL")
-            or "medium"
-        )
-        preview = catalog_verify_preview(
-            current_environment,
-            catalogs,
-            selected_roles,
-            jury2_level=level,
-        )
+        preview = jury_catalog_preview(catalogs, selected_roles)
         if not preview.get("available"):
             raise ValueError(
                 "the selected Verify backends do not form a valid policy: "
@@ -845,25 +934,25 @@ def main(argv: list[str] | None = None) -> int:
             "environment": overlay,
         }
 
-    def delete_cache(rows: list[dict[str, Any]]) -> None:
-        identifiers = [
-            str(content["parsed_text_id"])
-            for row in rows
-            for content in row.get("contents") or ()
-            if content.get("reusable") and content.get("parsed_text_id")
-        ]
-        deactivate_reusable_texts(
-            _maintenance_run(runs_root),
-            identifiers,
-            environ=environment(),
-        )
+    def library_anchor(values: dict[str, str]) -> str:
+        if str(values.get("CITATION_VERIFIER_INTEGRITY_SOCKET") or "").strip():
+            return _maintenance_run(runs_root)
+        return _cache_anchor(runs_root, current_run["value"])
 
-    def clear_cache() -> None:
-        deactivate_reusable_texts(
-            _maintenance_run(runs_root),
-            None,
-            environ=environment(),
-        )
+    def delete_cache(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        from core.app.library import catalog
+        values = environment()
+        anchor = library_anchor(values)
+        identifiers = [str(row["work_id"]) for row in rows if row.get("work_id")]
+        return mutate_library(anchor, lambda: catalog.delete_works(
+            anchor, identifiers, environ=values), environ=values)
+
+    def clear_cache() -> dict[str, Any]:
+        from core.app.library import catalog
+        values = environment()
+        anchor = library_anchor(values)
+        return mutate_library(anchor, lambda: catalog.delete_originals(
+            anchor, environ=values), environ=values)
 
     def library_service(*, identify: bool = False) -> LibraryImporter:
         values = environment()
@@ -901,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         # Standalone catalogue imports have no run to mutate. When a worker
         # authority is configured, coordinate its shared-store boundary using
         # the same inactive-run mechanism as cache maintenance.
-        from core.app.cache_maintenance import _environment_gate
+        from core.app.cache_maintenance import _environment_gate, give_up_transition
 
         values = environment()
         gate = None
@@ -913,11 +1002,14 @@ def main(argv: list[str] | None = None) -> int:
             lease = gate.begin_pipeline_transition(
                 run_dir, checkpoint_kind="external_input", mutates_content_store=True,
             )
-        # Once saving starts, any interrupted/partial mutation must remain
-        # visible to normal integrity recovery rather than blessing old state.
-        result = library_service().save(rows, progress_callback=progress_callback)
-        if gate is not None:
-            gate.commit_pipeline_transition(run_dir, lease)
+        try:
+            result = library_service().save(rows, progress_callback=progress_callback)
+            if gate is not None:
+                gate.commit_pipeline_transition(run_dir, lease)
+        except BaseException:
+            if gate is not None:
+                give_up_transition(gate, run_dir, lease, reason="library save did not complete")
+            raise
         return result
 
     def review_library_identity(
@@ -931,12 +1023,52 @@ def main(argv: list[str] | None = None) -> int:
             request, scheme, identifier, operator_attested=operator_attested,
         )
 
-    def transfer_library(action: str, path: str) -> dict[str, Any]:
-        from core.app.library import backup as library_backup
-        from core.app.cache_maintenance import _environment_gate
+    def transfer_library(
+        action: str, path: str, work_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        from core.app.library import backup as library_backup, bibliography
+        from core.app.cache_maintenance import _environment_gate, give_up_transition
 
-        values = environment()
         anchor = _cache_anchor(runs_root, current_run["value"])
+        if action == "bibliography_export":
+            selection = {} if work_ids is None else {"work_ids": list(work_ids)}
+            return bibliography.export_file(
+                path, anchor, environ=local_catalog_environment(), **selection,
+            )
+        values = environment()
+        if action == "folder":
+            from core.fetch.storage.content_store import user_library_dir
+            folder = user_library_dir(anchor, environ=values)
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            return {"path": str(folder)}
+        if action == "bibliography_import":
+            from core.app.cache_maintenance import _inactive_run_required
+            maintenance = library_anchor(values)
+            bibliography_gate = None
+            bibliography_lease = None
+
+            def begin_bibliography() -> None:
+                nonlocal bibliography_gate, bibliography_lease
+                if (Path(maintenance) / "run.sqlite").is_file():
+                    _inactive_run_required(maintenance)
+                bibliography_gate = _environment_gate(maintenance, environ=values)
+                if bibliography_gate is not None:
+                    bibliography_lease = bibliography_gate.begin_pipeline_transition(
+                        maintenance, checkpoint_kind="external_input", mutates_content_store=True,
+                    )
+
+            def finish_bibliography() -> None:
+                if bibliography_gate is not None:
+                    bibliography_gate.commit_pipeline_transition(maintenance, bibliography_lease)
+
+            try:
+                return bibliography.import_file(path, anchor, environ=values,
+                    before_mutation=begin_bibliography, after_mutation=finish_bibliography)
+            except BaseException:
+                if bibliography_lease is not None:
+                    give_up_transition(bibliography_gate, maintenance, bibliography_lease,
+                                       reason="bibliography import did not complete")
+                raise
         if action == "export":
             return library_backup.export_library(path, run_dir=anchor, environ=values)
         if action != "import":
@@ -956,11 +1088,16 @@ def main(argv: list[str] | None = None) -> int:
 
         # Validate and stage the entire archive before opening an integrity
         # transition. Once mutation starts, leave interruptions recoverable.
-        result = library_backup.import_library(
-            path, run_dir=anchor, environ=values, before_mutation=begin_restore,
-        )
-        if gate is not None:
-            gate.commit_pipeline_transition(run_dir, lease)
+        try:
+            result = library_backup.import_library(
+                path, run_dir=anchor, environ=values, before_mutation=begin_restore,
+            )
+            if gate is not None:
+                gate.commit_pipeline_transition(run_dir, lease)
+        except BaseException:
+            if lease is not None:
+                give_up_transition(gate, run_dir, lease, reason="library import did not complete")
+            raise
         return result
 
     def generate_signing_key(*, regenerate: bool = False) -> dict[str, object]:
@@ -1004,6 +1141,13 @@ def main(argv: list[str] | None = None) -> int:
         load_environment_file(env_path)
         return result
 
+    def cli_setup_factory(provider: str, model: str, updates: dict[str, str]):
+        from core.app.providers.cli_setup import create_session
+        return create_session(
+            provider, model, updates, environ=environment(),
+        )
+
+    set_signing_environment_provider(environment)
     try:
         effective_language = args.language or _load_language_preference() or "en"
         return run_desktop(
@@ -1013,11 +1157,17 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_loader=snapshot_loader,
             stop_session_capture=_capture_owned_driver_session,
             stop_session_finalize=_mark_exited_owned_driver_interrupted,
+            run_driver_loader=driver_in_charge,
+            run_driver_closer=close_driver,
             overview_loader=overview_loader,
             source_page_loader=source_page_loader,
             latest_loader=lambda: load_latest_run_hint(str(runs_root)),
             latest_resume_loader=lambda: load_latest_run_brief(str(runs_root)),
             source_detail_loader=load_source_detail,
+            source_correction_target_loader=correction_target,
+            source_correction_command_builder=correction_command,
+            source_correction_receipt_loader=correction_receipt,
+            claim_results_loader=load_claim_results,
             history_loader=lambda: _history_rows(runs_root),
             history_brief_loader=lambda: _history_brief_rows(runs_root),
             history_page_loader=lambda offset, limit: _history_page_rows(
@@ -1025,10 +1175,10 @@ def main(argv: list[str] | None = None) -> int:
             ),
             history_detail_loader=_history_detail_row,
             cache_loader=lambda: _cache_rows(
-                _cache_anchor(runs_root, current_run["value"]), environment()
+                _cache_anchor(runs_root, current_run["value"]), local_catalog_environment()
             ),
             cache_page_loader=lambda offset, limit, query="", tier="": _cache_page_rows(
-                _cache_anchor(runs_root, current_run["value"]), environment(),
+                _cache_anchor(runs_root, current_run["value"]), local_catalog_environment(),
                 offset=offset, limit=limit, query=query, tier=tier,
             ),
             settings_loader=settings_loader,
@@ -1045,19 +1195,14 @@ def main(argv: list[str] | None = None) -> int:
                 environment(), selected, jury2_level=level
             ),
             llm_preflight_loader=lambda: discover_local_providers(environment()),
+            jury_startup_callback=lambda delta: check_verify_startup(
+                {**environment(), **delta}
+            ),
             provider_check_callback=lambda provider, updates: check_provider(
                 provider, {**environment(), **updates}
             ),
-            verify_catalog_preview_loader=lambda catalogs, selected, level: catalog_verify_preview(
-                environment(), catalogs, selected, jury2_level=level
-            ),
-            jury_readiness_callback=lambda updates: check_verify_readiness(
-                {**environment(), **updates}
-            ),
-            institutional_access_config_loader=lambda: institutional_access_config(
-                environment()
-            ),
-            institutional_settings_saver=save_settings,
+            cli_setup_factory=cli_setup_factory,
+            verify_catalog_preview_loader=jury_catalog_preview,
             settings_saver=save_settings,
             settings_transfer_callback=settings_transfer_callback,
             signing_key_generator=generate_signing_key,
@@ -1070,11 +1215,14 @@ def main(argv: list[str] | None = None) -> int:
             verify_fork_command_builder=verify_fork_command,
             delete_cache_callback=delete_cache,
             clear_cache_callback=clear_cache,
+            clear_temporary_copies_callback=lambda: clear_temporary_copies(
+                library_anchor(environment()), environ=environment()),
             library_import_callback=import_library,
             library_save_callback=save_library,
             library_identity_callback=review_library_identity,
             library_pending_loader=lambda: library_service().pending_rows(),
             library_transfer_callback=transfer_library,
+            library_store_recovery_callback=library_store_recovery_callback,
             delete_history_callback=lambda rows: _delete_history_rows(
                 runs_root,
                 list(rows),
@@ -1087,6 +1235,8 @@ def main(argv: list[str] | None = None) -> int:
                 "PySide6 is required; install requirements-gui.txt and retry"
             )
         raise
+    finally:
+        set_signing_environment_provider(None)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ from html.parser import HTMLParser
 import html
 import re
 import urllib.parse
+from ..matching.authors import _name_family
+from ..word_lists import record_list, word_list
 
 NAME = "openai_reports"
 RESOLVE_NAME = "openai_reports_search"
@@ -29,34 +31,11 @@ MANIFEST = {
 _OFFICIAL_HOSTS = ("openai.com", "cdn.openai.com")
 _SUPPLEMENT = re.compile(r"\b(?:supplement(?:ary)?|appendi[xc]es?|dataset|data[ _-]?set)\b", re.I)
 _INDEX_URL = "https://openai.com/research/"
+_ET_AL = re.compile(r"\s+et\s+al\b.*", re.I)
 # This intentionally closed list tolerates bibliographic elision only for
 # English function words.  Content-word order remains part of the key.
-_TITLE_FUNCTION_WORDS = frozenset({
-    "a", "an", "and", "as", "at", "by", "for", "from", "in", "into",
-    "of", "on", "or", "the", "to", "with",
-})
-_KNOWN_REPORTS = (
-    {
-        "title": "Improving Language Understanding with Unsupervised Learning",
-        "year": 2018,
-        "first_author": "radford",
-        "url": "https://cdn.openai.com/research-covers/language-unsupervised/language_understanding_paper.pdf",
-        # The landing page uses the citation title but links directly to a PDF
-        # whose report-cover title differs. This is an explicit catalogue fact,
-        # not an inference from the common official host.
-        "landing_page_url": "https://openai.com/index/language-unsupervised/",
-        "expected_document_title": (
-            "Improving Language Understanding by Generative Pre-Training"
-        ),
-        "official_document_relation": "official_landing_page_links_exact_document",
-    },
-    {
-        "title": "Language Models are Unsupervised Multitask Learners",
-        "year": 2019,
-        "first_author": "radford",
-        "url": "https://cdn.openai.com/better-language-models/language-models.pdf",
-    },
-)
+_TITLE_FUNCTION_WORDS = frozenset(word_list("title_words", "small_words_in_report_titles"))
+_KNOWN_REPORTS = record_list("curated_records", "openai_reports", ("title", "first_author", "year", "url"))
 
 
 def _official_url(value: str | None) -> str | None:
@@ -101,6 +80,11 @@ def _strong_title(value: str | None) -> bool:
 
 
 def _first_author(ref: dict, catalogue_title: str | None = None) -> str | None:
+    """The first author's family: the parsed one, else read from the entry head."""
+    for name in (ref.get("first_author"), *list(ref.get("authors") or ())[:1]):
+        family = _name_family(_ET_AL.sub("", str(name or "")))
+        if len(family) > 1:  # a lone initial names nobody
+            return family
     raw = str(ref.get("raw_entry") or "")
     titles = (str(ref.get("title") or ""), str(catalogue_title or ""))
     matches = [
@@ -112,10 +96,10 @@ def _first_author(ref: dict, catalogue_title: str | None = None) -> str | None:
     if matches:
         raw = raw[:min(match.start() for match in matches)]
     first = re.split(r",|\s+(?:and|&)\s+", raw, maxsplit=1)[0]
+    first = _ET_AL.sub("", first)
     tokens = _norm(first).split()
-    if tokens[-2:] == ["et", "al"]:
-        tokens = tokens[:-2]
-    return tokens[-1] if tokens else None
+    # Vancouver initials follow the family ("Radford A").
+    return _name_family(first) or (tokens[-1] if tokens else None)
 
 
 def _known_report(ref: dict) -> dict | None:

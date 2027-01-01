@@ -86,7 +86,7 @@ def insert_attempt(conn, payload: dict[str, Any], *, created_at: str) -> None:
     if payload["method"] != "GET":
         raise ValueError("fetch transport method is invalid")
     status = payload["status"]
-    if status is not None and (type(status) is not int or not 100 <= status <= 599):
+    if status is not None and (type(status) is not int or not 100 <= status <= 999):
         raise ValueError("fetch transport status is invalid")
     if payload["error_type"] is not None:
         _text("error_type", payload["error_type"])

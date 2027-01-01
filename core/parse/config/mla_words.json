@@ -1,0 +1,65 @@
+{
+  "_comment": "Words that tell an MLA citation (author and page) from ordinary text.",
+  "_comment_not_author_before_page": "'Figure 3' and 'and 12' are no author and page.",
+  "not_author_before_page": [
+    "and", "et", "al", "figure", "figures", "fig", "figs", "table", "tables", "chapter", "chapters",
+    "appendix", "supplementary", "supplement", "section", "sections", "page", "pages"
+  ],
+  "_comment_pronouns": "'She argues' names no author.",
+  "pronouns": [
+    "she", "he", "they", "it", "we", "i", "you", "one", "this", "that", "these", "those", "who", "which",
+    "there", "here", "his", "her", "their", "its", "our"
+  ],
+  "_comment_common_subjects": "'Critics argue' names no author.",
+  "common_subjects": [
+    "critic", "critics", "reader", "readers", "reviewer", "reviewers", "student", "students", "scholar",
+    "scholars", "detractor", "detractors", "admirer", "admirers", "biographer", "biographers", "author",
+    "authors", "writer", "writers", "historian", "historians", "researcher", "researchers", "theorist",
+    "theorists", "commentator", "commentators", "analyst", "analysts", "novelist", "novelists", "poet",
+    "poets", "others", "many", "some", "most", "several", "both", "few", "all", "everyone", "nobody",
+    "people"
+  ],
+  "_comment_person_nouns": "'the critic Smith' names the author after the noun.",
+  "person_nouns": [
+    "critic", "reader", "reviewer", "student", "scholar", "detractor", "admirer", "biographer", "editor",
+    "interviewer", "contemporary", "contemporaries", "narrator", "novelist", "peer", "colleague",
+    "translator", "publisher", "commentator", "defender", "follower", "friend", "family", "character"
+  ],
+  "_comment_adjectives": "'her early novel': the adjective before a work.",
+  "adjectives": [
+    "early", "late", "later", "latest", "first", "second", "third", "last", "own", "best", "worst",
+    "recent", "earlier", "other", "many", "few", "most", "original"
+  ],
+  "_comment_work_nouns": "'her novel': a work named by its kind.",
+  "work_nouns": [
+    "novel", "novels", "book", "books", "essay", "essays", "poem", "poems", "text", "texts", "work",
+    "works", "account", "argument", "narrative", "own", "words", "prose", "fiction", "story", "stories",
+    "writing", "letters", "memoir", "play", "lecture", "speech"
+  ],
+  "_comment_words_that_end_the_search": "The search for an author's name stops at them.",
+  "words_that_end_the_search": [
+    "of", "in", "on", "at", "to", "for", "from", "with", "by", "about", "into", "over", "under",
+    "through", "upon", "within", "against", "between", "across", "after", "before", "during", "toward",
+    "towards", "without", "like", "than", "that", "which", "who", "and", "or", "but", "as", "when",
+    "while", "if", "is", "are", "was", "were", "be", "been", "has", "have", "had", "will", "would",
+    "can", "could", "may", "might", "must", "should", "do", "does", "did", "the", "a", "an", "this",
+    "these", "those", "his", "her", "their", "its", "our"
+  ],
+  "_comment_articles": "A leading article does not make a title: 'Bluest Eye' cites 'The Bluest Eye'.",
+  "articles": [
+    "a", "an", "the", "il", "lo", "la", "le", "l", "gli", "i", "un", "una", "el", "los", "las", "der",
+    "die", "das"
+  ],
+  "_comment_verbs_of_saying": "'Smith argues that'.",
+  "verbs_of_saying": [
+    "write", "writes", "argue", "argues", "note", "notes", "observe", "observes", "claim", "claims",
+    "state", "states", "suggest", "suggests", "read", "reads", "show", "shows", "describe", "describes",
+    "explain", "explains", "contend", "contends", "assert", "asserts", "insist", "insists", "maintain",
+    "maintains", "remark", "remarks", "say", "says"
+  ],
+  "_comment_participles_of_saying": "'Smith has argued that'.",
+  "participles_of_saying": [
+    "written", "argued", "noted", "observed", "claimed", "stated", "suggested", "read", "shown",
+    "described", "explained", "contended", "asserted", "insisted", "maintained", "remarked", "said"
+  ]
+}

@@ -89,11 +89,29 @@ class TestLlmMetricsProjection(unittest.TestCase):
             metrics["application_rejection_causes"], {"schema_invalid": 1}
         )
 
+    def test_every_closed_question_and_its_rejection_count_for_jury1(self):
+        from core.report.llm_metrics_projection import project_llm_metrics
+        from core.verify.claim_evidence.contracts.jury1_flow import JURY1_GATE_OUTPUT_SCHEMAS
+
+        gates = sorted(JURY1_GATE_OUTPUT_SCHEMAS)
+        self.assertIn("overclaim_gate", gates)
+        metrics = project_llm_metrics(
+            [{"logical_request_id": gate, "stage": gate} for gate in gates],
+            [{"dispatch_attempt_id": f"a:{gate}", "logical_request_id": gate, "provider_id": "p",
+              "model_id": "m", "credential_id": "p:1"} for gate in gates],
+            [{"event_id": f"e:{gate}", "dispatch_attempt_id": f"a:{gate}", "event_type": "completed",
+              "payload": {"technical_result": "answer_received", "latency_ms": 1}} for gate in gates],
+            jury1_rejections=[{"event_id": f"r:{gate}", "logical_request_id": gate,
+                               "state_cause": "schema_invalid", "cause": "schema_invalid"} for gate in gates],
+        )
+        self.assertEqual(metrics["totals"]["attempts"], len(gates))
+        self.assertEqual(metrics["totals"]["application_rejections"], len(gates))
+
     def test_met_01_counts_unique_observations_and_replay_duplicates(self):
         from core.report.llm_metrics_projection import project_llm_metrics
 
         requests = [
-            {"logical_request_id": f"q{i}", "stage": "support_gate"}
+            {"logical_request_id": f"q{i}", "stage": "explanation_evidence"}
             for i in range(1, 6)
         ] + [
             {
@@ -176,7 +194,7 @@ class TestLlmMetricsProjection(unittest.TestCase):
         from core.report.llm_metrics_projection import project_llm_metrics
 
         requests = [
-            {"logical_request_id": "rq-origin", "stage": "full_support_gate"},
+            {"logical_request_id": "rq-origin", "stage": "explanation_evidence"},
             {
                 "logical_request_id": "rq-judge",
                 "stage": "jury2",
@@ -299,7 +317,7 @@ class TestLlmMetricsProjection(unittest.TestCase):
     def test_met_01_rejects_divergent_same_id_replays(self):
         from core.report.llm_metrics_projection import project_llm_metrics
 
-        base_request = {"logical_request_id": "rq", "stage": "support_gate"}
+        base_request = {"logical_request_id": "rq", "stage": "explanation_evidence"}
         base_attempt = {
             "dispatch_attempt_id": "attempt",
             "logical_request_id": "rq",
@@ -378,3 +396,33 @@ class TestLlmMetricsProjection(unittest.TestCase):
                         candidates,
                         candidate_events,
                     )
+
+    def test_one_model_answering_for_both_juries_is_named(self):
+        from core.report.llm_metrics_projection import project_llm_metrics
+        from core.report.markdown.run_trace import only_model_lines
+
+        def metrics(*asked):
+            requests, attempts, events = [], [], []
+            for n, (model, stage, technical, event) in enumerate(asked):
+                requests.append({"logical_request_id": f"q{n}", "stage": stage})
+                attempts.append({"dispatch_attempt_id": f"a{n}", "logical_request_id": f"q{n}",
+                                 "provider_id": "p", "model_id": model, "credential_id": "p:1"})
+                events.append({"dispatch_attempt_id": f"a{n}", "logical_request_id": f"q{n}", "event_id": f"e{n}", "event_type": event,
+                               "payload": {"technical_result": technical}})
+            return project_llm_metrics(requests, attempts, events)
+
+        one = [("a", "support_gate", "ok", "completed"), ("a", "jury2", "ok", "completed")]
+        lost = ("b", "jury2", "lane_unavailable", "failed")
+        found = metrics(*one, lost)
+        self.assertEqual(found["only_model_answering"], {"model": "p/a", "silent": ["p/b"]})
+        [line] = only_model_lines(found)
+        self.assertIn("**p/a**", line)
+        self.assertIn("**p/b** gave no valid answer", line)
+        # An answer that cannot be read is no opinion.
+        garbled = ("b", "jury2", "protocol_invalid", "completed")
+        self.assertEqual(metrics(*one, garbled)["only_model_answering"], {"model": "p/a", "silent": ["p/b"]})
+        self.assertIsNone(metrics(one[0], ("a", "jury2", "protocol_invalid", "completed"), lost)["only_model_answering"])
+        # One model set up, two that answered, or no second opinion: nothing to declare.
+        for asked in (one, [*one, lost, ("b", "support_gate", "ok", "completed")], [one[0], lost], []):
+            self.assertIsNone(metrics(*asked)["only_model_answering"])
+            self.assertEqual(only_model_lines(metrics(*asked)), [])

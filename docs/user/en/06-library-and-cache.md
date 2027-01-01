@@ -1,6 +1,6 @@
 # 06 — Library and cache
 
-**Library** stores reusable source text on this computer so later runs can reuse eligible material. It is separate from History, which records analyses and reports.
+**Library** stores bibliographic records, archived originals and reusable parsed source text. Records can exist without an original or parsed text. It is separate from History, which records analyses and reports.
 
 ## Add papers to Library
 
@@ -18,10 +18,15 @@ During export and import, individual missing, incomplete, damaged, or unreadable
 
 ## Manage reusable entries
 
-Use the search field and text-availability filter to find entries. **Delete selected** removes chosen entries from the reusable cache, and **Clear cache** removes the reusable entries. These actions preserve user originals and evidence already recorded in a run. Removing a cache entry affects future reuse; it does not rewrite an existing report.
-
 A cached abstract does not prevent Callimachus from trying for full text in a later run when full text is possible. Check the evidence scope shown in each report rather than assuming every cached item is full text.
 
 ## Load and search large libraries
 
 Library entries load in batches. Scroll to the bottom or choose **Show more** to request the next batch. Search and the text-availability filter apply across the stored entries, so you can search beyond the rows already displayed. A new search starts a fresh result list.
+
+
+## Bibliographic records and originals
+
+The library includes metadata-only records as well as sources with reusable evidence. Search includes authors, publication details and identifiers. Import and export bibliographies with **Import BibTeX / RIS…** and **Export BibTeX / RIS…**. Imported metadata does not create validated full-text or abstract evidence. Existing validated identities may be reused after Parse; a missing reusable text still goes through normal Fetch identity checks. Recovered library metadata does not rewrite the parsed citation.
+
+**Open full-text folder** opens the managed originals folder. **Delete all original full texts** removes archived originals while retaining bibliographic records and parsed-text cache reuse. **Delete selected** removes the selected library records and associated managed documents; evidence already materialized in analysis runs remains preserved. User files outside managed storage are not deleted. A source’s context menu can open an available original or parsed document and copy its path.

@@ -33,6 +33,8 @@ import os
 import re
 import urllib.parse
 
+from core.shared.url_text import parse_url, split_url
+
 ENV_PERMA = "CITATION_VERIFIER_PERMA"
 _VIEWER = "https://perma.cc/{}"
 _PERMA_HOSTS = ("perma.cc", "perma-archives.org")
@@ -73,7 +75,7 @@ def enabled(environ: dict | None = None) -> bool:
 
 
 def is_perma_url(url: str) -> bool:
-    host = (urllib.parse.urlparse(url or "").netloc or "").lower()
+    host = (parse_url(url).netloc or "").lower()
     return any(host == h or host.endswith("." + h) for h in _PERMA_HOSTS)
 
 
@@ -127,7 +129,11 @@ def archived_original(code: str, *, fetch_url) -> dict | None:
     source = _SOURCE_URL_RE.search(body)
     url = _text(source.group("url")) if source else (
         (stated.group("url") or "").strip() if stated else "")
-    if not url.lower().startswith(("http://", "https://")) or is_perma_url(url):
+    if (
+        not url.lower().startswith(("http://", "https://"))
+        or not split_url(url).netloc
+        or is_perma_url(url)
+    ):
         return None
 
     tray_title = _TRAY_TITLE_RE.search(body)

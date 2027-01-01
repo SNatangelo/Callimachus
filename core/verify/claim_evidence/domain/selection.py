@@ -95,19 +95,44 @@ def _eligible_lanes(
         lane
         for lane in provider.lanes
         if lane.key_alias == alias
-        and (
-            lane.jury1_eligible
-            if stage in {
-                "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
-                "explanation_evidence",
-            }
-            else lane.jury2_eligible
-        )
+        and lane_serves_stage(lane, stage)
         and (provider.name, alias, lane.model) not in controls.disabled_lanes
     )
     if provider.pairing_mode == "positional_exclusive" and len(result) > 1:
         raise SelectionError("positional credentials have multiple eligible models")
     return result
+
+
+JURY1_SELECTION_STAGES = frozenset({
+    "support_gate", "overclaim_gate", "full_support_gate",
+    "contrary_gate", "topic_gate",
+    "explanation_evidence",
+})
+
+
+def stage_role(stage: str) -> str:
+    """Return the jury role whose lanes may serve ``stage``."""
+    return "jury1" if stage in JURY1_SELECTION_STAGES else "jury2"
+
+
+def lane_serves_stage(lane: ProviderLane, stage: str) -> bool:
+    """Return whether the lane's frozen role flags admit ``stage``."""
+    return lane.jury1_eligible if stage_role(stage) == "jury1" else lane.jury2_eligible
+
+
+def role_profiles(
+    providers: tuple[ProviderPolicy, ...], stage: str, controls: LaneControls,
+) -> tuple[tuple[str, str, str], ...]:
+    """Return the sorted (provider, credential, model) profiles that the
+    frozen role flags admit for ``stage``, minus disabled credentials and
+    lanes. Cooling is ignored: a cooled key still serves the role later."""
+    return tuple(sorted(
+        (provider.name, lane.key_alias, lane.model)
+        for provider in providers for lane in provider.lanes
+        if lane_serves_stage(lane, stage)
+        and (provider.name, lane.key_alias) not in controls.disabled_credentials
+        and (provider.name, lane.key_alias, lane.model) not in controls.disabled_lanes
+    ))
 
 
 def _draw(
@@ -159,7 +184,8 @@ def _validate_inputs(
     ):
         raise SelectionError("selection state is invalid")
     if stage not in {
-        "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+        "support_gate", "overclaim_gate", "full_support_gate",
+        "contrary_gate", "topic_gate",
         "explanation_evidence", "jury2",
     }:
         raise SelectionError("selection stage is invalid")

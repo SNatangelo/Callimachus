@@ -417,7 +417,5 @@ class TestDocxAutomaticReferenceNumbering(LinksDisabledMixin, unittest.TestCase)
                         docx_extractor._docx_text(str(path))
 
 
-
-
 if __name__ == "__main__":
     unittest.main()

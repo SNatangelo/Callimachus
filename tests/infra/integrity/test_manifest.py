@@ -112,6 +112,39 @@ def test_manifest_detects_file_and_database_changed_together(tmp_path):
     assert difference.changed_files == ("sources/source.txt",)
 
 
+def test_run_manifest_excludes_only_root_ai_summary_subtree(tmp_path):
+    root = tmp_path / "run"
+    root.mkdir()
+    summary = root / "ai-summary" / "revisions" / "000001"
+    summary.mkdir(parents=True)
+    summary_file = summary / "summary.json"
+    summary_file.write_text('{"summary":"one"}', encoding="utf-8")
+    (root / "ai-summary-config.json").write_text("frozen", encoding="utf-8")
+    nested = root / "sources" / "ai-summary"
+    nested.mkdir(parents=True)
+    nested_file = nested / "source.txt"
+    nested_file.write_text("protected", encoding="utf-8")
+    connection = _run_database(root, [])
+    try:
+        expected = build_run_manifest(connection, str(root))
+        paths = {entry.logical_path for entry in expected.files}
+        assert "ai-summary-config.json" in paths
+        assert "sources/ai-summary/source.txt" in paths
+        assert "ai-summary/revisions/000001/summary.json" not in paths
+
+        summary_file.write_text('{"summary":"two"}', encoding="utf-8")
+        unchanged = build_run_manifest(connection, str(root))
+        assert compare_manifests(expected, unchanged).clean
+
+        nested_file.write_text("changed", encoding="utf-8")
+        observed = build_run_manifest(connection, str(root))
+    finally:
+        connection.close()
+    difference = compare_manifests(expected, observed)
+    assert not difference.clean
+    assert difference.changed_files == ("sources/ai-summary/source.txt",)
+
+
 def test_content_store_manifest_covers_cached_objects(tmp_path):
     root = tmp_path / "store"
     root.mkdir()

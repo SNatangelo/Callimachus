@@ -1,0 +1,80 @@
+{
+  "header": "arXiv:2604.23478v3  [cs.CL]  18 Sep 2026",
+  "sources": [
+    {
+      "reference": {
+        "id": "ref-1bdfecb042",
+        "title": "JudgeSense: a benchmark for prompt sensitivity in LLM-as-a-judge systems",
+        "raw_entry": "Bellibatlu RR, Raff E, Zhang W. JudgeSense: a benchmark for prompt sensitivity in LLM-as-a-judge systems. arXiv 2026. doi:10.48550/arXiv.2604.23478",
+        "year": 2026
+      },
+      "manifest_entries": [
+        {
+          "char_count": 99707,
+          "extraction_method": "pymupdf",
+          "identity_note": "source URL arXiv ID 2604.23478 exactly matched expected identity",
+          "identity_status": "exact_arxiv_id_confirmed",
+          "mapping": "tokens",
+          "match_score": 1,
+          "match_signal": "arxiv_id",
+          "origin": "arxiv",
+          "recorded_at": "2026-10-14T11:48:29.624180+00:00",
+          "ref_id": "ref-1bdfecb042",
+          "ref_number": 34,
+          "sha256": "683aeb70c34224bacd06fe37cb8b414da0ea7c8a799e15d0318246605884aaef",
+          "source_ref": "https://arxiv.org/pdf/2604.23478",
+          "source_text_id": "src-7777114451f1b977",
+          "stored_as": "parsed/34_fulltext_arxiv.txt",
+          "supplied_by": "script",
+          "supplied_via": "arxiv_fulltext",
+          "tier": "fulltext",
+          "arxiv_version": {
+            "arxiv_id": "2604.23478",
+            "version": 3,
+            "version_date": "2026-09-18",
+            "versioned_url": "https://arxiv.org/pdf/2604.23478v3",
+            "version_evidence": "document_header"
+          }
+        }
+      ]
+    }
+  ],
+  "claims": [
+    {
+      "claim": {
+        "id": "claim-314df1a949",
+        "sentence": "The paraphrase pairs were hand-validated."
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "claim_display_id": "C53",
+      "claim_id": "claim-314df1a949",
+      "ref_id": "ref-1bdfecb042",
+      "verification": {
+        "semantic_outcome": "contradicts",
+        "assurance": "jury2_passed",
+        "representative_candidate_id": "candidate-v3"
+      },
+      "candidates": [
+        {
+          "candidate_id": "candidate-v3",
+          "source_hash": "683aeb70c34224bacd06fe37cb8b414da0ea7c8a799e15d0318246605884aaef"
+        }
+      ],
+      "logical_requests": [
+        {
+          "logical_request_id": "request-v3",
+          "source_hash": "683aeb70c34224bacd06fe37cb8b414da0ea7c8a799e15d0318246605884aaef",
+          "stage": "support_gate"
+        }
+      ],
+      "dispatch_attempts": [],
+      "decision": {
+        "outcome": "contradicts",
+        "evidence": []
+      }
+    }
+  ]
+}

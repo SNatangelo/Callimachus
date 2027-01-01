@@ -20,7 +20,7 @@ class TestHumanReportAssets(unittest.TestCase):
         self.assertEqual(first.default_locale, "en")
         self.assertEqual(first.default_theme, "callimachus")
         self.assertEqual(tuple(first.locales), ("en", "it"))
-        self.assertEqual(tuple(first.themes), ("callimachus", "high_contrast"))
+        self.assertEqual(tuple(first.themes), ("callimachus", "dark", "high_contrast"))
         self.assertEqual(first, second)
         self.assertIn("--cv-nav-bg", first.theme_tokens)
         self.assertIn("--cv-surface-soft", first.theme_tokens)
@@ -54,7 +54,7 @@ class TestHumanReportAssets(unittest.TestCase):
             catalog = load_asset_catalog(root)
 
         self.assertEqual(tuple(catalog.locales), ("ar", "en", "fr", "it"))
-        self.assertEqual(tuple(catalog.themes), ("callimachus", "high_contrast", "paper"))
+        self.assertEqual(tuple(catalog.themes), ("callimachus", "dark", "high_contrast", "paper"))
 
     def test_missing_or_invalid_assets_fail_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -75,6 +75,29 @@ class TestHumanReportAssets(unittest.TestCase):
                 json.dump(manifest, stream)
             with self.assertRaises(AssetValidationError):
                 load_asset_catalog(root)
+
+    def test_a_locale_key_defined_twice_is_refused(self):
+        # json.load would keep only the last text and hide the first one.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = os.path.join(temporary, "assets")
+            shutil.copytree(default_asset_root(), root)
+            locale_path = Path(root, "locales", "en.json")
+            text = locale_path.read_text(encoding="utf-8")
+            needle = '"status.not_found": '
+            self.assertEqual(text.count(needle), 1)
+            locale_path.write_text(
+                text.replace(needle, '"status.not_found": "First text",\n    ' + needle),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssetValidationError, "duplicate key 'status.not_found'"):
+                load_asset_catalog(root)
+
+    def test_hard_identifier_error_has_one_identifier_error_label(self):
+        catalog = load_asset_catalog()
+        self.assertEqual(catalog.locales["en"].messages["status.hard_identifier_error"],
+                         "Hard identifier error")
+        self.assertEqual(catalog.locales["it"].messages["status.hard_identifier_error"],
+                         "Errore su identificatore forte")
 
     def test_locale_parity_and_theme_safety_are_enforced(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -118,7 +141,7 @@ class TestHumanReportAssets(unittest.TestCase):
             self.assertIn(token, stylesheet)
         self.assertNotRegex(stylesheet, r"#[0-9a-fA-F]{3,8}")
         self.assertNotIn("135deg", stylesheet)
-        self.assertEqual(stylesheet.count("linear-gradient(var(--cv-hero-angle)"), 4)
+        self.assertEqual(stylesheet.count("linear-gradient(var(--cv-hero-angle)"), 5)
         self.assertIn(".cv-filter-field { display: grid; gap: 4px; }", stylesheet)
         self.assertIn("backdrop-filter: blur(12px)", stylesheet)
         self.assertIn(".cv-metric.cv-unresolved { border-top: 3px solid var(--cv-purple); }", stylesheet)
@@ -140,6 +163,19 @@ class TestHumanReportAssets(unittest.TestCase):
         self.assertIn(".cv-triage-row.cv-elevated", stylesheet)
         self.assertIn(".cv-badge.cv-high_fabrication_suspicion", stylesheet)
         self.assertIn(".cv-badge.cv-elevated_bibliographic_suspicion", stylesheet)
+
+    def test_print_preserves_an_open_pair_drawer_and_collapsed_explanations(self):
+        stylesheet = (default_asset_root() / "app.css").read_text(encoding="utf-8")
+
+        self.assertIn(
+            ".cv-drawer:not([hidden]) { background: var(--cv-page-bg); box-shadow: none; display: block !important;",
+            stylesheet,
+        )
+        self.assertIn(
+            "details:not([open]) > :not(summary) { display: block !important; }",
+            stylesheet,
+        )
+        self.assertIn("details > summary { display: none !important; }", stylesheet)
 
     def test_callimachus_brand_palette_is_blue_and_semantic_colors_stay_distinct(self):
         catalog = load_asset_catalog()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 
 import pytest
 
@@ -17,23 +18,34 @@ from core.infra.integrity import (
     ContentStoreIntegrityViolation,
     FileAuthority,
     IntegrityGateError,
+    IntegrityInterrupted,
     RunIntegrityGate,
 )
+from core.infra.integrity.liveness import DEAD
 
 
 HASH = "a" * 64
 
 
 class _DirectClient:
-    def __init__(self, authority: FileAuthority):
+    def __init__(
+        self,
+        authority: FileAuthority,
+        process: str = "process:test",
+        resumed_as: str = "process:resume",
+    ):
         self.authority = authority
+        self.process = process
+        self.resumed_as = resumed_as
         self.content_store_check_runs: list[str] = []
 
     def enroll(self, run_dir: str):
         return self.authority.enroll(run_dir, caller_role="trusted_writer")
 
     def check(self, run_dir: str):
-        return self.authority.check(run_dir, authenticated_caller="uid:test")
+        return self.authority.check(
+            run_dir, authenticated_caller="uid:test", authenticated_process=self.process
+        )
 
     def begin_transition(
         self,
@@ -48,7 +60,7 @@ class _DirectClient:
             checkpoint_kind=checkpoint_kind,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
             transition_id=transition_id,
             content_store_required=content_store_required,
         )
@@ -59,7 +71,7 @@ class _DirectClient:
             lease_id=lease_id,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def abort_transition(self, run_dir: str, lease_id: str, reason: str):
@@ -69,7 +81,7 @@ class _DirectClient:
             reason=reason,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def override(self, run_dir: str, reason: str):
@@ -84,7 +96,9 @@ class _DirectClient:
 
     def check_content_store(self, run_dir: str):
         self.content_store_check_runs.append(run_dir)
-        return self.authority.check_content_store(authenticated_caller="uid:test")
+        return self.authority.check_content_store(
+            authenticated_caller="uid:test", authenticated_process=self.process
+        )
 
     def begin_content_store_transition(self, run_dir: str, transition_id: str):
         return self.authority.begin_content_store_transition(
@@ -92,7 +106,7 @@ class _DirectClient:
             transition_id=transition_id,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def commit_content_store_transition(self, run_dir: str, lease_id: str):
@@ -100,7 +114,7 @@ class _DirectClient:
             lease_id=lease_id,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def abort_content_store_transition(
@@ -111,7 +125,7 @@ class _DirectClient:
             reason=reason,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def heartbeat_transition(self, run_dir: str, lease_id: str):
@@ -120,7 +134,7 @@ class _DirectClient:
             lease_id=lease_id,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def heartbeat_content_store_transition(self, run_dir: str, lease_id: str):
@@ -128,7 +142,7 @@ class _DirectClient:
             lease_id=lease_id,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:test",
+            authenticated_process=self.process,
         )
 
     def recover_pipeline_transition(self, run_dir: str):
@@ -136,7 +150,7 @@ class _DirectClient:
             run_dir,
             caller_role="trusted_writer",
             authenticated_caller="uid:test",
-            authenticated_process="process:resume",
+            authenticated_process=self.resumed_as,
         )
 
     def override_content_store(self, run_dir: str, reason: str):
@@ -169,7 +183,12 @@ def _run(protected_root):
     return run_dir
 
 
-def _gate(tmp_path):
+def owner_gone(_identity: str) -> str:
+    """Liveness for tests in which whoever left a lease open has died."""
+    return DEAD
+
+
+def _gate(tmp_path, owner_liveness=owner_gone):
     authority_root = tmp_path / "authority"
     protected_root = tmp_path / "protected"
     authority_root.mkdir()
@@ -183,11 +202,12 @@ def _gate(tmp_path):
         protected_root=str(protected_root),
         authority_id="test-authority",
         enforce_permissions=False,
+        owner_liveness=owner_liveness,
     )
     return RunIntegrityGate(_DirectClient(authority)), protected_root
 
 
-def _gate_with_content_store(tmp_path):
+def _gate_with_content_store(tmp_path, owner_liveness=owner_gone):
     authority_root = tmp_path / "authority"
     protected_root = tmp_path / "protected"
     state_root = tmp_path / "state"
@@ -209,6 +229,7 @@ def _gate_with_content_store(tmp_path):
         content_store_root=store_root,
         authority_id="test-authority",
         enforce_permissions=False,
+        owner_liveness=owner_liveness,
     )
     gate = RunIntegrityGate(_DirectClient(authority))
     gate.client.enroll_content_store()
@@ -431,6 +452,104 @@ def test_pipeline_transition_checkpoints_run_and_shared_content_store(tmp_path):
     assert gate.preflight(str(run_dir))["status"] == "clean"
 
 
+def test_a_work_resolve_records_in_the_library_is_not_read_as_tampering(tmp_path, monkeypatch):
+    from core.app import run as driver
+    from core.app.library import catalog
+
+    gate, protected_root, store_root = _gate_with_content_store(tmp_path)
+    monkeypatch.setenv(content_store.ENV_STATE_DIR, os.path.dirname(store_root))
+    run_dir = str(_run(protected_root))
+    gate.enroll(run_dir)
+
+    def resolve(st):
+        catalog.record_work(
+            st["run_dir"], {"id": "r1", "doi": "10.1000/example", "title": "A recorded work"},
+            metadata={"title": "A recorded work"}, provenance={"method": "resolver"},
+        )
+        st["_integrity_unit_checkpoint"]("resolve_discovery", "wave-1")
+        cache = os.path.join(store_root, "external_cache")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "retraction_watch.csv"), "w", encoding="utf-8") as out:
+            out.write("refreshed")
+        return "fetch"
+
+    monkeypatch.setattr(driver, "PHASE_FN", {"resolve": resolve, "fetch": lambda st: "done"})
+    monkeypatch.setattr(driver, "_save_state", lambda st: None)
+    monkeypatch.setattr(driver, "_repo_mark_phase", lambda *args, **kwargs: None)
+    state = {"run_dir": run_dir, "phase": "resolve", "fetch_paused": False}
+
+    assert driver.drive(state, integrity_gate=gate) == 0
+    assert gate.preflight_content_store(run_dir)["status"] == "clean"
+
+
+def test_an_interrupted_resolve_leaves_the_library_as_it_was(tmp_path, monkeypatch):
+    from core.app import run as driver
+    from core.app.library import catalog
+
+    gate, protected_root, store_root = _gate_with_content_store(tmp_path)
+    monkeypatch.setenv(content_store.ENV_STATE_DIR, os.path.dirname(store_root))
+    run_dir = str(_run(protected_root))
+    gate.enroll(run_dir)
+    journals = os.path.join(store_root, "journal-authority")
+
+    def resolve(st):
+        catalog.record_work(
+            st["run_dir"], {"id": "r1", "doi": "10.1000/example", "title": "A recorded work"},
+            metadata={"title": "A recorded work"}, provenance={"method": "resolver"},
+        )
+        os.makedirs(journals, exist_ok=True)
+        with open(os.path.join(journals, "journals.sqlite"), "wb") as out:
+            out.write(b"refreshed")
+        raise RuntimeError("resolve stopped")
+
+    monkeypatch.setattr(driver, "PHASE_FN", {"resolve": resolve})
+    monkeypatch.setattr(driver, "_save_state", lambda st: None)
+    monkeypatch.setattr(driver, "_repo_mark_phase", lambda *args, **kwargs: None)
+
+    with pytest.raises(RuntimeError, match="resolve stopped"):
+        driver.drive({"run_dir": run_dir, "phase": "resolve"}, integrity_gate=gate)
+
+    gate.recover_pipeline_transition(run_dir)
+    assert gate.preflight_content_store(run_dir)["status"] == "clean"
+    assert not os.path.exists(os.path.join(journals, "journals.sqlite"))
+    connection = sqlite3.connect(os.path.join(store_root, "content.sqlite"))
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM works").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("closing", ["abort", "crash"])
+def test_a_check_before_the_resume_records_nothing_and_does_not_block_it(tmp_path, closing):
+    gate, protected_root = _gate(tmp_path)
+    run_dir = _run(protected_root)
+    gate.enroll(str(run_dir))
+    artifact = run_dir / "artifact.txt"
+    lease = gate.begin_transition(str(run_dir), checkpoint_kind="phase_boundary")
+    artifact.write_text("partial", encoding="utf-8")
+    if closing == "abort":
+        gate.abort_transition(str(run_dir), lease, reason="phase raised")
+    gate.client.process = gate.client.resumed_as  # a later process checks the run
+    with pytest.raises(IntegrityInterrupted, match="Resume it"):
+        gate.preflight(str(run_dir))
+
+    assert gate.recover_pipeline_transition(str(run_dir))["status"] == "recovered"
+    assert artifact.read_text(encoding="utf-8") == "original"
+    assert gate.preflight(str(run_dir))["status"] == "clean"
+
+    # The same change made again, outside a phase, is a violation of its own.
+    artifact.write_text("partial", encoding="utf-8")
+    with pytest.raises(ArtifactIntegrityViolation):
+        gate.preflight(str(run_dir))
+    repo = RunRepository.open_readonly(str(run_dir))
+    try:
+        summary = repo.artifact_integrity_summary()
+    finally:
+        repo.close()
+    assert (summary["state"], summary["violation_count"]) == ("violated", 1)
+    assert len(summary["unresolved_violation_ids"]) == 1
+
+
 def test_pipeline_crash_recovery_restores_run_and_content_store_together(tmp_path):
     gate, protected_root, store_root = _gate_with_content_store(tmp_path)
     run_dir = _run(protected_root)
@@ -461,6 +580,59 @@ def test_pipeline_crash_recovery_restores_run_and_content_store_together(tmp_pat
     assert summary["audit_ready"] is True
     assert summary["crash_recovery_count"] == 1
     assert gate.preflight_content_store(str(run_dir))["status"] == "clean"
+
+
+@pytest.mark.parametrize(
+    "run_changed, store_changed", [(True, False), (False, True), (True, True)]
+)
+def test_failed_phase_with_partial_writes_is_restored_by_the_next_resume(
+    tmp_path, run_changed, store_changed
+):
+    gate, protected_root, store_root = _gate_with_content_store(tmp_path)
+    run_dir = _run(protected_root)
+    gate.enroll(str(run_dir))
+    lease = gate.begin_pipeline_transition(
+        str(run_dir), checkpoint_kind="phase_boundary"
+    )
+    partial = os.path.join(store_root, "partial-content-object")
+    if run_changed:
+        (run_dir / "artifact.txt").write_text("partial-run", encoding="utf-8")
+    if store_changed:
+        with open(partial, "w", encoding="utf-8") as handle:
+            handle.write("partial-content")
+
+    gate.abort_pipeline_transition(str(run_dir), lease, reason="phase raised")
+    recovered = gate.recover_pipeline_transition(str(run_dir))
+
+    assert recovered["status"] == "recovered"
+    assert len(recovered["recoveries"]) == run_changed + store_changed
+    assert (run_dir / "artifact.txt").read_text(encoding="utf-8") == "original"
+    assert not os.path.exists(partial)
+    assert gate.preflight(str(run_dir))["status"] == "clean"
+    assert gate.preflight_content_store(str(run_dir))["status"] == "clean"
+    gate.abort_pipeline_transition(
+        str(run_dir),
+        gate.begin_pipeline_transition(str(run_dir), checkpoint_kind="phase_boundary"),
+        reason="nothing written",
+    )
+
+
+def test_failed_phase_leaves_an_unchanged_store_free_for_other_runs(tmp_path):
+    gate, protected_root, _store_root = _gate_with_content_store(tmp_path)
+    run_dir = _run(protected_root)
+    gate.enroll(str(run_dir))
+    lease = gate.begin_pipeline_transition(
+        str(run_dir), checkpoint_kind="phase_boundary"
+    )
+    (run_dir / "artifact.txt").write_text("partial-run", encoding="utf-8")
+
+    gate.abort_pipeline_transition(str(run_dir), lease, reason="phase raised")
+
+    # The store lease was released although the run still waits for its resume.
+    other = gate.client.begin_content_store_transition(str(run_dir), "transition-other")
+    assert other["lease"]["lease_id"] != lease.content_store_lease_id
+    with pytest.raises(IntegrityInterrupted):
+        gate.preflight(str(run_dir))
 
 
 def test_partial_pair_commit_keeps_run_unit_and_rolls_back_open_store_lease(

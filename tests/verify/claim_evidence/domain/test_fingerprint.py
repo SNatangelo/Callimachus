@@ -87,3 +87,12 @@ def test_answer_fingerprint_uses_v2_and_rejects_other_versions():
     assert answer_fingerprint(answer) == answer_fingerprint(answer, version=FINGERPRINT_VERSION_V2)
     with pytest.raises(ValueError, match="unknown fingerprint version"):
         answer_fingerprint(answer, version="v1")
+
+
+def test_answer_namespace_is_v3_and_distinct_from_the_per_answer_v2_namespace():
+    from core.verify.claim_evidence.domain.fingerprint import _named
+
+    answer = {"logical_request_id": "request", "decision": {"passages": []}}
+
+    assert answer_fingerprint(answer) == _named("answer-v3", answer, version=FINGERPRINT_VERSION_V2)
+    assert answer_fingerprint(answer) != _named("answer-v2", answer, version=FINGERPRINT_VERSION_V2)

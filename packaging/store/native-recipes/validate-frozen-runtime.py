@@ -29,7 +29,7 @@ def load(name, path):
     spec.loader.exec_module(module)
     return module
 
-helper = load("crt_installer_helper", ROOT / "packaging/build_windows_installer.py")
+helper = load("crt_installer_helper", ROOT / "packaging/windows/build_installer.py")
 smoke = load("crt_frozen_smoke", ROOT / "packaging/smoke_desktop.py")
 shutil.copytree(ROOT / "build/desktop/dist/Callimachus", TARGET)
 for name in CRT:
@@ -176,4 +176,4 @@ finally:
     print("Report:", WORK / "runtime-report.json", flush=True)
 if failure:
     raise SystemExit(failure)
-print("All six frozen checks passed with observed CRT 14.40.33728 from isolated copy", flush=True)
+print("All seven frozen checks passed with observed CRT 14.40.33728 from isolated copy", flush=True)

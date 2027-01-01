@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 """
-preprocess.py — Preprocessor (spec §6), deterministic.
+preprocess.py — Preprocessor, deterministic.
 
 Prepares the text the Verifier will see, according to the tier (scope). Records
 provenance: removed sections, truncation, sha of the preparation, and for RAG the
@@ -36,20 +36,16 @@ import math
 import re
 import sys
 from collections import Counter
+try:
+    from core.parse.word_lists import word_list
+except ImportError:  # direct execution fallback
+    from word_lists import word_list
 
-TERMINATORS = [
-    "references", "bibliography", "bibliografia", "supplementary",
-    "supplementary material", "acknowledgements", "acknowledgments",
-    "acknowledgement", "author contributions", "funding", "conflicts of interest",
-    "conflict of interest", "competing interests", "data availability",
-    "declaration of competing interest", "ringraziamenti", "finanziamenti",
-]
+TERMINATORS = list(word_list("section_headings", "body_ends"))
+# The bibliography itself: whatever follows it, it is never part of the paper.
+REFERENCE_HEADINGS = set(word_list("section_headings", "bibliography"))
 
-STOP = set("""a an the of to in and or for with on at by from as is are was were be been
-being this that these those it its their his her our your we you they i not no than then
-which who whom whose what when where how why all any both each few more most other some
-such only own same so too very can will just di e il la lo gli le un una dei del della che
-non per con su tra fra come piu' meno dove quando perche'""".split())
+STOP = set(word_list("manuscript_words", "ignored_words"))
 
 WORD = re.compile(r"[A-Za-zÀ-ÿ0-9]+")
 
@@ -62,18 +58,102 @@ def tokens(s: str):
     return [w.lower() for w in WORD.findall(s) if w.lower() not in STOP and len(w) > 1]
 
 
+# Headings of the paper body: a terminator heading followed (later) by one of these
+# is not back matter (a structured abstract may carry its own "Funding" line).
+BODY_HEADINGS = set(word_list("section_headings", "body"))
+_HEADING_DECORATION = re.compile(r"^(?:#+\s*)?(?:\d+(?:\.\d+)*\.?\s+)?")
+
+
+def _is_body_heading(line: str) -> bool:
+    s = _HEADING_DECORATION.sub("", line.strip()).lower().rstrip(":.").strip()
+    return s in BODY_HEADINGS
+
+
+# An entry is entry-shaped: a numbered or bracketed number, or a surname followed by
+# initials AND a date ("Smith J. A study. 2019.", "Smith JR, Jones K. Nature, in press.").
+# The date may sit on the next one or two non-blank lines (a wrapped entry), but a year
+# that closes the line bare ("Appendix A. Survey wave 2019") is a contents line, and so is
+# any line opening with a structural word.  A prose line that merely holds a year ("In 2019
+# we enrolled adults."), a name with initials and no date ("Appendix A. Questionnaire",
+# "Vitamin D, calcium and bone health were studied.", "John A. Smith and Mary K. Jones")
+# is no entry.
+_NUMBERED_ENTRY_RE = re.compile(r"^\s*(?:\[\d+\]|\d{1,3}[.)])\s")
+_AUTHOR_HEAD_RE = re.compile(
+    r"^\s*(?!(?i:appendix|annex|supplement|table|figure|section|chapter|part)\b)"
+    r"[A-ZÀ-Þ][\w'’-]+(?:\s+[A-ZÀ-Þ][\w'’-]+)?,?\s+[A-ZÀ-Þ]{1,3}[.,]")
+_ENTRY_DATE_RE = re.compile(
+    r"\b(?:19|20)\d{2}[a-z]?\b(?=[.;,:)\]]|[ \t]+\S)"
+    r"|(?i:\bin\s+press\b|\bforthcoming\b)")
+_ENTRY_WINDOW_LINES = 3
+
+
+def _is_entry_at(lines: list[str], at: int) -> bool:
+    """Whether ``lines[at]`` opens a reference entry: numbered, or an author head whose
+    date stands on the line or on the next non-blank lines (up to three lines in all), the
+    window stopping at a body heading or a terminator heading."""
+    if _NUMBERED_ENTRY_RE.search(lines[at]):
+        return True
+    if not _AUTHOR_HEAD_RE.match(lines[at]):
+        return False
+    window = [lines[at]]
+    for line in lines[at + 1:]:
+        if not line.strip():
+            continue
+        if _is_body_heading(line) or line.strip().lower().rstrip(":.") in TERMINATORS:
+            break
+        window.append(line)
+        if len(window) == _ENTRY_WINDOW_LINES:
+            break
+    return _ENTRY_DATE_RE.search("\n".join(window)) is not None
+
+
+def _is_stray_bibliography(lines: list[str], at: int) -> bool:
+    """True for a bibliography heading that is not followed by entries: a "References"
+    line of a contents list, or a stray "Bibliography" line in the body.  Reading on,
+    a body heading (Introduction, Methods, ...) reached before any entry line (numbered
+    or bracketed, or a surname-and-initials head whose date stands within three lines:
+    _is_entry_at) shows that no bibliography follows; a terminator heading or the end of
+    the text first leaves the heading standing."""
+    for pos in range(at + 1, len(lines)):
+        line = lines[pos]
+        if not line.strip():
+            continue
+        if _is_body_heading(line):
+            return True
+        if line.strip().lower().rstrip(":.") in TERMINATORS or _is_entry_at(lines, pos):
+            return False
+    return False
+
+
 def trim(text: str):
-    """Cuts everything from the FIRST exact-line terminator heading onwards.
+    """Cuts everything from the FIRST terminator heading that closes the paper onwards.
 
     The match requires that the ENTIRE line is the heading (not a word inside a
-    sentence), so the §11 risk (the word 'references' mid-sentence) does not apply.
-    Records all terminator headings that fall in the removed tail.
+    sentence), so the risk (the word 'references' mid-sentence) does not apply.
+    The first bibliography heading (References, Bibliography, Works Cited,
+    Literature Cited) that is followed by entries always cuts (a contents-list or
+    stray heading followed by a body heading is skipped; if every one is, the first
+    cuts).  Any other terminator heading followed later by a
+    body-section heading (Introduction, Background, Methods, Results, Discussion,
+    Conclusion[s]) is not back matter (e.g. the "Funding" line of a Lancet-style
+    structured abstract), and body headings after the bibliography do not count:
+    the cut is the first terminator after the last body heading that precedes the
+    bibliography.  Records all terminator headings that fall in the removed tail.
     """
     lines = text.split("\n")
+    headings = [line.strip().lower().rstrip(":.") for line in lines]
+    # The first real bibliography heading always closes the paper, even when a body
+    # heading follows it (Nature layout: References, then Methods, then Data
+    # availability) or a wrapped bibliography line reads "results.".
+    bibliography = [i for i, s in enumerate(headings) if s in REFERENCE_HEADINGS]
+    refs_at = next((i for i in bibliography if not _is_stray_bibliography(lines, i)),
+                   bibliography[0] if bibliography else len(lines))
+    last_body = max(
+        (i for i, line in enumerate(lines[:refs_at]) if _is_body_heading(line)),
+        default=-1)
     cut = None
-    for i, line in enumerate(lines):
-        s = line.strip().lower().rstrip(":.")
-        if s in TERMINATORS:
+    for i, s in enumerate(headings):
+        if s in TERMINATORS and (i > last_body or i == refs_at):
             cut = i
             break
     if cut is None:

@@ -98,7 +98,7 @@ def test_complete_local_pipeline_persists_terminal_evidence_and_regenerates_repo
             str(tmp_path).encode("utf-8")
         ).hexdigest()[:16],
         input_path=str(input_path),
-        input_sha256="a" * 64,
+        input_sha256=hashlib.sha256(input_path.read_bytes()).hexdigest(),
         accuracy="abstract",
         style="vancouver",
         model_id=None,

@@ -24,49 +24,27 @@ def _request(system: str, user: str) -> tuple[dict, dict]:
         payload = json.loads(user)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ConfigError("TypeSafe jury payload is invalid") from exc
-    task = payload.get("task", {})
-    stage = task.get("task_id")
-    outcome = payload.get("determined_outcome")
-    if stage == "explanation_evidence" and outcome in {
-        "supports", "partial", "contradicts",
-    }:
+    if isinstance(payload.get("passages"), list) and "task" not in payload:
+        # Jury2: one independent pertinence question per passage id.
         questions = {
-            row["span_id"]: {
-                "type": "noul",
+            row["id"]: {
+                "type": "choice",
                 "instructions": (
-                    f"Does source span {row['span_id']} provide direct evidence for "
-                    f"the fixed citation-verification outcome '{outcome}' for the "
-                    "exact claim? Evaluate only that span."
+                    system + f"\n\nTask: judge only passage {row['id']}, as if it "
+                    "were the only passage. Answer true when it concerns the "
+                    "specific assertion the claim attributes to the cited source "
+                    "at the citation marker, and false only when it has nothing "
+                    "to do with that assertion."
                 ),
                 "criteria": {
-                    "true": "The span substantively establishes the required relationship.",
-                    "false": "The span does not establish the required relationship.",
+                    "true": "The passage is pertinent to the claim's assertion.",
+                    "false": "The passage has nothing to do with the claim's assertion.",
                 },
             }
-            for row in payload.get("source_spans", [])
+            for row in payload["passages"]
         }
     else:
-        task_instructions = task.get("instructions")
-        instructions = system
-        if task_instructions is not None:
-            instructions += "\n\nTask: " + json.dumps(
-                task_instructions, ensure_ascii=False, separators=(",", ":")
-            )
-        if stage == "explanation_evidence":
-            instructions += (
-                f"\n\nConfirm whether the fixed outcome '{outcome}' accurately "
-                "describes the relationship between the exact claim and visible spans."
-            )
-        questions = {
-            "decision": {
-                "type": "choice",
-                "instructions": instructions,
-                "criteria": {
-                    "true": "The requested condition is satisfied.",
-                    "false": "The requested condition is not satisfied.",
-                },
-            }
-        }
+        raise ConfigError("TypeSafe serves Jury2 pertinence requests only")
     return payload, questions
 
 
@@ -102,12 +80,5 @@ register(BackendSpec(name="typesafe", env_key=ENV_TYPESAFE_KEY,
                          "confidence_env": "TYPESAFE_MIN_CONFIDENCE",
                          "policy_id": "typesafe-citation-confidence-v1",
                          "pinned_model_pattern": r"jev-\d+\.\d+\.\d+",
-                         "jury1_context_mode": "extractive_rag",
-                         "jury1_context_help": (
-                             "Set CITATION_VERIFIER_VERIFY_CONTEXT_MODE=extractive_rag "
-                             "and CITATION_VERIFIER_MAX_SOURCE_CHARS=<positive integer>, "
-                             "or make every TypeSafe lane Jury2-only with "
-                             "CITATION_VERIFIER_VERIFY_JURY2_ONLY=typesafe:<jev-model>."
-                         ),
                          "provider_label": "TypeSafe",
                      }))

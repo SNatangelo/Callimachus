@@ -11,25 +11,17 @@ Scegli la modalità di verifica in base alle prove che vuoi ammettere:
 - **Standard** è l’impostazione abituale. Cerca il testo integrale e può usare un abstract se il testo integrale non è disponibile; il report conserva l’indicazione di questa limitazione.
 - **Maximus** richiede il testo integrale per la verifica semantica. Se manca, la citazione resta non verificata anziché essere valutata usando un abstract.
 - **Abstract** non cerca il testo integrale. Considera titolo e abstract autentico come ambito finale delle prove.
-- **Standard web** è un vecchio nome per Standard. Le pagine web generiche di terzi non costituiscono prove della citazione.
+- **Standard web** funziona come Standard e, quando nessun’altra via ha trovato il testo integrale, lo cerca sul web. Serve una chiave Tavily o Mojeek: finché non ne aggiungi una in **Impostazioni > Servizi bibliografici > Ricerca web**, la scelta resta disattivata. Dopo Verify cerca anche pagine di altri sulle citazioni rimaste in sospeso; vedi [Risultati e cronologia](05-results-and-history.md).
 
 Apri **Opzioni** per mostrare il pannello delle opzioni di Analisi. Contiene la modalità di verifica, la severità di Jury 2 e le opzioni del flusso di lavoro. Puoi chiudere il pannello senza modificare una pipeline in esecuzione.
 
-I livelli di severità per Jury 2 — **Bassa**, **Media** e **Alta** — regolano il modo in cui il secondo giudice gestisce un rifiuto o una risposta incerta; con impostazioni più severe possono restare più risultati incerti. Non sostituiscono i controlli sull’identità della fonte o sulle prove.
+I livelli di severità per Jury 2 — **Bassa**, **Media** e **Alta** — regolano il modo in cui viene gestito un rifiuto del secondo giudice; con impostazioni più severe possono restare più risultati incerti. Con **Bassa**, e con **Media** quando la maggioranza dei tentativi concorda, un «Supporta» o un «Parziale» di Jury 1 è accettato anche se Jury 2 ne rifiuta i passaggi: il supporto conta tra le conferme e una nota segnala il rifiuto. Una contraddizione con passaggi rifiutati resta una proposta non confermata. Con **Alta** la coppia resta senza verdetto. Se il secondo giudice ha un guasto o non è abbastanza sicuro, ogni livello conserva il verdetto del primo come proposta non confermata. Non sostituiscono i controlli sull’identità della fonte o sulle prove.
 
 ## Seleziona i modelli
 
 Puoi selezionare uno o più modelli per **Jury 1**. Jury 2 è facoltativa e le sue assegnazioni sono indipendenti da Jury 1. Selezionare o salvare un modello per una giuria non lo assegna all’altra. Il selettore mostra i modelli scelti per ciascuna giuria e il relativo stato. Configura provider e modelli in [Impostazioni e modelli](03-settings.md).
 
 Senza un modello selezionato, una nuova analisi si ferma dopo la risoluzione della bibliografia: non avvia il recupero né la verifica. Può servire per un controllo iniziale della bibliografia, ma non è una verifica completa delle citazioni.
-
-## Prepara l'accesso istituzionale
-
-Prima di una nuova analisi, la finestra facoltativa di accesso può aprire più pagine di editori insieme. Seleziona gli editori che ti servono: le schede condividono una sessione browser salvata e gli accessi ai diversi siti possono coesistere. Scegli l'ateneo e completa il login direttamente nei siti degli editori, poi scegli **Finito**. Aprire una scheda non conferma da solo l'accesso agli articoli.
-
-**Sessione browser salvata** identifica i dati del browser che conservano gli accessi. Normalmente puoi lasciarla invariata e usare la stessa sessione per tutti gli editori. La finestra non richiede il nome dell'ateneo né l'indirizzo della biblioteca.
-
-Fetch riutilizza la sessione nei percorsi di recupero supportati, anche quando un DOI reindirizza alla pagina dell'editore, e controlla comunque identità e contenuto dei documenti acquisiti. L'accesso dipende dagli abbonamenti dell'ateneo. Puoi proseguire senza prepararlo; una successiva richiesta di login non interrompe il Fetch ordinario.
 
 ## Avvia, interrompi o salta le revisioni
 

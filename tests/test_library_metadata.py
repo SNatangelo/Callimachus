@@ -34,12 +34,15 @@ def _pubmed_xml(pmid: str = "12345") -> str:
             "author": [{"family": "Doe", "given": "Jane"}],
             "issued": {"date-parts": [[2020]]},
         }),
-        {"title": "DOI Exact Identity", "authors": "Doe, Jane", "year": 2020,
-         "doi": "10.1234/example"},
+        {"title": "DOI Exact Identity", "authors": "Doe, Jane",
+         "author_records": [{"name": "Jane Doe", "given": "Jane", "family": "Doe"}],
+         "year": 2020, "publication_date": "2020", "doi": "10.1234/example"},
     ),
     (
         "pmid", "12345", lambda: _pubmed_xml(),
-        {"title": "PubMed Exact Identity", "authors": "Doe", "year": 2020,
+        {"title": "PubMed Exact Identity", "authors": "Doe",
+         "author_records": [{"name": "Jane Doe", "given": "Jane", "family": "Doe"}],
+         "year": 2020,
          "doi": "10.1234/pubmed", "pmid": "12345", "pmcid": "PMC12345"},
     ),
     (
@@ -49,7 +52,9 @@ def _pubmed_xml(pmid: str = "12345") -> str:
             "authorList": {"author": [{"lastName": "Doe", "firstName": "Jane"}]},
             "pubYear": "2021", "doi": "10.1234/europepmc", "pmid": "23456",
         }]}}),
-        {"title": "Europe PMC Exact Identity", "authors": "Doe, Jane", "year": 2021,
+        {"title": "Europe PMC Exact Identity", "authors": "Doe, Jane",
+         "author_records": [{"name": "Jane Doe", "given": "Jane", "family": "Doe"}],
+         "year": 2021,
          "doi": "10.1234/europepmc", "pmid": "23456", "pmcid": "PMC12345"},
     ),
     (
@@ -59,7 +64,10 @@ def _pubmed_xml(pmid: str = "12345") -> str:
             <title>arXiv Exact Identity</title><published>2024-01-12T00:00:00Z</published>
             <author><name>Jane Doe</name></author>
           </entry></feed>""",
-        {"title": "arXiv Exact Identity", "authors": "Jane Doe", "year": 2024,
+        {"title": "arXiv Exact Identity", "authors": "Jane Doe",
+         "author_records": [{"name": "Jane Doe", "literal": "Jane Doe"}],
+         "year": 2024, "publication_date": "2024-01-12T00:00:00Z",
+             "url": "http://arxiv.org/abs/2401.12345v2",
          "doi": "10.48550/arxiv.2401.12345", "arxiv_id": "2401.12345v2"},
     ),
     (
@@ -69,8 +77,10 @@ def _pubmed_xml(pmid: str = "12345") -> str:
             "publish_date": "March 2022",
             "identifiers": {"isbn_13": ["9780306406157"]},
         }}),
-        {"title": "ISBN Exact Identity", "authors": "Jane Doe", "year": 2022,
-         "isbn": "9780306406157"},
+        {"title": "ISBN Exact Identity", "authors": "Jane Doe",
+         "author_records": [{"name": "Jane Doe", "literal": "Jane Doe"}],
+             "year": 2022, "publication_date": "March 2022", "work_type": "book",
+             "isbn": "9780306406157"},
     ),
 ])
 def test_exact_identifier_providers_return_normalized_fields_and_provenance(

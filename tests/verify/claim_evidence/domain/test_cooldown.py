@@ -103,3 +103,12 @@ def test_cooldown_state_is_immutable_and_version_mismatch_fails_closed():
             now=0,
             status=429,
         )
+
+
+def test_a_provider_wait_above_the_local_maximum_is_not_learned_whole():
+    settings = CooldownSettings()
+    state = transition(settings, CooldownState(), now=0, status=429, retry_after_seconds=500)
+    assert state.last_applied_seconds == 500
+    for _ in range(settings.stable_successes):
+        state = success(settings, state, post_cooldown=True)
+    assert state.learned_seconds == settings.local_max_seconds == 300

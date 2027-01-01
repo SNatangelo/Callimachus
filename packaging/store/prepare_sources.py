@@ -26,6 +26,9 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+SECURITY_OVERRIDES = frozenset({"brotli", "pillow", "cryptography"})
+
+
 def _security_overrides(store: Path = STORE, project: Path = PROJECT):
     config = read_json(store / "native-recipes/security-source-inputs.json")
     if not isinstance(config, dict) or config.get("schema_version") != 1:
@@ -41,23 +44,23 @@ def _security_overrides(store: Path = STORE, project: Path = PROJECT):
         match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9.+_-]+)", line)
         if match:
             name = re.sub(r"[-_.]+", "-", match.group(1)).lower()
-            if name in {"brotli", "pillow"}:
+            if name in SECURITY_OVERRIDES:
                 pins.setdefault(name, []).append(match.group(2))
-    if any(len(pins.get(name, [])) != 1 for name in ("brotli", "pillow")):
-        raise ValueError("release constraints need one unconditional Brotli and Pillow pin")
     by_name = {}
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("malformed security source override")
         name = str(row.get("name", "")).casefold()
-        if name not in {"brotli", "pillow"} or name in by_name:
-            raise ValueError("security source overrides must contain unique Brotli and Pillow rows")
+        if name not in SECURITY_OVERRIDES or name in by_name:
+            raise ValueError("security source overrides must contain unique Brotli, Pillow and cryptography rows")
         required = ("historical_version", "version", "filename", "url", "sha256", "size_bytes")
         if any(key not in row for key in required):
             raise ValueError(f"incomplete {name} source override")
         old = historical.get(name)
         if not old or old.get("version") != row["historical_version"]:
             raise ValueError(f"{name} override does not match the historical source manifest")
+        if len(pins.get(name, [])) != 1:
+            raise ValueError(f"release constraints need one unconditional {name} pin")
         if row["version"] != pins[name][0]:
             raise ValueError(f"{name} override does not match the active release constraint")
         if (row["filename"] != f"{name}-{row['version']}.tar.gz"
@@ -68,8 +71,8 @@ def _security_overrides(store: Path = STORE, project: Path = PROJECT):
                 or type(row["size_bytes"]) is not int or row["size_bytes"] <= 0):
             raise ValueError(f"invalid verified {name} source coordinates")
         by_name[name] = row
-    if set(by_name) != {"brotli", "pillow"}:
-        raise ValueError("security source overrides must contain exactly Brotli and Pillow")
+    if set(by_name) != SECURITY_OVERRIDES:
+        raise ValueError("security source overrides must contain exactly Brotli, Pillow and cryptography")
     pin = config.get("pillow_brotli_pin")
     if (not isinstance(pin, dict)
             or pin.get("upstream_commit") != "293218ad059d994baf1777d882911bed6a49704a"
@@ -97,16 +100,211 @@ def _security_overrides(store: Path = STORE, project: Path = PROJECT):
     return by_name, pin, native_source
 
 
+OPENSSL_NATIVE_SOURCE = {
+    "filename": "openssl-4.1.1.tar.gz",
+    "historical_version": "4.0.2",
+    "version": "4.1.1",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+    "sha256": "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62",
+    "size_bytes": 55863916,
+}
+
+
+def _openssl_native_source(store: Path = STORE):
+    """Return the verified OpenSSL security source replacing the historical 4.0.2 archive."""
+    config = read_json(store / "native-recipes/security-source-inputs.json")
+    if config.get("openssl_native_source") != OPENSSL_NATIVE_SOURCE:
+        raise ValueError("the verified native OpenSSL source archive is missing or changed")
+    historical = f"openssl-{OPENSSL_NATIVE_SOURCE['historical_version']}.tar.gz"
+    publication = read_json(store / "source-inputs.json")
+    if sum(Path(item["path"]).name == historical
+           for item in publication["additional_sources_in_build_archive"]) != 1:
+        raise ValueError("the historical OpenSSL source is not recorded exactly once")
+    return OPENSSL_NATIVE_SOURCE
+
+
+# CPython 3.13.15's _ssl uses TLS version methods that OpenSSL 4 removed, so the Store
+# CPython links the OpenSSL 3.5 LTS pin already used by the Intel macOS cryptography build.
+OPENSSL_CPYTHON_SOURCE = {
+    "filename": "openssl-3.5.10.tar.gz",
+    "version": "3.5.10",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "size_bytes": 53337293,
+}
+
+
+def _openssl_cpython_source(store: Path = STORE):
+    """Return the verified OpenSSL source that CPython's _ssl and _hashlib link statically."""
+    config = read_json(store / "native-recipes/security-source-inputs.json")
+    if config.get("openssl_cpython_source") != OPENSSL_CPYTHON_SOURCE:
+        raise ValueError("the verified CPython OpenSSL source archive is missing or changed")
+    return OPENSSL_CPYTHON_SOURCE
+
+
+QT612_ARCHIVES = (
+    ("qt", "qt-everywhere-src-6.11.2.tar.xz", "qt-everywhere-src-{version}.tar.xz", None),
+    ("pyside", "pyside-setup-everywhere-src-6.11.2.tar.xz", "pyside-setup-everywhere-src-{version}.tar.xz", None),
+    ("qtwebengine_pdf", None, "qtwebengine-everywhere-src-{version}.tar.xz", "qtwebengine-everywhere-src-{version}"),
+)
+
+
+def _is_sha256(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _is_size(value) -> bool:
+    return type(value) is int and value > 0
+
+
+def _release_pins(project: Path = PROJECT) -> dict[str, list[str]]:
+    pins: dict[str, list[str]] = {}
+    for raw in (project / "packaging/release-constraints.txt").read_text(encoding="utf-8").splitlines():
+        line = raw.partition("#")[0].strip()
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9.+_-]+)", line)
+        if match:
+            pins.setdefault(re.sub(r"[-_.]+", "-", match.group(1)).lower(), []).append(match.group(2))
+    return pins
+
+
+def _qt612_archives(store: Path = STORE):
+    """Return the Qt 6.12 candidate archives that replace the historical Qt/PySide 6.11.2 rows."""
+    config = read_json(store / "native-recipes/qt612-source-inputs.json")
+    rows = {}
+    for key, historical, pattern, extract_root in QT612_ARCHIVES:
+        item = config.get(key)
+        if not isinstance(item, dict):
+            raise ValueError(f"the Qt 6.12 source input {key} is missing")
+        filename = pattern.format(version=item.get("version"))
+        if (not isinstance(item.get("url"), str) or not item["url"].startswith("https://download.qt.io/")
+                or not item["url"].endswith(filename)
+                or not _is_sha256(item.get("sha256")) or not _is_size(item.get("size_bytes"))):
+            raise ValueError(f"invalid verified Qt 6.12 source coordinates for {key}")
+        row = {"filename": filename, "url": item["url"], "sha256": item["sha256"],
+               "size_bytes": item["size_bytes"], "destination": "qt-sources"}
+        if extract_root:
+            row["extract_root"] = extract_root.format(version=item["version"])
+        rows[key] = (historical, row)
+    if rows["qt"][1]["filename"] != "qt-everywhere-src-6.12.1.tar.xz" or rows["pyside"][1]["filename"] != (
+            "pyside-setup-everywhere-src-6.12.1.tar.xz"):
+        raise ValueError("the Qt 6.12 source inputs do not match the PySide 6.12.1 release pins")
+    return rows
+
+
+# Every row must match its active desktop release pin (numpy==2.5.5 in release-constraints.txt). A source that is
+# also a build tool (numpy, for OpenCV) must additionally match its pin in bootstrap-requirements.txt.
+def _release_alignment(store: Path = STORE, project: Path = PROJECT):
+    """Validate the active release inputs that replace historical receipt rows."""
+    config = read_json(store / "native-recipes/release-alignment-inputs.json")
+    if not isinstance(config, dict) or config.get("schema_version") != 1:
+        raise ValueError("unsupported release-alignment input schema")
+    pins = _release_pins(project)
+    history = {item["name"].casefold(): item for item in read_json(store / "native-recipes/python-sources/manifest.json")}
+    original_wheels = {item["name"].casefold(): item for item in read_json(store / "original-wheel-inputs.json")}
+    required = ("name", "historical_version", "version", "filename", "url", "sha256", "size_bytes")
+
+    def checked(row, historical_rows, kind):
+        if not isinstance(row, dict) or any(key not in row for key in required):
+            raise ValueError(f"incomplete release-alignment {kind} row")
+        name = str(row["name"]).casefold()
+        if name in SECURITY_OVERRIDES:
+            raise ValueError(f"{name} is replaced by the security source inputs, not release alignment")
+        old = historical_rows.get(name)
+        if not old or old.get("version") != row["historical_version"]:
+            raise ValueError(f"{name} release alignment does not match its historical {kind} row")
+        # A row may switch to the distribution the release pins, e.g. opencv-python -> -headless.
+        package = str(row.get("package", row["name"]))
+        release = pins.get(re.sub(r"[-_.]+", "-", package).lower())
+        if release is None:
+            raise ValueError(f"{name} release alignment has no active release constraint")
+        if release != [row["version"]]:
+            raise ValueError(f"{name} release alignment does not match the active release constraint")
+        stem = f"{re.sub(r'[-_.]+', '_', package).lower()}-{row['version']}"
+        if (not isinstance(row["url"], str)
+                or not row["url"].startswith("https://files.pythonhosted.org/packages/")
+                or row["url"].rsplit("/", 1)[-1] != row["filename"]
+                or not (row["filename"] == f"{stem}.tar.gz" or row["filename"].startswith(f"{stem}-"))
+                or not _is_sha256(row["sha256"]) or not _is_size(row["size_bytes"])):
+            raise ValueError(f"invalid verified {name} release-alignment coordinates")
+        return name, row
+
+    sources = dict(checked(row, history, "source") for row in config.get("python_source_overrides", []))
+    wheels = dict(checked(row, original_wheels, "original wheel") for row in config.get("original_wheel_overrides", []))
+    bootstrap = (store / "native-recipes/bootstrap-requirements.txt").read_text(encoding="utf-8").splitlines()
+    for name, row in sources.items():
+        # A source also used as a build tool (numpy for OpenCV) must be the same version in both places.
+        pinned = [line for line in bootstrap if line.casefold().startswith(f"{name}==")]
+        if pinned and pinned != [f"{name}=={row['version']}"]:
+            raise ValueError(f"{name} release alignment does not match bootstrap-requirements.txt")
+    for name, row in sources.items():
+        if not row["filename"].endswith(f"-{row['version']}.tar.gz"):
+            raise ValueError(f"{name} release-alignment source must be the PyPI sdist")
+    for name, row in wheels.items():
+        if not row["filename"].endswith(".whl"):
+            raise ValueError(f"{name} release-alignment original input must be a PyPI wheel")
+    archives = []
+    for row in config.get("archive_replacements", []):
+        keys = ("historical_filename", "filename", "url", "sha256", "size_bytes", "destination")
+        if (not isinstance(row, dict) or any(key not in row for key in keys)
+                or not isinstance(row["url"], str) or not row["url"].startswith("https://")
+                or not _is_sha256(row["sha256"]) or not _is_size(row["size_bytes"])
+                or row["destination"] != "."):
+            raise ValueError("invalid release-alignment archive replacement")
+        archives.append(row)
+    return sources, wheels, archives
+
+
+LINGUA_REPOSITORY = "pemistahl/lingua-rs"
+
+
+def _lingua_source(store: Path = STORE, project: Path = PROJECT):
+    """Validate the lingua-rs commit archive that the Lingua stage extracts fresh on every run."""
+    row = read_json(store / "native-recipes/release-alignment-inputs.json").get("lingua_source")
+    keys = ("name", "version", "repository", "commit", "filename", "url", "sha256", "size_bytes",
+            "archive_root", "destination", "extracted_by_stage")
+    if not isinstance(row, dict) or any(key not in row for key in keys):
+        raise ValueError("incomplete lingua-rs source row")
+    commit = row["commit"]
+    if not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise ValueError("the lingua-rs source must name a full commit id")
+    if (row["name"] != "lingua-language-detector" or row["repository"] != LINGUA_REPOSITORY
+            or row["filename"] != f"lingua-rs-{commit}.tar.gz"
+            or row["url"] != f"https://github.com/{LINGUA_REPOSITORY}/archive/{commit}.tar.gz"
+            or row["archive_root"] != f"lingua-rs-{commit}"
+            or row["destination"] != "." or row["extracted_by_stage"] != "Lingua"
+            or not _is_sha256(row["sha256"]) or not _is_size(row["size_bytes"])):
+        raise ValueError("invalid verified lingua-rs source coordinates")
+    if _release_pins(project).get("lingua-language-detector") != [row["version"]]:
+        raise ValueError("the lingua-rs source does not match the active lingua-language-detector pin")
+    return row
+
+
+def verify_commit_archive(row: dict, archive: Path):
+    """A GitHub commit archive records its commit in the pax header and has one fixed root."""
+    with tarfile.open(archive) as source:
+        if source.pax_headers.get("comment") != row["commit"]:
+            raise ValueError(f"{archive.name} does not record commit {row['commit']}")
+        roots = {Path(member.name).parts[0] for member in source}
+        if roots != {row["archive_root"]}:
+            raise ValueError(f"{archive.name} root is not {row['archive_root']}: {sorted(roots)}")
+
+
 def source_inputs(store: Path = STORE, project: Path = PROJECT):
     publication = read_json(store / "source-inputs.json")
     packages = read_json(store / "native-recipes/python-sources/manifest.json")
     security, pin, native_source = _security_overrides(store, project)
+    openssl = _openssl_native_source(store)
+    openssl_cpython = _openssl_cpython_source(store)
+    aligned_sources, aligned_wheels, aligned_archives = _release_alignment(store, project)
+    qt612 = _qt612_archives(store)
+    lingua = _lingua_source(store, project)
     rows = []
     for item in packages:
         row = dict(item)
-        override = security.get(item["name"].casefold())
+        override = security.get(item["name"].casefold()) or aligned_sources.get(item["name"].casefold())
         if override:
             row.update({
+                "name": override.get("package", item["name"]),
                 "version": override["version"],
                 "filename": override["filename"],
                 "url": override["url"],
@@ -118,8 +316,14 @@ def source_inputs(store: Path = STORE, project: Path = PROJECT):
     known = {row["filename"] for row in rows}
     historical_security_sources = {
         f"{name}-{row['historical_version']}.tar.gz"
-        for name, row in security.items()
-    }
+        for name, row in {**security, **aligned_sources}.items()
+    } | {f"openssl-{openssl['historical_version']}.tar.gz"}
+    rows.append({key: openssl[key] for key in ("filename", "url", "sha256", "size_bytes")}
+                | {"destination": "."})
+    known.add(openssl["filename"])
+    rows.append({key: openssl_cpython[key] for key in ("filename", "url", "sha256", "size_bytes")}
+                | {"destination": "."})
+    known.add(openssl_cpython["filename"])
     for item in publication["additional_sources_in_build_archive"]:
         filename = Path(item["path"]).name
         if filename in known or filename in historical_security_sources:
@@ -129,11 +333,26 @@ def source_inputs(store: Path = STORE, project: Path = PROJECT):
         known.add(filename)
     needed = {"qt-everywhere-src-6.11.2.tar.xz", "pyside-setup-everywhere-src-6.11.2.tar.xz",
               "mupdf-1.28.0-source.tar.gz"}
+    replaced = {historical for historical, _ in qt612.values() if historical}
+    replaced |= {row["historical_filename"] for row in aligned_archives}
+    if not replaced <= needed:
+        raise ValueError("release alignment replaces an archive the Store recipe does not use")
     for item in publication["existing_release_source_assets"]:
-        if item["filename"] in needed:
+        if item["filename"] in needed - replaced:
             rows.append({**item, "destination": "qt-sources" if item["filename"].startswith(
                 ("qt-", "pyside-")) else "."})
+    for _, row in qt612.values():
+        rows.append(dict(row))
+    for row in aligned_archives:
+        rows.append({key: row[key] for key in ("filename", "url", "sha256", "size_bytes", "destination")})
+    rows.append({key: lingua[key] for key in ("filename", "url", "sha256", "size_bytes", "destination",
+                                              "commit", "archive_root", "extracted_by_stage")})
     for item in read_json(store / "original-wheel-inputs.json"):
+        override = aligned_wheels.get(item["name"].casefold())
+        if override:
+            item = {**item, **{key: override[key] for key in ("version", "filename", "url", "sha256")},
+                    "size_bytes": override["size_bytes"],
+                    "metadata_url": f"https://pypi.org/pypi/{item['name']}/{override['version']}/json"}
         rows.append({**item, "destination": f"original-inputs/{item['name']}"})
     rows.append({
         "filename": pin["filename"], "url": pin["url"],
@@ -184,6 +403,16 @@ def extract(row: dict, archive: Path, native: Path):
                 if target.exists():
                     raise FileExistsError(f"Refusing to overwrite an extracted input: {target}")
             source.extractall(destination)
+    elif row.get("extract_root"):
+        # Qt's PDF source package has no top-level directory; give it the recipe's fixed root.
+        target_root = destination / row["extract_root"]
+        if Path(row["extract_root"]).name != row["extract_root"] or row["extract_root"] in ("", ".", ".."):
+            raise ValueError(f"Unsafe extraction root: {row['extract_root']}")
+        if target_root.exists():
+            raise FileExistsError(f"Refusing to overwrite source tree: {target_root}")
+        target_root.mkdir(parents=True)
+        with tarfile.open(archive) as source:
+            source.extractall(target_root, filter="data")
     else:
         with tarfile.open(archive) as source:
             roots = {Path(member.name).parts[0] for member in source if member.name not in ("", ".")}
@@ -276,8 +505,15 @@ def main(argv=None):
     parser.add_argument("--native-root", type=Path, default=PROJECT / "build/desktop/native-14.40")
     parser.add_argument("--list", action="store_true", help="Print the input plan without downloading")
     parser.add_argument("--download-only", action="store_true")
+    parser.add_argument("--only", action="append", metavar="FILENAME",
+                        help="Recover only this input (repeatable); every row is still validated")
     args = parser.parse_args(argv)
     rows = source_inputs()
+    if args.only:
+        unknown = set(args.only) - {row["filename"] for row in rows}
+        if unknown:
+            parser.error(f"not in the input plan: {', '.join(sorted(unknown))}")
+        rows = [row for row in rows if row["filename"] in args.only]
     if args.list:
         print(json.dumps(rows, indent=2))
         return
@@ -287,7 +523,10 @@ def main(argv=None):
     for row in rows:
         print(f"Recovering {row['filename']}", flush=True)
         archive = fetch(row, native / "inputs")
-        if not args.download_only and not row.get("metadata_only"):
+        if row.get("commit"):
+            verify_commit_archive(row, archive)
+        # The Lingua stage extracts its archive itself, fresh on every run.
+        if not args.download_only and not row.get("metadata_only") and not row.get("extracted_by_stage"):
             extract(row, archive, native)
     if not args.download_only:
         apply_pillow_brotli_source_pin(native)

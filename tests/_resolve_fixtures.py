@@ -7,7 +7,8 @@ from __future__ import annotations
 
 
 def current_resolution(ref: dict, result: dict) -> dict:
-    from core.resolve.service import _reference_evidence_profile, _resolution_provenance
+    from core.resolve.result_metadata import _resolution_provenance
+    from core.resolve.service import _reference_evidence_profile
     from core.resolve.decision import _build_resolution_decision
 
     current = dict(result)

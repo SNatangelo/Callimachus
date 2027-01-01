@@ -17,7 +17,17 @@
     "références",
     "referências",
     "literaturverzeichnis",
-    "quellenverzeichnis"
+    "quellenverzeichnis",
+    "literatur",
+    "zitierte literatur",
+    "literature",
+    "sources",
+    "fonti",
+    "fonti bibliografiche",
+    "supplementary references",
+    "supplemental references",
+    "appendix references",
+    "references for the appendix"
   ],
   "_further_reading_comment": "A SECOND list some publishers print after the references: works the authors recommend but never cite. Its entries are not references — nobody cites them, by design — so counting them as uncited references would report a coverage hole in a complete bibliography. Matched like the headings above.",
   "further_reading_headings": [

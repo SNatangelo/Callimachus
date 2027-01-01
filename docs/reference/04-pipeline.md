@@ -11,12 +11,11 @@ parse
   → gaps
   → style
   → verify
-  → web_research
   → report
   → done
 ```
 
-`web_research` is a retained no-op state for prior run routing. Manual Parse review is a pause between Parse and Resolve, not a replacement for either phase.
+Under `standard_web`, a `web_research` phase runs between Verify and Report; in the other regimes a run saved at that checkpoint resumes directly into Report. Manual Parse review is a pause between Parse and Resolve, not a replacement for either phase.
 
 Before the state machine starts, a preflight checks configuration, dependencies, content-store access, and integrity authority. A hard prerequisite cannot be bypassed by `--proceed`; that flag only acknowledges optional configuration gaps.
 
@@ -27,10 +26,10 @@ Before the state machine starts, a preflight checks configuration, dependencies,
 | Parse | Extract manuscript text, claims, bibliography entries, citation edges, table-only citations, coverage, and footnote provenance. | Typed Parse projections in `run.sqlite`; `parse_debug.md`. | Parser error, zero usable claims, lost citation markers, or an enabled manual-review pause. |
 | Resolve | Establish source existence and identity; gather identifiers, metadata, abstracts, retraction signals, candidate links, and traces. | Resolve result, identity, evidence, link, attempt, and trace tables. | Provider failures become explicit unresolved results; they are not converted to success. |
 | Fetch | Reuse or retrieve admitted source text, materialize abstracts, record every attempt, queue manual/browser/OCR work. | `source_texts`, fetch traces, source files, unreadable-source state, and Fetch tasks. | Blocking missing sources, pending Fetch tasks, or total network failure under a regime that requires text. |
-| Gaps | Recompute missing-source diagnostics for the selected accuracy floor. | A recomputed view of current DB state; Fetch's `fetch_manual_sources.md` remains a separate operator artifact. | Does not perform semantic verification. A fully network-blocked run cannot proceed as if evidence existed. |
-| Style | Detect or apply the selected style and check references by source type. | Findings recomputed from current DB/reference entries; the phase does not own a durable projection. | Style findings remain separate from existence and semantic support. |
+| Gaps | Checkpoint after Fetch; validate the run database and accuracy grade. | Phase transition; Fetch owns the missing-source diagnostics and `fetch_manual_sources.md`. | `--freeze-after-fetch` pauses at this checkpoint. |
+| Style | Validate the selected citation style before Verify. | Phase transition; Report computes style findings from the effective references. | An invalid selected style with references blocks Verify. |
 | Verify | Build and execute one guarded task per cited claim-reference-scope pair with admitted local text. | Frozen policy/config, pair state, transitions, candidates, dispatch/audit records, and terminal results. | Missing or changed text, invalid identity, malformed output, grounding failure, retry exhaustion, or unresolved technical state. |
-| Web research | Retired compatibility state. | No new third-party source text or Verify records. | Generic web pages cannot support a citation verdict. |
+| Web research (`standard_web` only) | Look for third-party pages about each source that could not be read or whose abstract did not settle the citation, and check each reported passage on its page. In desktop runs, and in `--autonomous` runs with a Verify provider, the app searches by title, first author and year with the Tavily or Mojeek key and the Verify provider points at the passages, for at most 30 sources per run; otherwise the driving agent is asked. | Research tasks, one accepted or refused record per page and claim, and the reason of every search not performed. | Pending Research tasks when an agent is asked. The automatic search never stops the run: a search that could not be completed is reported as not performed, never as nothing found. |
 | Report | Render, seal, journal, and independently gate the deterministic DB projection; generate the human HTML companion by default after the gate passes. | `report.md`, `report.journal.md`, `report.signature_status.md`, and normally `report.html`. | Missing, stale, tampered, or incomplete canonical artifacts leave the run at Report; when enabled, an HTML-generation failure also prevents Done. |
 
 | Done | Record operational completion after the report gate passes. | Final phase event and complete run state. | “Done” says the audit pipeline completed; it does not assert that all claims are supported. |
@@ -101,16 +100,7 @@ For non-abstract regimes, a blocking reference with no resolution, Fetch, source
 
 ## Gaps and style
 
-Gaps recalculates what remains below the accuracy floor after Fetch. It distinguishes, among other states:
-
-- abstract available but full text missing;
-- full text declared available but not retrieved;
-- unreadable source awaiting OCR;
-- source not found;
-- access challenge or paywall;
-- no usable text.
-
-Style then checks reference formatting independently. A source may exist and support a claim while still failing style; conversely, perfect style says nothing about existence or support.
+Fetch computes missing-source diagnostics for its decisions. The Gaps and Style checkpoints validate setup before Verify. Report computes style deviations separately from source existence and semantic support. The `gaps` and `style-check` commands also provide on-demand diagnostics.
 
 ## Verify
 
@@ -126,13 +116,13 @@ For each pair, the deterministic layer:
 6. invokes Jury2 only when the configured policy makes it eligible;
 7. persists every attempt, rejection, transition, and final terminal through compare-and-set state changes.
 
-An identity-inadmissible full text cannot produce accepted support. A quote that is not present in the admitted source is rejected. Exhausted technical or guard budgets terminate as explicit uncertainty/exhaustion; they are not promoted to success.
+An identity-inadmissible full text cannot produce accepted support. A quote that is not present in the admitted source is rejected. Exhausted technical or guard budgets terminate as explicit uncertainty/exhaustion; they are not promoted to success. When only Jury2 failed technically, or its answer was below its confidence floor, the uncertain pair keeps Jury1's verdict as an unconfirmed, non-crediting proposal.
 
 See [Verification and evidence](06-verification-and-evidence.md) for the complete semantic boundary.
 
-## Web research
+A source without admitted full text, abstract, or attributed Google Books preview remains not assessable for semantic verification. So does a source whose text a deterministic guard refused (identity, retraction, integrity): the report counts both as **NOT ASSESSABLE** (`pairs_not_assessable`), not as uncertain.
 
-The retained `web_research` state does not collect third-party web pages. A source without admitted full text, abstract, or attributed Google Books preview remains not assessable for semantic verification.
+A verdict judged on a low-reliability basis (a preview snippet, or a text whose identity rests only on external corroboration) is never conclusive: a positive one is capped at a warning and a negative one (`off_topic`, `contradicts`) reads as inconclusive rather than as a failure.
 
 ## Report, seal, and completion gate
 
@@ -142,7 +132,7 @@ The report phase:
 
 1. renders `report.md` deterministically;
 2. seals the body and canonical Parse/Verify projections;
-3. appends an entry to the hash-chained `report.journal.md`;
+3. appends a sealed entry to the hash-chained `report.journal.md`, after checking that the existing journal verifies;
 4. writes `report.signature_status.md`;
 5. independently reruns the completion/authenticity gate.
 6. after a successful gate, generates the sealed `report.html` companion unless
@@ -159,7 +149,8 @@ operator action through `report-html --preview-unverified`.
 
 - Every phase transition and pause is persisted in SQLite.
 - Typed tasks move through `pending → answered → applied`; cancellation is explicit.
-- A run lock prevents concurrent drivers from racing the same run directory and returns exit code `3` to the second process.
+- A run lock prevents concurrent drivers from racing the same run directory and returns exit code `3` to the second process. The desktop app can close the first driver, only after asking and only when its identity is proven ([Troubleshooting](09-troubleshooting.md#the-driver-exits-with-code-3)).
+- A driver whose run was taken over by another process can save nothing more to it and stops with exit code `4`.
 - Integrity leases/checkpoints bracket phase transitions and work units. A mismatch stops the driver.
 - Verify can reconstruct scheduler and dispatch state from persisted observations after a safe resume.
 - Earlier failed attempts remain in the audit trail after a later retry succeeds.

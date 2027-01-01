@@ -1,0 +1,8 @@
+# Inputs of store-build-tools-lock.txt: the build tools rebuild-native.ps1 installs into the
+# PySide build venv and re-pins in the bootstrap venv (CPython 3.13.15, Windows x64).
+# Regenerate the lock (from the repository root) with the command in its header.
+-c ../../release-constraints.txt
+Cython==3.3.0
+packaging==26.3
+setuptools==84.2.1
+wheel==0.48.0

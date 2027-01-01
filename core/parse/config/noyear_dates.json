@@ -1,5 +1,31 @@
 {
-  "_comment": "Date phrases a not-yet-published source dates itself with instead of a year — APA 'in press', 'forthcoming', etc. An entry carrying one is indexed under a no-year key, and a citation carrying one ('(Author, in press)') is matched to it. Editable without touching code. All phrases fold to a single no-year key, so a citation and its entry meet even when worded slightly differently; two such works by one author in one year stay ambiguous (reported, not guessed).",
+  "_comment": "The words a source not yet published dates itself with.",
+  "_comment_noyear_markers": "Date phrases a not-yet-published source dates itself with instead of a year — APA 'in press', 'forthcoming', etc. An entry carrying one is indexed under a no-year key, and a citation carrying one ('(Author, in press)') is matched to it. Editable without touching code. All phrases fold to a single no-year key, so a citation and its entry meet even when worded slightly differently; two such works by one author in one year stay ambiguous (reported, not guessed).",
+  "_comment_unpublished_beside_year_markers": "Phrases that mark a year as an expected date rather than a past publication year: beside the year, or anywhere in the entry outside its title unless another year dates them. Used only by the future-year check; they never make an entry a no-year one.",
+  "unpublished_beside_year_markers": [
+    "to appear",
+    "accepted",
+    "in stampa",
+    "in corso di stampa",
+    "im Druck",
+    "zur Veröffentlichung angenommen",
+    "à paraître",
+    "sous presse",
+    "en prensa",
+    "no prelo",
+    "im Erscheinen",
+    "in corso di pubblicazione",
+    "di prossima pubblicazione",
+    "submitted"
+  ],
+  "_comment_announced_date_markers": "Phrases that mark a year as an expected date only when they open its sentence and the year, with at most a month or a season before it, ends it ('Expected March 2028.').",
+  "announced_date_markers": [
+    "expected",
+    "expected publication",
+    "scheduled for publication"
+  ],
+  "_comment_announced_date_months": "The only words that may stand between an announced_date_markers phrase and its year ('Expected March 2028'); so may a season or a part of the year; any other word opens a subtitle. No French 'mars': 'Expected Mars 2030' is a mission.",
+  "announced_date_months": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December", "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec", "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre", "janvier", "février", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "décembre", "Januar", "Februar", "März", "Juni", "Juli", "Oktober", "Dezember", "enero", "febrero", "abril", "mayo", "junio", "julio", "septiembre", "octubre", "noviembre", "diciembre", "Spring", "Summer", "Autumn", "Fall", "Winter", "early", "mid", "late"],
   "noyear_markers": [
     "in press",
     "forthcoming",

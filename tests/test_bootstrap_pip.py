@@ -298,7 +298,7 @@ def test_verified_wheel_is_installed_offline_then_versions_are_checked(tmp_path)
         verify_calls += 1
         if verify_calls == 1:
             raise bootstrap.BootstrapPipError("pip needs bootstrap")
-        return ("26.2.2", "2026.10.19", bundle)
+        return ("26.3.1", "2026.10.23", bundle)
 
     def runner(command, *, check):
         install_calls.append((command, check))
@@ -319,26 +319,26 @@ def test_verified_wheel_is_installed_offline_then_versions_are_checked(tmp_path)
     assert "--no-deps" in command
     assert "--no-cache-dir" in command
     assert "--trusted-host" not in command
-    assert result == ("26.2.2", "2026.10.19", bundle)
+    assert result == ("26.3.1", "2026.10.23", bundle)
 
 
 def test_postcheck_requires_patched_vendored_certifi(tmp_path, monkeypatch):
     bootstrap = load_bootstrap()
     vendor = tmp_path / "pip" / "_vendor" / "certifi"
     vendor.mkdir(parents=True)
-    (vendor / "__init__.py").write_text('__version__ = "2026.10.19"\n', encoding="utf-8")
+    (vendor / "__init__.py").write_text('__version__ = "2026.10.23"\n', encoding="utf-8")
     bundle = vendor / "cacert.pem"
     bundle.write_text("CA bundle", encoding="ascii")
 
     class Distribution:
-        version = "26.2.2"
+        version = "26.3.1"
 
         @staticmethod
         def locate_file(relative):
             return tmp_path / relative
 
     monkeypatch.setattr(bootstrap.importlib.metadata, "distribution", lambda _name: Distribution())
-    assert bootstrap.verify_installed_pip() == ("26.2.2", "2026.10.19", bundle.resolve())
+    assert bootstrap.verify_installed_pip() == ("26.3.1", "2026.10.23", bundle.resolve())
 
     (vendor / "__init__.py").write_text('__version__ = "2026.10.17"\n', encoding="utf-8")
     with pytest.raises(bootstrap.BootstrapPipError, match="older than"):
@@ -348,17 +348,19 @@ def test_postcheck_requires_patched_vendored_certifi(tmp_path, monkeypatch):
 
 
 def test_macos_aqt_environment_pins_patched_build_tools_before_audit():
-    script = (ROOT / "packaging" / "prepare_macos_bindings.sh").read_text(encoding="utf-8")
+    script = (ROOT / "packaging" / "macos" / "prepare_bindings.sh").read_text(encoding="utf-8")
     install_start = script.index('"$AQT_VENV/bin/python" -m pip install --only-binary=:all:')
     pip_check_start = script.index('"$AQT_VENV/bin/python" -m pip check', install_start)
     audit_start = script.index('"$AQT_VENV/bin/python" "$ROOT/packaging/dependency_audit.py"', install_start)
     install_command = script[install_start:pip_check_start]
     audit_source = (ROOT / "packaging" / "dependency_audit.py").read_text(encoding="utf-8")
+    lock = (ROOT / "packaging" / "macos" / "aqt-tool-lock.txt").read_text(encoding="utf-8")
 
-    assert '"$AQT_WHEEL"' in install_command
-    assert "packaging==26.3" in install_command.split()
-    assert 'py7zr==1.1.3' in install_command.split()
-    assert 'setuptools==84.1.0' in install_command.split()
+    assert '--require-hashes \\\n    -r "$ROOT/packaging/macos/aqt-tool-lock.txt"' in install_command
+    for pin in ("aqtinstall==3.3.0", "packaging==26.3", "py7zr==1.1.3", "setuptools==84.2.1", "soupsieve==4.1.5"):
+        assert f"\n{pin} \\\n" in lock
+    assert '"$RUNTIME_PYTHON" -m venv "$AQT_VENV"' in script
+    assert 'PATH="$QT_PREFIX/bin:$BUILD_VENV/bin:$AQT_VENV/bin:' in script
     assert install_start < audit_start
     assert "from packaging.version import InvalidVersion, Version" in audit_source
 
@@ -415,10 +417,10 @@ def test_staged_recipe_reads_active_constraints_from_project_root():
 
     active = recipe.validated_active_constraints(expected)
     assert active == {
-        "certifi": "2026.10.23",
-        "pip": "26.2.2",
-        "setuptools": "84.1.0",
-        "wheel": "0.46.3",
+        "certifi": "2026.11.20",
+        "pip": "26.3.1",
+        "setuptools": "84.2.1",
+        "wheel": "0.48.0",
         "brotli": "1.2.1",
         "pillow": "13.0.0",
     }

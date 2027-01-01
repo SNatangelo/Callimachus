@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Bootstrap', 'OpenSSL', 'CPython', 'Qt', 'PySide', 'NativeWheels', 'MuPDF', 'ONNXRuntime', 'PyInstaller', 'FinalInventory')]
+    [ValidateSet('All', 'Bootstrap', 'OpenSSL', 'OpenSSLCPython', 'CPython', 'Qt', 'PySide', 'NativeWheels', 'Lingua', 'MuPDF', 'ONNXRuntime', 'PyInstaller', 'FinalInventory')]
     [string[]]$Stage = @('All'),
     [switch]$Build,
     [string]$NativeRoot,
@@ -11,7 +11,8 @@ param(
     [string]$Perl,
     [string]$RustRoot,
     [string]$NasmRoot,
-    [string]$LLVMRoot
+    [string]$LLVMRoot,
+    [string]$QualifiedSecurityWheels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,9 @@ if (-not $NasmRoot) {
 if (-not $LLVMRoot) {
     $LLVMRoot = Join-Path $ToolsRoot 'qt-build-tools/clang/libclang'
 }
+# The pinned Qt libclang 18.1.7 archive is a static LLVM build: shiboken links the CMake
+# libclang target (lib/libclang.lib), and PySide copies bin/libclang.dll only on ARM64.
+$llvmStaticInputs = @((Join-Path $LLVMRoot 'lib/libclang.lib'), (Join-Path $LLVMRoot 'lib/cmake/clang/ClangConfig.cmake'), (Join-Path $LLVMRoot 'include/clang-c/Index.h'))
 if (-not $BootstrapPython) {
     $BootstrapPython = Join-Path $ToolsRoot 'python-3.13.15/tools/python.exe'
 }
@@ -102,13 +106,21 @@ function Invoke-Logged {
     $safeLabel = $Label -replace '[^A-Za-z0-9_.-]', '-'
     $logPath = Join-Path $logRoot ("{0}-{1:yyyyMMdd-HHmmss-fff}.log" -f $safeLabel, (Get-Date))
     Push-Location $WorkingDirectory
+    # Windows PowerShell 5.1 turns any redirected native stderr line into a terminating error under 'Stop';
+    # tools such as nmake write diagnostics there on success, so the exit code is the failure signal.
+    $savedPreference = $ErrorActionPreference
     try {
-        & $Executable @Arguments 2>&1 | Tee-Object -FilePath $logPath
+        $ErrorActionPreference = 'Continue'
+        & $Executable @Arguments 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $logPath
         $exitCode = $LASTEXITCODE
+        $ErrorActionPreference = $savedPreference
         if ($null -eq $exitCode) { $exitCode = 0 }
         if ($exitCode -ne 0) { throw "$Label failed with exit code $exitCode; see $logPath" }
     }
-    finally { Pop-Location }
+    finally {
+        $ErrorActionPreference = $savedPreference
+        Pop-Location
+    }
 }
 
 function Invoke-Python {
@@ -181,11 +193,14 @@ function Set-ToolEnvironment {
     if ($LASTEXITCODE -ne 0 -or ($nasmVersion -join "`n") -notmatch '^NASM version 3\.02(?:\s|$)') {
         throw "NASM 3.02 is required; found '$($nasmVersion -join ' ')' at $nasmExe"
     }
+    # The NuGet SDK recovered by prepare_tools.py keeps libraries at the SDK root; a standard install uses Lib/<version>.
+    $sdkLibRoot = Join-Path $SdkRoot 'Lib/10.0.26100.0'
+    if (-not (Test-Path -LiteralPath (Join-Path $sdkLibRoot 'um/x64/kernel32.lib'))) { $sdkLibRoot = $SdkRoot }
     foreach ($path in @($cl, $link, $msbuild,
                         (Join-Path $NasmRoot 'nasm.exe'),
                         (Join-Path $SdkRoot 'Include/10.0.26100.0/ucrt/stdlib.h'),
-                        (Join-Path $SdkRoot 'Lib/10.0.26100.0/ucrt/x64/ucrt.lib'),
-                        (Join-Path $SdkRoot 'Lib/10.0.26100.0/um/x64/kernel32.lib'))) {
+                        (Join-Path $sdkLibRoot 'ucrt/x64/ucrt.lib'),
+                        (Join-Path $sdkLibRoot 'um/x64/kernel32.lib'))) {
         if (-not (Test-Path -LiteralPath $path)) { throw "Required public build tool/input is missing: $path" }
     }
 }
@@ -207,6 +222,21 @@ function Ensure-RDrive {
     & subst.exe R: $NativeRoot
     if ($LASTEXITCODE -ne 0) { throw "Could not map R: to $NativeRoot" }
     $script:createdRDrive = $true
+}
+
+function Get-Qt612Arguments {
+    param([string]$RecipePython)
+    $vs = $env:CALLIMACHUS_VS_ROOT
+    if (-not $vs) { $vs = $VsRoot }
+    if (-not $vs) { $vs = Join-Path $ToolsRoot 'vs-build-tools' }
+    return @(
+        '--vs', $vs, '--sdk', $SdkRoot, '--cmake', $cmakeExe, '--ninja', $ninjaExe,
+        '--python', $RecipePython, '--perl', $Perl, '--clang', $LLVMRoot,
+        '--qt', 'R:/qt-sources/qt-everywhere-src-6.12.1',
+        '--pdf', 'R:/qt-sources/qtwebengine-everywhere-src-6.140.1',
+        '--pyside', 'R:/qt-sources/pyside-setup-everywhere-src-6.12.1',
+        '--build', 'R:/qt612-build', '--prefix', 'R:/qt-install'
+    )
 }
 
 function Stage-FrameworkRuntime {
@@ -281,17 +311,17 @@ function Run-Stage {
     switch ($Name) {
         'Bootstrap' {
             Ensure-BootstrapPython
-            $cmakeWheel = Join-Path $ToolsRoot '_downloads/cmake-4.4.3-py3-none-win_amd64.whl'
+            $cmakeWheel = Join-Path $ToolsRoot '_downloads/cmake-4.4.4-py3-none-win_amd64.whl'
             $ninjaWheel = Join-Path $ToolsRoot '_downloads/ninja-1.13.2-py3-none-win_amd64.whl'
             $pipBootstrap = Join-Path $projectRoot 'packaging/bootstrap_pip.py'
-            Assert-Inputs @($cmakeWheel, $ninjaWheel, (Join-Path $NativeRoot 'bootstrap-requirements.txt'), $pipBootstrap)
+            Assert-Inputs @($cmakeWheel, $ninjaWheel, (Join-Path $NativeRoot 'bootstrap-requirements.txt'), (Join-Path $NativeRoot 'bootstrap-lock.txt'), $pipBootstrap)
             Invoke-Python -Label 'secure-bootstrap-pip' -Python $bootstrapPythonExe -Arguments @($pipBootstrap) -WorkingDirectory $projectRoot
             Invoke-Python -Label 'install-hash-verified-cmake-ninja' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--no-deps', $cmakeWheel, $ninjaWheel) -WorkingDirectory $NativeRoot
-            Invoke-Python -Label 'bootstrap-pinned-native-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-deps', '-r', (Join-Path $NativeRoot 'bootstrap-requirements.txt')) -WorkingDirectory $NativeRoot
+            Invoke-Python -Label 'bootstrap-pinned-native-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', (Join-Path $NativeRoot 'bootstrap-lock.txt')) -WorkingDirectory $NativeRoot
             Invoke-Python -Label 'audit-bootstrap-dependencies' -Python $bootstrapPythonExe -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'bootstrap-dependency-audit.json')) -WorkingDirectory $projectRoot
             foreach ($tool in @(
-                @{ Name = 'cmake'; Path = $cmakeExe; Arguments = @('--version'); Pattern = '^cmake version 4\.4\.3(?:\s|$)' },
-                @{ Name = 'ninja'; Path = $ninjaExe; Arguments = @('--version'); Pattern = '^1\.13\.2$' },
+                @{ Name = 'cmake'; Path = $cmakeExe; Arguments = @('--version'); Pattern = '^cmake version 4\.4\.4(?:\s|$)' },
+                @{ Name = 'ninja'; Path = $ninjaExe; Arguments = @('--version'); Pattern = '^1\.13\.2\.git\.kitware\.jobserver-pipe-1$' },
                 @{ Name = 'maturin'; Path = (Join-Path $NativeRoot 'bootstrap/Scripts/maturin.exe'); Arguments = @('--version'); Pattern = '^maturin 1\.15\.0$' },
                 @{ Name = 'swig'; Path = (Join-Path $NativeRoot 'bootstrap/Scripts/swig.exe'); Arguments = @('-version'); Pattern = 'SWIG Version 4\.4\.1' }
             )) {
@@ -305,7 +335,7 @@ function Run-Stage {
             }
         }
         'OpenSSL' {
-            $opensslSource = Join-Path $NativeRoot 'openssl-4.0.2'
+            $opensslSource = Join-Path $NativeRoot 'openssl-4.1.1'
             $opensslBuild = Join-Path $NativeRoot 'openssl-build'
             $opensslInstall = Join-Path $NativeRoot 'openssl-install'
             $perlExe = $Perl
@@ -316,13 +346,34 @@ function Run-Stage {
             Invoke-Logged -Label 'openssl-configure' -Executable $perlExe -Arguments (@((Join-Path $opensslSource 'Configure'), 'VC-WIN64A', 'no-shared', 'no-module', 'no-asm', 'no-tests') + $prefixArgs) -WorkingDirectory $opensslBuild
             Invoke-Logged -Label 'openssl-depend' -Executable $nmakeExe -Arguments @('depend') -WorkingDirectory $opensslBuild
             Invoke-Logged -Label 'openssl-build-libs' -Executable $nmakeExe -Arguments @('build_libs') -WorkingDirectory $opensslBuild
-            Invoke-Logged -Label 'openssl-install-static' -Executable $nmakeExe -Arguments @('install_sw') -WorkingDirectory $opensslBuild
+            # OpenSSL 4 makes install_sw depend on the command-line programs; install_dev installs only headers and the static libraries.
+            Invoke-Logged -Label 'openssl-install-static' -Executable $nmakeExe -Arguments @('install_dev') -WorkingDirectory $opensslBuild
             Assert-Inputs @((Join-Path $opensslInstall 'include/openssl/ssl.h'), (Join-Path $opensslInstall 'libcrypto.lib'), (Join-Path $opensslInstall 'libssl.lib'))
+        }
+        'OpenSSLCPython' {
+            # CPython 3.13.15's _ssl uses TLS version methods removed in OpenSSL 4, so CPython
+            # links the pinned OpenSSL 3.5.10 LTS statically; cryptography keeps OpenSSL 4.1.1.
+            $opensslSource = Join-Path $NativeRoot 'openssl-3.5.10'
+            $opensslBuild = Join-Path $NativeRoot 'openssl35-build'
+            $opensslInstall = Join-Path $NativeRoot 'openssl35-install'
+            $perlExe = $Perl
+            $nmakeExe = Get-ToolPath 'nmake'
+            Assert-Inputs @((Join-Path $opensslSource 'Configure'), $perlExe, $nmakeExe)
+            if ($Build) { New-Item -ItemType Directory -Force -Path $opensslBuild | Out-Null }
+            $prefixArgs = @("--prefix=$opensslInstall", '--libdir=.', "--openssldir=$(Join-Path $opensslInstall 'ssl')")
+            Invoke-Logged -Label 'openssl35-configure' -Executable $perlExe -Arguments (@((Join-Path $opensslSource 'Configure'), 'VC-WIN64A', 'no-shared', 'no-module', 'no-asm', 'no-tests') + $prefixArgs) -WorkingDirectory $opensslBuild
+            Invoke-Logged -Label 'openssl35-depend' -Executable $nmakeExe -Arguments @('depend') -WorkingDirectory $opensslBuild
+            Invoke-Logged -Label 'openssl35-build-libs' -Executable $nmakeExe -Arguments @('build_libs') -WorkingDirectory $opensslBuild
+            Invoke-Logged -Label 'openssl35-install-static' -Executable $nmakeExe -Arguments @('install_dev') -WorkingDirectory $opensslBuild
+            Assert-Inputs @((Join-Path $opensslInstall 'include/openssl/ssl.h'), (Join-Path $opensslInstall 'libcrypto.lib'), (Join-Path $opensslInstall 'libssl.lib'))
+            if ($Build -and -not (Select-String -LiteralPath (Join-Path $opensslInstall 'include/openssl/opensslv.h') -SimpleMatch -Quiet -Pattern '# define OPENSSL_FULL_VERSION_STR "3.5.10"')) {
+                throw 'openssl35-install is not OpenSSL 3.5.10'
+            }
         }
         'CPython' {
             Ensure-BootstrapPython
             $pcbuild = Join-Path $pythonRoot 'PCbuild'
-            Assert-Inputs @((Join-Path $pcbuild 'get_externals.bat'), (Join-Path $pythonRoot 'PC/pyconfig.h'), (Join-Path $NativeRoot 'openssl-install/libcrypto.lib'), $frameworkStageScript, $frameworkAppx)
+            Assert-Inputs @((Join-Path $pcbuild 'get_externals.bat'), (Join-Path $pythonRoot 'PC/pyconfig.h.in'), (Join-Path $NativeRoot 'openssl35-install/libcrypto.lib'), $frameworkStageScript, $frameworkAppx)
             Stage-FrameworkRuntime
             $previousExternals = $env:EXTERNALS_DIR
             if ($Build) { $env:EXTERNALS_DIR = Join-Path $pythonRoot 'externals' }
@@ -337,7 +388,10 @@ function Run-Stage {
                 $include = Join-Path $pythonRoot 'Include'
                 $libs = Join-Path $pythonRoot 'libs'
                 New-Item -ItemType Directory -Force -Path $include, $libs | Out-Null
-                Copy-Item -LiteralPath (Join-Path $pythonRoot 'PC/pyconfig.h') -Destination (Join-Path $include 'pyconfig.h') -Force
+                # CPython 3.13 generates pyconfig.h from PC/pyconfig.h.in into the build output directory.
+                $generatedPyconfig = Join-Path $pcbuild 'amd64/pyconfig.h'
+                Assert-Inputs @($generatedPyconfig)
+                Copy-Item -LiteralPath $generatedPyconfig -Destination (Join-Path $include 'pyconfig.h') -Force
                 foreach ($name in @('python313.lib', 'python3.lib')) {
                     $from = Join-Path $pcbuild "amd64/$name"
                     Assert-Inputs @($from)
@@ -354,43 +408,61 @@ function Run-Stage {
             }
         }
         'Qt' {
-            $qtSource = Join-Path $NativeRoot 'qt-sources/qt-everywhere-src-6.11.2'
-            $qtBuild = Join-Path $NativeRoot 'qt-build/physical-release'
-            $qtInstall = Join-Path $NativeRoot 'qt-install'
-            Assert-Inputs @((Join-Path $qtSource 'CMakeLists.txt'), $cmakeExe, $ninjaExe)
-            $configureArgs = @('-S', $qtSource, '-B', $qtBuild, '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$ninjaExe", '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_INSTALL_PREFIX=$qtInstall", '-DBUILD_qtbase=ON', '-DBUILD_qtsvg=ON', '-DQT_BUILD_SUBMODULES=qtbase;qtsvg', '-DQT_BUILD_EXAMPLES=OFF', '-DQT_BUILD_TESTS=OFF', '-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS', '-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS', '-DCMAKE_C_FLAGS_RELEASE=/DNDEBUG -O2 -Ob3', '-DCMAKE_CXX_FLAGS_RELEASE=/DNDEBUG -O2 -Ob3', '-DCMAKE_EXE_LINKER_FLAGS=/machine:x64', '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO')
-            Invoke-Logged -Label 'qt-configure' -Executable $cmakeExe -Arguments $configureArgs -WorkingDirectory $projectRoot
-            Invoke-Logged -Label 'qt-build-install' -Executable $cmakeExe -Arguments @('--build', $qtBuild, '--config', 'Release', '--target', 'install', '--parallel', '4') -WorkingDirectory $projectRoot
+            # Qt 6.12.1 and the separate Qt PDF 6.140.1 source, built with the 14.39 toolset by the candidate recipe.
+            $qt612Recipe = Join-Path $NativeRoot 'build-qt612-msvc1439.py'
+            Assert-Inputs (@($qt612Recipe, $buildPythonExe, (Join-Path $NativeRoot 'qt-sources/qt-everywhere-src-6.12.1/CMakeLists.txt'), (Join-Path $NativeRoot 'qt-sources/qtwebengine-everywhere-src-6.140.1/CMakeLists.txt'), $cmakeExe, $ninjaExe, $Perl) + $llvmStaticInputs)
+            Ensure-RDrive
+            foreach ($qtStage in @('configure-qt', 'build-qt', 'install-qt', 'configure-pdf', 'build-pdf', 'install-pdf')) {
+                Invoke-Python -Label ("qt612-{0}" -f $qtStage) -Python $buildPythonExe -Arguments (@($qt612Recipe, $qtStage) + (Get-Qt612Arguments -RecipePython $buildPythonExe)) -WorkingDirectory $NativeRoot
+            }
         }
         'PySide' {
-            $pysideSource = Join-Path $NativeRoot 'qt-sources/pyside-setup-everywhere-src-6.11.2'
+            $qt612Recipe = Join-Path $NativeRoot 'build-qt612-msvc1439.py'
+            $pysideSource = Join-Path $NativeRoot 'qt-sources/pyside-setup-everywhere-src-6.12.1'
             $pysidePython = Join-Path $NativeRoot 'pyside-build/venv/Scripts/python.exe'
-            $pysideSetup = Join-Path $pysideSource 'setup.py'
             $pipBootstrap = Join-Path $projectRoot 'packaging/bootstrap_pip.py'
-            Assert-Inputs @($pysideSetup, (Join-Path $NativeRoot 'qt-install/bin/qtpaths.exe'), $cmakeExe, $ninjaExe, (Join-Path $LLVMRoot 'bin/libclang.dll'), $pipBootstrap)
+            $releaseConstraints = Join-Path $projectRoot 'packaging/release-constraints.txt'
+            Assert-Inputs (@($qt612Recipe, (Join-Path $pysideSource 'setup.py'), (Join-Path $NativeRoot 'qt-install/bin/qtpaths6.exe'), $cmakeExe, $ninjaExe, $pipBootstrap, $releaseConstraints, (Join-Path $NativeRoot 'store-build-tools-lock.txt')) + $llvmStaticInputs)
+            Ensure-RDrive
             if (-not (Test-Path -LiteralPath $pysidePython)) {
                 Invoke-Python -Label 'pyside-venv' -Python $buildPythonExe -Arguments @('-m', 'venv', (Join-Path $NativeRoot 'pyside-build/venv')) -WorkingDirectory $NativeRoot
             }
             Invoke-Python -Label 'secure-pyside-build-pip' -Python $pysidePython -Arguments @($pipBootstrap) -WorkingDirectory $pysideSource
-            Invoke-Python -Label 'pyside-build-tools' -Python $pysidePython -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'setuptools==84.1.0', 'wheel==0.46.3', 'Cython==3.3.0', 'packaging==26.3') -WorkingDirectory $pysideSource
+            Invoke-Python -Label 'pyside-build-tools' -Python $pysidePython -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', (Join-Path $NativeRoot 'store-build-tools-lock.txt')) -WorkingDirectory $pysideSource
             Invoke-Python -Label 'audit-pyside-build-dependencies' -Python $pysidePython -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'pyside-build-dependency-audit.json')) -WorkingDirectory $projectRoot
             if ($Build) { $env:LLVM_INSTALL_DIR = $LLVMRoot }
-            $pysideBuildBase = Join-Path $NativeRoot 'pyside-build/build'
-            $qtOptions = @("--qtpaths=$(Join-Path $NativeRoot 'qt-install/bin/qtpaths.exe')", "--cmake=$cmakeExe", '--make-spec=ninja', '--module-subset=Core,Gui,Widgets,Network,Svg,Test', '--ignore-git')
-            $pysideArgs = @($pysideSetup, 'build', "--build-base=$pysideBuildBase", '--parallel=4') + $qtOptions + @('bdist_wheel', "--dist-dir=$wheelsRoot", '--skip-build')
-            Invoke-Python -Label 'pyside-build-modules-and-wheels' -Python $pysidePython -Arguments $pysideArgs -WorkingDirectory $pysideSource
+            foreach ($pysideStage in @('build-pyside', 'wheel-pyside')) {
+                Invoke-Python -Label ("qt612-{0}" -f $pysideStage) -Python $buildPythonExe -Arguments (@($qt612Recipe, $pysideStage) + (Get-Qt612Arguments -RecipePython $pysidePython)) -WorkingDirectory $NativeRoot
+            }
+            if ($Build) {
+                $pysideWheelRoot = Join-Path $NativeRoot 'qt612-build/pyside-wheels'
+                foreach ($prefix in @('PySide6-6.12.1-', 'shiboken6-6.12.1-')) {
+                    $built = @(Get-ChildItem -LiteralPath $pysideWheelRoot -Filter ($prefix + '*.whl') -File)
+                    if ($built.Count -ne 1) { throw "Expected one $prefix wheel in $pysideWheelRoot, found $($built.Count)" }
+                    $targetWheel = Join-Path $wheelsRoot $built[0].Name
+                    if (Test-Path -LiteralPath $targetWheel) { throw "Refusing to overwrite an existing native wheel: $targetWheel" }
+                    New-Item -ItemType Directory -Force -Path $wheelsRoot | Out-Null
+                    Copy-Item -LiteralPath $built[0].FullName -Destination $targetWheel
+                }
+            }
         }
         'NativeWheels' {
             $pipBootstrap = Join-Path $projectRoot 'packaging/bootstrap_pip.py'
             $releaseConstraints = Join-Path $projectRoot 'packaging/release-constraints.txt'
-            Assert-Inputs @($bootstrapPythonExe, (Join-Path $NativeRoot 'prepare-openblas.py'), $pipBootstrap, $releaseConstraints)
+            Assert-Inputs @($bootstrapPythonExe, (Join-Path $NativeRoot 'prepare-openblas.py'), $pipBootstrap, $releaseConstraints, (Join-Path $NativeRoot 'store-build-tools-lock.txt'))
             Invoke-Python -Label 'secure-native-wheel-pip' -Python $bootstrapPythonExe -Arguments @($pipBootstrap) -WorkingDirectory $projectRoot
-            Invoke-Python -Label 'pin-native-wheel-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '-c', $releaseConstraints, 'setuptools==84.1.0', 'wheel==0.46.3') -WorkingDirectory $projectRoot
+            Invoke-Python -Label 'pin-native-wheel-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', (Join-Path $NativeRoot 'store-build-tools-lock.txt')) -WorkingDirectory $projectRoot
             Invoke-Python -Label 'audit-native-wheel-build-dependencies' -Python $bootstrapPythonExe -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'native-wheel-build-dependency-audit.json')) -WorkingDirectory $projectRoot
             Ensure-RustEnvironment
             if ($Build) { New-Item -ItemType Directory -Force -Path $wheelsRoot | Out-Null }
             Invoke-Python -Label 'prepare-openblas-pkgconfig' -Python $bootstrapPythonExe -Arguments @((Join-Path $NativeRoot 'prepare-openblas.py')) -WorkingDirectory $NativeRoot
-            if ($Build) { $env:PKG_CONFIG_PATH = Join-Path $NativeRoot 'openblas-pkgconfig' }
+            # Strawberry Perl's pkg-config comes first on PATH and Meson rejects it as broken; use the pinned pkgconf.
+            $pkgconfExe = Join-Path (Split-Path -Parent $bootstrapPythonExe) 'pkgconf.exe'
+            Assert-Inputs @($pkgconfExe)
+            if ($Build) {
+                $env:PKG_CONFIG_PATH = Join-Path $NativeRoot 'openblas-pkgconfig'
+                $env:PKG_CONFIG = $pkgconfExe
+            }
 
             $geosSource = Join-Path $NativeRoot 'geos-3.13.1'
             $geosBuild = Join-Path $NativeRoot 'geos-build'
@@ -403,13 +475,44 @@ function Run-Stage {
             $yamlBuild = Join-Path $NativeRoot 'libyaml-build'
             $yamlInstall = Join-Path $NativeRoot 'libyaml-install'
             Assert-Inputs @((Join-Path $yamlSource 'CMakeLists.txt'))
-            Invoke-Logged -Label 'libyaml-configure' -Executable $cmakeExe -Arguments @('-S', $yamlSource, '-B', $yamlBuild, '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$ninjaExe", '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_INSTALL_PREFIX=$yamlInstall", '-DBUILD_SHARED_LIBS=OFF', '-DYAML_BUILD_SHARED_LIBS=OFF') -WorkingDirectory $projectRoot
+            # libyaml 0.2.5 declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects; keep the source untouched.
+            Invoke-Logged -Label 'libyaml-configure' -Executable $cmakeExe -Arguments @('-S', $yamlSource, '-B', $yamlBuild, '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$ninjaExe", '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_INSTALL_PREFIX=$yamlInstall", '-DBUILD_SHARED_LIBS=OFF', '-DYAML_BUILD_SHARED_LIBS=OFF', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5') -WorkingDirectory $projectRoot
             Invoke-Logged -Label 'libyaml-build-install' -Executable $cmakeExe -Arguments @('--build', $yamlBuild, '--config', 'Release', '--target', 'install', '--parallel', '4') -WorkingDirectory $projectRoot
+
+            $reuseQualified = [bool]$QualifiedSecurityWheels
+            if ($reuseQualified) {
+                $qualifiedManifest = Join-Path $NativeRoot 'qualified-security-wheels.json'
+                Assert-Inputs @($qualifiedManifest, $QualifiedSecurityWheels)
+                if ($Build) {
+                    $qualified = Get-Content -LiteralPath $qualifiedManifest -Raw | ConvertFrom-Json
+                    if ($qualified.schema_version -ne 1) { throw "Unsupported qualified security wheel manifest: $qualifiedManifest" }
+                    foreach ($row in $qualified.wheels) {
+                        $source = Join-Path $QualifiedSecurityWheels $row.relative_path
+                        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Qualified $($row.name) wheel is missing: $source" }
+                        $size = (Get-Item -LiteralPath $source).Length
+                        $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if ($size -ne [int64]$row.size_bytes -or $hash -ne $row.sha256.ToLowerInvariant()) {
+                            throw "Qualified $($row.name) wheel does not match its receipt: $source ($size bytes, $hash)"
+                        }
+                        $targetWheel = Join-Path $wheelsRoot $row.filename
+                        if (Test-Path -LiteralPath $targetWheel) { throw "Refusing to overwrite an existing native wheel: $targetWheel" }
+                        Copy-Item -LiteralPath $source -Destination $targetWheel
+                        if ((Get-FileHash -LiteralPath $targetWheel -Algorithm SHA256).Hash.ToLowerInvariant() -ne $row.sha256.ToLowerInvariant()) {
+                            throw "Copied qualified $($row.name) wheel changed: $targetWheel"
+                        }
+                        Write-Output "Reused qualified $($row.name) $($row.version) wheel $($row.filename) ($hash)"
+                    }
+                }
+                else {
+                    Write-Output "PLAN [reuse-qualified-security-wheels] verify Brotli 1.2.1 and Pillow 13.0.0 against $qualifiedManifest, then copy them from $QualifiedSecurityWheels into $wheelsRoot instead of rebuilding them."
+                }
+            }
 
             $pillowSource = Join-Path $sourceRoot 'pillow-source/pillow-13.0.0'
             $pillowWinBuild = Join-Path $pillowSource 'winbuild'
             $pillowBuild = Join-Path $NativeRoot 'pillow-dependencies/build'
             $pillowDepends = Join-Path $NativeRoot 'pillow-dependencies/cache'
+            if (-not $reuseQualified) {
             Assert-Inputs @((Join-Path $pillowWinBuild 'build_prepare.py'))
             if ($Build -and (Test-Path -LiteralPath $pillowBuild)) {
                 throw "Pillow's build_prepare.py removes its build directory before download; refusing to overwrite existing build artifacts: $pillowBuild"
@@ -422,30 +525,38 @@ function Run-Stage {
                 $env:PILLOW_BUILD = $pillowBuild
                 $env:PATH = (Join-Path $pillowBuild 'bin') + ';' + $env:PATH
             }
+            }
 
             $sourceMap = @(
                 @{ Name = 'brotli'; Dir = 'brotli-source/brotli-1.2.1' },
                 @{ Name = 'cffi'; Dir = 'cffi-source/cffi-2.1.1' },
                 @{ Name = 'charset-normalizer'; Dir = 'charset-normalizer-source/charset_normalizer-3.5.1' },
-                @{ Name = 'cryptography'; Dir = 'cryptography-source/cryptography-50.0.1' },
+                @{ Name = 'cryptography'; Dir = 'cryptography-source/cryptography-51.0.1' },
                 @{ Name = 'greenlet'; Dir = 'greenlet-source/greenlet-3.5.6' },
-                @{ Name = 'numpy'; Dir = 'numpy-source/numpy-2.5.3' },
+                @{ Name = 'numpy'; Dir = 'numpy-source/numpy-2.5.5' },
                 @{ Name = 'pillow'; Dir = 'pillow-source/pillow-13.0.0' },
                 @{ Name = 'pyclipper'; Dir = 'pyclipper-source/pyclipper-1.4.0' },
                 @{ Name = 'pyyaml'; Dir = 'PyYAML-source/pyyaml-6.0.3' },
                 @{ Name = 'shapely'; Dir = 'shapely-source/shapely-2.1.2' }
             )
             foreach ($entry in $sourceMap) {
+                if ($reuseQualified -and $entry.Name -in @('brotli', 'pillow')) { continue }
                 $packageSource = Join-Path $sourceRoot $entry.Dir
                 Assert-Inputs @($packageSource)
                 if ($entry.Name -eq 'numpy') {
+                    # NumPy 2.5 names the x86-64-v2/v3 levels X86_V2/X86_V3; its option parser reads '-' as exclusion.
                     $numpySettings = @()
-                    foreach ($setting in @('-Dbuildtype=release', '-Db_ndebug=if-release', '-Db_vscrt=md', '-Dblas=scipy-openblas', '-Dlapack=scipy-openblas', '-Duse-ilp64=true', '-Dallow-noblas=false', '-Dcpu-baseline=x86-64-v2', '-Dcpu-dispatch=x86-64-v3')) { $numpySettings += @('--config-settings', "setup-args=$setting") }
+                    foreach ($setting in @('-Dbuildtype=release', '-Db_ndebug=if-release', '-Db_vscrt=md', '-Dblas=scipy-openblas', '-Dlapack=scipy-openblas', '-Duse-ilp64=true', '-Dallow-noblas=false', '-Dcpu-baseline=X86_V2', '-Dcpu-dispatch=X86_V3')) { $numpySettings += @('--config-settings', "setup-args=$setting") }
+                    # The default .mesonpy-* build dir inside the source tree pushes object paths to MAX_PATH (260),
+                    # where MSVC stops with C1083; meson-python builds in a short, new directory instead.
+                    $numpyBuildDir = Join-Path $NativeRoot 'nb'
+                    if ($Build -and (Test-Path -LiteralPath $numpyBuildDir)) { throw "NumPy build directory already exists: $numpyBuildDir" }
+                    $numpySettings += @('--config-settings', "build-dir=$numpyBuildDir")
                     $rawWheelRoot = Join-Path $NativeRoot 'numpy-wheel-raw'
                     if ($Build) { New-Item -ItemType Directory -Force -Path $rawWheelRoot | Out-Null }
-                    Invoke-Python -Label 'wheel-numpy' -Python $bootstrapPythonExe -Arguments (@('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $rawWheelRoot) + $numpySettings + @($packageSource)) -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label 'wheel-numpy' -Python $bootstrapPythonExe -Arguments (@('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $rawWheelRoot) + $numpySettings + @($packageSource)) -WorkingDirectory $NativeRoot
                     if ($Build) {
-                        $rawNumpyWheels = @(Get-ChildItem -LiteralPath $rawWheelRoot -Filter 'numpy-2.5.3-*.whl' -File)
+                        $rawNumpyWheels = @(Get-ChildItem -LiteralPath $rawWheelRoot -Filter 'numpy-2.5.5-*.whl' -File)
                         if ($rawNumpyWheels.Count -ne 1) { throw "Expected one raw NumPy wheel in $rawWheelRoot, found $($rawNumpyWheels.Count)" }
                         $openblasLibDirOutput = @(& $bootstrapPythonExe -c 'import scipy_openblas64 as ob; print(ob.get_lib_dir())' 2>&1)
                         $openblasLibDirExitCode = $LASTEXITCODE
@@ -457,19 +568,22 @@ function Run-Stage {
                     else {
                         Write-Plan -Label 'repair-numpy-wheel-with-openblas' -Executable $delvewheelExe -Arguments @('repair', '--no-mangle-all', '--exclude', $frameworkRuntimeExclusions, '--add-path', '<scipy_openblas64 library directory>', '--wheel-dir', $wheelsRoot, '<raw numpy wheel>') -WorkingDirectory $NativeRoot
                     }
-                    Invoke-Python -Label 'install-source-built-numpy-for-opencv' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--force-reinstall', '--no-deps', '--no-index', '--find-links', $wheelsRoot, 'numpy==2.5.3') -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label 'install-source-built-numpy-for-opencv' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--force-reinstall', '--no-deps', '--no-index', '--find-links', $wheelsRoot, 'numpy==2.5.5') -WorkingDirectory $NativeRoot
                 }
                 elseif ($entry.Name -eq 'charset-normalizer') {
                     if ($Build) { $env:CHARSET_NORMALIZER_USE_CYTHON = '1' }
-                    Invoke-Python -Label 'wheel-charset-normalizer-cython' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label 'wheel-charset-normalizer-cython' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
                 }
                 elseif ($entry.Name -eq 'cryptography') {
                     if ($Build) {
                         $env:OPENSSL_DIR = Join-Path $NativeRoot 'openssl-install'
+                        # The OpenSSL stage installs with --libdir=., so openssl-sys must not look in <dir>\lib.
+                        $env:OPENSSL_LIB_DIR = Join-Path $NativeRoot 'openssl-install'
+                        $env:OPENSSL_INCLUDE_DIR = Join-Path $NativeRoot 'openssl-install/include'
                         $env:OPENSSL_STATIC = '1'
                         $env:CRYPTOGRAPHY_OPENSSL_NO_VENDOR = '1'
                     }
-                    Invoke-Python -Label 'wheel-cryptography' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label 'wheel-cryptography' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
                 }
                 elseif ($entry.Name -eq 'pyyaml') {
                     if ($Build) {
@@ -477,7 +591,15 @@ function Run-Stage {
                         $env:INCLUDE = (Join-Path $yamlInstall 'include') + ';' + $env:INCLUDE
                         $env:LIB = (Join-Path $yamlInstall 'lib') + ';' + $env:LIB
                     }
-                    Invoke-Python -Label 'wheel-pyyaml-libyaml' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    # libyaml is static: without YAML_DECLARE_STATIC its yaml.h declares every function dllimport (LNK2001 __imp_yaml_*).
+                    $previousCl = $env:CL
+                    if ($Build) { $env:CL = (@($previousCl, '/DYAML_DECLARE_STATIC') | Where-Object { $_ }) -join ' ' }
+                    try {
+                        Invoke-Python -Label 'wheel-pyyaml-libyaml' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    }
+                    finally {
+                        if ($null -eq $previousCl) { Remove-Item Env:CL -ErrorAction SilentlyContinue } else { $env:CL = $previousCl }
+                    }
                 }
                 elseif ($entry.Name -eq 'shapely') {
                     $rawWheelRoot = Join-Path $NativeRoot 'shapely-wheel-raw'
@@ -486,7 +608,7 @@ function Run-Stage {
                         $env:GEOS_INCLUDE_PATH = Join-Path $geosInstall 'include'
                         $env:GEOS_LIBRARY_PATH = Join-Path $geosInstall 'lib'
                     }
-                    Invoke-Python -Label 'wheel-shapely-geos' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $rawWheelRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label 'wheel-shapely-geos' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $rawWheelRoot, $packageSource) -WorkingDirectory $NativeRoot
                     if ($Build) {
                         $rawWheels = @(Get-ChildItem -LiteralPath $rawWheelRoot -Filter 'shapely-2.1.2-*.whl' -File)
                         if ($rawWheels.Count -ne 1) { throw "Expected one raw Shapely wheel in $rawWheelRoot, found $($rawWheels.Count)" }
@@ -497,14 +619,153 @@ function Run-Stage {
                     }
                 }
                 else {
-                    Invoke-Python -Label ("wheel-{0}" -f $entry.Name) -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
+                    Invoke-Python -Label ("wheel-{0}" -f $entry.Name) -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $wheelsRoot, $packageSource) -WorkingDirectory $NativeRoot
                 }
             }
 
-            $opencvSource = Join-Path $sourceRoot 'opencv-python-source/opencv_python-5.0.0.93'
+            $opencvSource = Join-Path $sourceRoot 'opencv-python-source/opencv_python_headless-5.0.0.93'
             Assert-Inputs @($opencvSource, (Join-Path $NativeRoot 'build-opencv-portable.py'))
             Ensure-RDrive
-            Invoke-Python -Label 'wheel-opencv-portable' -Python $bootstrapPythonExe -Arguments @((Join-Path $NativeRoot 'build-opencv-portable.py'), $opencvSource) -WorkingDirectory $NativeRoot
+            # Build through R: like Qt and ONNX Runtime: under the full path CMake's compiler check needs a 263-character
+            # object path (limit 250) and declares MSVC broken.
+            $opencvShortSource = 'R:/python-sources/opencv-python-source/opencv_python_headless-5.0.0.93'
+            Invoke-Python -Label 'wheel-opencv-portable' -Python $bootstrapPythonExe -Arguments @((Join-Path $NativeRoot 'build-opencv-portable.py'), $opencvShortSource) -WorkingDirectory $NativeRoot
+        }
+        'Lingua' {
+            # lingua-language-detector 2.2.0 is built from lingua-rs v1.8.0, whose pyproject declares that distribution.
+            # prepare_sources.py recovers the GitHub archive of the pinned commit (release-alignment-inputs.json lingua_source:
+            # size, SHA-256, commit in the pax header, single root). Every run extracts it fresh; nothing is cloned.
+            $linguaRevision = '77e94d1a2a8e49bed873a7c502bcb51ba803ef0f'
+            $linguaArchive = Join-Path $NativeRoot "inputs/lingua-rs-$linguaRevision.tar.gz"
+            $linguaSourceTool = Join-Path $NativeRoot 'lingua_source.py'
+            $linguaExtract = Join-Path $NativeRoot 'lingua-source'
+            $linguaRoot = Join-Path $linguaExtract "lingua-rs-$linguaRevision"
+            $linguaOut = Join-Path $NativeRoot 'lingua-wheel'
+            $maturinExe = Join-Path $NativeRoot 'bootstrap/Scripts/maturin.exe'
+            # lingua-rs v1.8.0 uses let-chains (stable from Rust 1.88). Only this stage uses the separately pinned 1.88.0 prefix,
+            # with its own RUSTUP_HOME, CARGO_HOME and target dir; cryptography keeps Rust 1.85.
+            $linguaRustRoot = Join-Path $ToolsRoot 'rust-1.88/prefix'
+            $cargoExe = Join-Path $linguaRustRoot 'bin/cargo.exe'
+            $linguaRustc = Join-Path $linguaRustRoot 'bin/rustc.exe'
+            Assert-Inputs @($cargoExe, $linguaRustc, $linguaArchive, $linguaSourceTool, $bootstrapPythonExe)
+            $savedRustEnvironment = @{}
+            if ($Build) {
+                foreach ($name in @('PATH', 'RUSTUP_HOME', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'RUSTC', 'CARGO')) { $savedRustEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+                $rust185Bin = [IO.Path]::GetFullPath((Join-Path $RustRoot 'bin')).TrimEnd('\')
+                $otherPath = @($env:PATH -split ';' | Where-Object { $_ -and (-not [string]::Equals($_.Replace('/', '\').TrimEnd('\'), $rust185Bin, [StringComparison]::OrdinalIgnoreCase)) })
+                $env:PATH = (@([IO.Path]::GetFullPath((Join-Path $linguaRustRoot 'bin'))) + $otherPath) -join ';'
+                $env:RUSTUP_HOME = Join-Path $NativeRoot 'rustup-home-1.88'
+                $env:CARGO_HOME = Join-Path $NativeRoot 'cargo-home-1.88'
+                $env:CARGO_TARGET_DIR = Join-Path $NativeRoot 'cargo-target-1.88'
+                $env:RUSTC = [IO.Path]::GetFullPath($linguaRustc)
+                $env:CARGO = [IO.Path]::GetFullPath($cargoExe)
+                $rustcVersion = [string](& $linguaRustc --version)
+                if ($LASTEXITCODE -ne 0 -or $rustcVersion -notmatch '^rustc 1\.88\.0 \(') { throw "Lingua requires Rust 1.88.0; found '$rustcVersion' at $linguaRustc" }
+                $cargoVersion = [string](& $cargoExe --version)
+                if ($LASTEXITCODE -ne 0 -or $cargoVersion -notmatch '^cargo 1\.88\.0 \(') { throw "Lingua requires Cargo 1.88.0; found '$cargoVersion' at $cargoExe" }
+                foreach ($leaf in @('rustc.exe', 'cargo.exe')) {
+                    $resolved = (Get-Command $leaf -ErrorAction Stop).Source
+                    if (-not [string]::Equals([IO.Path]::GetFullPath($resolved), [IO.Path]::GetFullPath((Join-Path $linguaRustRoot "bin/$leaf")), [StringComparison]::OrdinalIgnoreCase)) { throw "$leaf on PATH is not the Rust 1.88.0 prefix: $resolved" }
+                }
+                Write-Output "LINGUA_RUST=$rustcVersion; $cargoVersion"
+            }
+            if ($Build) {
+                if (Test-Path -LiteralPath $linguaOut) { throw "Refusing to mix lingua wheel outputs: $linguaOut" }
+                # lingua-source only ever holds an extraction of the verified archive; drop the previous run's tree.
+                if (Test-Path -LiteralPath $linguaExtract) { Remove-Item -LiteralPath $linguaExtract -Recurse -Force }
+            }
+            # lingua_source.py re-verifies size, SHA-256, commit and root before it extracts into the new directory.
+            Invoke-Python -Label 'lingua-extract-verified-archive' -Python $bootstrapPythonExe -Arguments @('-I', $linguaSourceTool, 'extract', '--native-root', $NativeRoot, '--path', $linguaExtract) -WorkingDirectory $NativeRoot
+            if ($Build) {
+                $pyproject = Get-Content -LiteralPath (Join-Path $linguaRoot 'pyproject.toml') -Raw
+                if ($pyproject -notmatch '(?m)^name = "lingua-language-detector"\r?$' -or $pyproject -notmatch '(?m)^version = "2\.2\.0"\r?$') {
+                    throw 'lingua-rs v1.8.0 no longer declares lingua-language-detector 2.2.0'
+                }
+            }
+            Assert-Inputs @($maturinExe, $cargoExe, $buildPythonExe, (Join-Path $linguaRoot 'Cargo.lock'))
+            Assert-Inputs @((Join-Path $pythonRoot 'PCbuild/amd64/python313.lib'))
+            # The pinned Cargo.lock has no python3-dll-a, which pyo3/generate-import-lib enables, so --locked --offline cannot
+            # resolve upstream's feature list. Drop only that feature in the extracted tree (never the archive or Cargo.lock) and
+            # point PyO3 at our CPython build, which already has python313.lib.
+            $linguaPyproject = Join-Path $linguaRoot 'pyproject.toml'
+            $linguaUpstreamFeatures = 'features = ["pyo3/extension-module", "pyo3/generate-import-lib", "python"]'
+            $linguaPatchedFeatures = 'features = ["pyo3/extension-module", "python"]'
+            $linguaPyo3Config = Join-Path $NativeRoot 'lingua-pyo3-config.txt'
+            $linguaCheck = Join-Path $NativeRoot 'lingua-wheel-check'
+            if ($Build) {
+                $pyprojectText = [IO.File]::ReadAllText($linguaPyproject)
+                $featureLines = @([regex]::Matches($pyprojectText, '(?m)^features = .*$'))
+                if ($featureLines.Count -ne 1 -or $featureLines[0].Value.TrimEnd("`r") -ne $linguaUpstreamFeatures) { throw 'lingua-rs pyproject maturin features are not the expected upstream list' }
+                [IO.File]::WriteAllText($linguaPyproject, $pyprojectText.Replace($linguaUpstreamFeatures, $linguaPatchedFeatures), (New-Object Text.UTF8Encoding($false)))
+                # Compare the whole tree with the archive members: only pyproject.toml may differ.
+                $dirty = @(& $bootstrapPythonExe -I $linguaSourceTool verify --native-root $NativeRoot --path $linguaRoot)
+                if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 1 -or $dirty[0] -ne 'LINGUA_SOURCE_DIFF=M pyproject.toml') { throw "lingua-rs source has changes beyond the pyproject feature patch: $($dirty -join '; ')" }
+                Write-Output ("LINGUA_PATCH=pyproject.toml features without pyo3/generate-import-lib sha256={0}" -f (Get-FileHash -LiteralPath $linguaPyproject -Algorithm SHA256).Hash.ToLowerInvariant())
+                if (Test-Path -LiteralPath $linguaCheck) { throw "Refusing to mix lingua wheel checks: $linguaCheck" }
+                # maturin reads the same file and also needs the interpreter's extension suffix.
+                $extSuffixOutput = @(& $buildPythonExe -I -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))" 2>&1)
+                if ($LASTEXITCODE -ne 0 -or $extSuffixOutput.Count -ne 1 -or [string]$extSuffixOutput[0] -ne '.cp313-win_amd64.pyd') { throw "Built CPython reports an unexpected EXT_SUFFIX: $($extSuffixOutput -join ' ')" }
+                $pyo3ConfigLines = @('implementation=CPython', 'version=3.13', 'shared=true', 'abi3=false', 'lib_name=python313',
+                    ('lib_dir=' + (Join-Path $pythonRoot 'PCbuild\amd64')), ('executable=' + $buildPythonExe), 'pointer_width=64', 'build_flags=', 'suppress_build_script_link_lines=false', 'ext_suffix=.cp313-win_amd64.pyd')
+                [IO.File]::WriteAllText($linguaPyo3Config, (($pyo3ConfigLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+                $env:PYO3_PYTHON = $buildPythonExe
+                $env:PYO3_CONFIG_FILE = $linguaPyo3Config
+                Remove-Item Env:PYO3_CROSS_LIB_DIR, Env:PYO3_CROSS_PYTHON_VERSION, Env:PYO3_NO_PYTHON -ErrorAction SilentlyContinue
+            }
+            # Cargo checks every crates.io download against the checksums recorded in the pinned Cargo.lock.
+            Invoke-Logged -Label 'lingua-cargo-fetch' -Executable $cargoExe -Arguments @('fetch', '--locked') -WorkingDirectory $linguaRoot
+            Invoke-Logged -Label 'lingua-maturin-wheel' -Executable $maturinExe -Arguments @('build', '--release', '--locked', '--offline', '--interpreter', $buildPythonExe, '--out', $linguaOut) -WorkingDirectory $linguaRoot
+            if ($Build) {
+                $linguaWheels = @(Get-ChildItem -LiteralPath $linguaOut -Filter 'lingua_language_detector-2.2.0-cp313-cp313-win_amd64.whl' -File)
+                if ($linguaWheels.Count -ne 1) { throw "Expected one lingua 2.2.0 cp313 wheel in $linguaOut, found $($linguaWheels.Count)" }
+                Remove-Item Env:PYO3_PYTHON, Env:PYO3_CONFIG_FILE -ErrorAction SilentlyContinue
+                New-Item -ItemType Directory -Path $linguaCheck | Out-Null
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory($linguaWheels[0].FullName, $linguaCheck)
+                $linguaPyds = @(Get-ChildItem -LiteralPath $linguaCheck -Recurse -Filter '*.pyd' -File)
+                if ($linguaPyds.Count -ne 1) { throw "Expected one lingua extension module, found $($linguaPyds.Count)" }
+                $dumpbin = (Get-Command dumpbin.exe -ErrorAction Stop).Source
+                if ($dumpbin -notlike '*\VC\Tools\MSVC\14.39.*\bin\Hostx64\x64\dumpbin.exe') { throw "dumpbin is not the private MSVC 14.39 tool: $dumpbin" }
+                $dumpOutput = @(& $dumpbin /nologo /dependents $linguaPyds[0].FullName)
+                if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents failed for the lingua extension module' }
+                $dependents = @($dumpOutput | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' } | ForEach-Object { $_.ToLowerInvariant() })
+                $systemDll = '^(python313|kernel32|ntdll|advapi32|bcrypt|bcryptprimitives|ws2_32|userenv|user32|ole32|oleaut32|shell32|secur32|crypt32|vcruntime140|vcruntime140_1|api-ms-win-[a-z0-9-]+)\.dll$'
+                $unexpected = @($dependents | Where-Object { $_ -notmatch $systemDll })
+                if ($dependents -notcontains 'python313.dll' -or $unexpected.Count -gt 0) { throw "lingua extension dependents are not system DLLs plus python313.dll: $($dependents -join ', ')" }
+                Write-Output ("LINGUA_DEPENDENTS={0}: {1}" -f $linguaPyds[0].Name, ($dependents -join ', '))
+                $headers = @(& $dumpbin /nologo /headers $linguaPyds[0].FullName)
+                if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers failed for the lingua extension module' }
+                $peFields = @{}
+                foreach ($field in @('linker version', 'operating system version', 'subsystem version')) {
+                    $fieldLines = @($headers | Where-Object { $_ -match ('^\s*[0-9]+\.[0-9]+ ' + [regex]::Escape($field) + '\s*$') })
+                    if ($fieldLines.Count -ne 1) { throw "dumpbin did not report exactly one PE $field for the lingua extension" }
+                    $peFields[$field] = [version]([regex]::Match($fieldLines[0], '[0-9]+\.[0-9]+').Value)
+                }
+                # Windows 10 1809 is 10.0: the PE may not ask for a newer OS or subsystem. Like cpython-build.ps1, the extension
+                # must come from the private MSVC 14.39 linker, so its CRT imports stay within the 14.40 framework package.
+                if ($peFields['operating system version'] -gt [version]'10.0' -or $peFields['subsystem version'] -gt [version]'10.0') { throw "lingua extension asks for a newer Windows than 10.0: OS $($peFields['operating system version']), subsystem $($peFields['subsystem version'])" }
+                if ($peFields['linker version'] -ne [version]'14.39') { throw "lingua extension was not linked by MSVC 14.39: linker $($peFields['linker version'])" }
+                Write-Output ("LINGUA_PE=linker {0}; os {1}; subsystem {2}" -f $peFields['linker version'], $peFields['operating system version'], $peFields['subsystem version'])
+                $linguaSmoke = Join-Path $NativeRoot 'lingua-smoke.py'
+                $smokeLines = @(
+                    'import importlib.metadata, sys',
+                    'sys.path.insert(0, sys.argv[1])',
+                    'assert importlib.metadata.version("lingua-language-detector") == "2.2.0", importlib.metadata.version("lingua-language-detector")',
+                    'from lingua import Language, LanguageDetectorBuilder',
+                    'languages = (Language.ENGLISH, Language.GERMAN, Language.FRENCH, Language.SPANISH, Language.ITALIAN, Language.PORTUGUESE, Language.DUTCH)',
+                    'detector = LanguageDetectorBuilder.from_languages(*languages).with_minimum_relative_distance(0.2).build()',
+                    'english = detector.detect_language_of("The committee published its annual report on public health and education.")',
+                    'italian = detector.detect_language_of("Il comitato ha pubblicato la relazione annuale sulla salute pubblica e sull''istruzione.")',
+                    'assert english == Language.ENGLISH, english',
+                    'assert italian == Language.ITALIAN, italian',
+                    'print("LINGUA_SMOKE=PASS version=2.2.0 english=" + english.name + " italian=" + italian.name)')
+                [IO.File]::WriteAllText($linguaSmoke, (($smokeLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+                Invoke-Python -Label 'lingua-smoke' -Python $buildPythonExe -Arguments @('-I', $linguaSmoke, $linguaCheck) -WorkingDirectory $NativeRoot
+                $targetWheel = Join-Path $wheelsRoot $linguaWheels[0].Name
+                if (Test-Path -LiteralPath $targetWheel) { throw "Refusing to overwrite an existing native wheel: $targetWheel" }
+                Copy-Item -LiteralPath $linguaWheels[0].FullName -Destination $targetWheel
+                foreach ($name in $savedRustEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedRustEnvironment[$name], 'Process') }
+            }
         }
         'MuPDF' {
             $original = Join-Path $NativeRoot 'original-inputs/pymupdf/pymupdf'
@@ -517,7 +778,7 @@ function Run-Stage {
             Invoke-Python -Label 'mupdf-binding' -Python $buildPythonExe -Arguments @((Join-Path $NativeRoot 'build-mupdf-binding.py')) -WorkingDirectory $NativeRoot
             Invoke-Python -Label 'mupdf-wheel' -Python $buildPythonExe -Arguments @((Join-Path $NativeRoot 'build-pymupdf-wheel/build_pymupdf_wheel.py')) -WorkingDirectory $NativeRoot
             if ($Build) {
-                $mupdfWheels = @(Get-ChildItem -LiteralPath (Join-Path $NativeRoot 'build-pymupdf-wheel/wheels') -Filter 'pymupdf-1.28.0-cp313-abi3-win_amd64.whl' -File)
+                $mupdfWheels = @(Get-ChildItem -LiteralPath (Join-Path $NativeRoot 'build-pymupdf-wheel/wheels') -Filter 'pymupdf-1.28.2-cp313-abi3-win_amd64.whl' -File)
                 if ($mupdfWheels.Count -ne 1) { throw "Expected one verified MuPDF wheel, found $($mupdfWheels.Count)" }
                 $targetWheel = Join-Path $wheelsRoot $mupdfWheels[0].Name
                 if (Test-Path -LiteralPath $targetWheel) { throw "Refusing to overwrite an existing native wheel: $targetWheel" }
@@ -525,7 +786,7 @@ function Run-Stage {
             }
         }
         'ONNXRuntime' {
-            $revision = '2e2543fbe9fae542f921d47a72d21d5a4ef0b710'
+            $revision = 'fab30a46491a40f5e4c968b80e8a59acbbb91b53'
             $onnxRoot = Join-Path $NativeRoot 'onnxruntime'
             $onnxBuild = Join-Path $NativeRoot 'onnxruntime-build'
             $onnxConfigure = Join-Path $onnxRoot 'cmake'
@@ -544,10 +805,14 @@ function Run-Stage {
             Assert-Inputs @((Join-Path $onnxConfigure 'CMakeLists.txt'), $onnxBuildScript, $finalPythonExe,
                             (Join-Path $pythonRoot 'Include/Python.h'), (Join-Path $pythonRoot 'libs/python313.lib'),
                             (Join-Path $pythonRoot 'PCbuild/amd64/python313.dll'))
-            if ($Build) { $env:CL = '/wd4189 /external:env:INCLUDE' }
+            # C4101: MSVC 14.39 flags locals assigned only under 'if constexpr' (qmoe_shared_layout_*_avx512.cc) as unused;
+            # suppress just that warning and keep ONNX Runtime's warnings-as-errors for everything else.
+            if ($Build) { $env:CL = '/wd4189 /wd4101 /external:env:INCLUDE' }
             $cmakeDefinitions = @(
                 "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
                 '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL',
+                # The dynamic-CRT defaults tools/ci_build/build.py adds; without them protobuf links protoc with /MT.
+                '-DONNX_USE_MSVC_STATIC_RUNTIME=OFF', '-Dprotobuf_MSVC_STATIC_RUNTIME=OFF', '-DABSL_MSVC_STATIC_RUNTIME=OFF', '-Dgtest_force_shared_crt=ON',
                 '-Donnxruntime_ENABLE_PYTHON=ON', '-Donnxruntime_BUILD_SHARED_LIB=ON', '-Donnxruntime_BUILD_UNIT_TESTS=ON',
                 '-Donnxruntime_BUILD_JAVA=OFF', '-Donnxruntime_BUILD_MS_EXPERIMENTAL_OPS=OFF', '-Donnxruntime_BUILD_NODEJS=OFF',
                 '-Donnxruntime_USE_CUDA=OFF', '-Donnxruntime_USE_CUDA_INTERFACE=OFF',
@@ -559,7 +824,8 @@ function Run-Stage {
                 '-Donnxruntime_MINIMAL_BUILD_CUSTOM_OPS=OFF', '-Donnxruntime_REDUCED_OPS_BUILD=OFF',
                 '-Donnxruntime_DISABLE_CONTRIB_OPS=OFF', '-Donnxruntime_DISABLE_ML_OPS=OFF',
                 '-Donnxruntime_DISABLE_SPARSE_TENSORS=OFF', '-Donnxruntime_ENABLE_CPUINFO=ON',
-                '-Donnxruntime_USE_TELEMETRY=ON', '-Donnxruntime_USE_VCPKG=OFF',
+                # ORT 1.32 maps USE_TELEMETRY=ON with the AUTO backend to 1DS network telemetry; ship none.
+                '-Donnxruntime_USE_TELEMETRY=OFF', '-Donnxruntime_USE_VCPKG=OFF',
                 '-Donnxruntime_BUILD_CUDA_QUANT_PREPROCESS=OFF', '-Donnxruntime_CUDA_MINIMAL=OFF', '-Donnxruntime_DUMP_TENSOR=OFF',
                 '-DCMAKE_C_FLAGS=/MP4', '-DCMAKE_CXX_FLAGS=/MP4',
                 '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG', '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG',
@@ -569,20 +835,29 @@ function Run-Stage {
                 '-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO',
                 '-DCMAKE_MODULE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO',
                 "-DPython_EXECUTABLE=R:/final-venv/Scripts/python.exe",
+                # Without this, find_package(Python3) in the ONNX tree picks up an unpinned system Python.
+                "-DPython3_EXECUTABLE=R:/final-venv/Scripts/python.exe",
                 '-DPython_INCLUDE_DIR=R:/Python-3.13.15/Include',
                 '-DPython_LIBRARY=R:/Python-3.13.15/libs/python313.lib',
                 '-DPython_RUNTIME_LIBRARY=R:/Python-3.13.15/PCbuild/amd64/python313.dll'
             )
             Invoke-Python -Label 'audit-onnx-build-dependencies' -Python $bootstrapPythonExe -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'onnx-build-dependency-audit.json')) -WorkingDirectory $projectRoot
             Invoke-Python -Label 'secure-onnx-runtime-pip' -Python $finalPythonExe -Arguments @((Join-Path $projectRoot 'packaging/bootstrap_pip.py')) -WorkingDirectory $projectRoot
+            # FindPython's NumPy component imports numpy from Python_EXECUTABLE (final-venv); give it the
+            # source-built NumPy 2.5.5 wheel offline, before the runtime audit, as FinalInventory installs it later.
+            Invoke-Python -Label 'install-native-numpy-for-onnx' -Python $finalPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-deps', '--no-index', '--find-links', $wheelsRoot, 'numpy==2.5.5') -WorkingDirectory $NativeRoot
             Invoke-Python -Label 'audit-onnx-runtime-dependencies' -Python $finalPythonExe -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'onnx-runtime-dependency-audit.json')) -WorkingDirectory $projectRoot
             Invoke-Logged -Label 'onnx-fresh-cmake-configure' -Executable $cmakeExe -Arguments (@('-S', 'R:/onnxruntime/cmake', '-B', 'R:/onnxruntime-build/Release', '-G', 'Ninja') + $cmakeDefinitions) -WorkingDirectory $projectRoot
             Invoke-Logged -Label 'onnx-cmake-build' -Executable $cmakeExe -Arguments @('--build', 'R:/onnxruntime-build/Release', '--config', 'Release', '--parallel', '4') -WorkingDirectory $projectRoot
-            Invoke-Python -Label 'onnx-runtime-python-wheel' -Python $bootstrapPythonExe -Arguments @($onnxBuildScript, '--build_dir', 'R:/onnxruntime-build', '--config', 'Release', '--build_wheel', '--skip_tests', '--skip_submodule_sync', '--skip_pip_install', '--cmake_generator', 'Ninja') -WorkingDirectory $NativeRoot
+            # '--build' without '--update': package the tree configured above. Without it build.py implies
+            # --update and reconfigures with its own defaults (bootstrap Python, 1DS telemetry, memleak checker).
+            Invoke-Python -Label 'onnx-runtime-python-wheel' -Python $bootstrapPythonExe -Arguments @($onnxBuildScript, '--build_dir', 'R:/onnxruntime-build', '--config', 'Release', '--build', '--build_wheel', '--skip_tests', '--skip_submodule_sync', '--skip_pip_install', '--cmake_generator', 'Ninja') -WorkingDirectory $NativeRoot
             if ($Build) {
-                $onnxWheels = @(Get-ChildItem -LiteralPath $onnxRoot -Filter 'onnxruntime-1.29.0-*.whl' -File -Recurse) + @(Get-ChildItem -LiteralPath $onnxBuild -Filter 'onnxruntime-1.29.0-*.whl' -File -Recurse)
+                $onnxWheels = @(Get-ChildItem -LiteralPath $onnxRoot -Filter 'onnxruntime-1.32.0-*.whl' -File -Recurse) + @(Get-ChildItem -LiteralPath $onnxBuild -Filter 'onnxruntime-1.32.0-*.whl' -File -Recurse)
                 $onnxWheels = @($onnxWheels | Sort-Object FullName -Unique)
-                if ($onnxWheels.Count -ne 1) { throw "Expected one ONNX Runtime 1.29.0 wheel from the pinned source build, found $($onnxWheels.Count)" }
+                if ($onnxWheels.Count -ne 1) { throw "Expected one ONNX Runtime 1.32.0 wheel from the pinned source build, found $($onnxWheels.Count)" }
+                # Fail closed if any binary in the wheel carries 1DS (cpp_client_telemetry) markers.
+                Invoke-Python -Label 'onnx-wheel-no-1ds-telemetry' -Python $bootstrapPythonExe -Arguments @('-I', (Join-Path $projectRoot 'packaging/store/native-recipes/check_onnx_no_1ds.py'), $onnxWheels[0].FullName) -WorkingDirectory $NativeRoot
                 $targetWheel = Join-Path $wheelsRoot $onnxWheels[0].Name
                 if (Test-Path -LiteralPath $targetWheel) { throw "Refusing to overwrite an existing native wheel: $targetWheel" }
                 Copy-Item -LiteralPath $onnxWheels[0].FullName -Destination $targetWheel
@@ -591,21 +866,25 @@ function Run-Stage {
         'PyInstaller' {
             $pipBootstrap = Join-Path $projectRoot 'packaging/bootstrap_pip.py'
             $releaseConstraints = Join-Path $projectRoot 'packaging/release-constraints.txt'
-            Assert-Inputs @($bootstrapPythonExe, (Join-Path $NativeRoot 'run_waf.py'), (Join-Path $sourceRoot 'pyinstaller-source/pyinstaller-6.22.3/pyproject.toml'), $pipBootstrap, $releaseConstraints)
+            Assert-Inputs @($bootstrapPythonExe, (Join-Path $NativeRoot 'run_waf.py'), (Join-Path $sourceRoot 'pyinstaller-source/pyinstaller-6.22.3/pyproject.toml'), $pipBootstrap, $releaseConstraints, (Join-Path $NativeRoot 'store-build-tools-lock.txt'))
             Invoke-Python -Label 'secure-pyinstaller-pip' -Python $bootstrapPythonExe -Arguments @($pipBootstrap) -WorkingDirectory $projectRoot
-            Invoke-Python -Label 'pin-pyinstaller-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '-c', $releaseConstraints, 'setuptools==84.1.0', 'wheel==0.46.3') -WorkingDirectory $projectRoot
+            Invoke-Python -Label 'pin-pyinstaller-build-tools' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', (Join-Path $NativeRoot 'store-build-tools-lock.txt')) -WorkingDirectory $projectRoot
             Invoke-Python -Label 'audit-pyinstaller-build-dependencies' -Python $bootstrapPythonExe -Arguments @((Join-Path $projectRoot 'packaging/dependency_audit.py'), '--report', (Join-Path $logRoot 'pyinstaller-build-dependency-audit.json')) -WorkingDirectory $projectRoot
             Invoke-Python -Label 'pyinstaller-bootloader' -Python $bootstrapPythonExe -Arguments @((Join-Path $NativeRoot 'run_waf.py'), 'all') -WorkingDirectory $NativeRoot
-            Invoke-Python -Label 'wheel-pyinstaller' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelsRoot, (Join-Path $sourceRoot 'pyinstaller-source/pyinstaller-6.22.3')) -WorkingDirectory $NativeRoot
+            Invoke-Python -Label 'wheel-pyinstaller' -Python $bootstrapPythonExe -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--no-index', '--wheel-dir', $wheelsRoot, (Join-Path $sourceRoot 'pyinstaller-source/pyinstaller-6.22.3')) -WorkingDirectory $NativeRoot
         }
         'FinalInventory' {
             $pipBootstrap = Join-Path $projectRoot 'packaging/bootstrap_pip.py'
             $releaseConstraints = Join-Path $projectRoot 'packaging/release-constraints.txt'
-            Assert-Inputs @($finalPythonExe, (Join-Path $NativeRoot 'original-distributions.json'), (Join-Path $NativeRoot 'final-pure-requirements-no-omega.txt'), (Join-Path $NativeRoot 'stage-original-omegaconf.py'), $pipBootstrap, $releaseConstraints)
+            # original-distributions.json and final-pure-requirements-no-omega.txt are historical receipts of the 1.1.0 build;
+            # the current Store runtime is checked against the separate expected inventory.
+            Assert-Inputs @($finalPythonExe, (Join-Path $NativeRoot 'expected-store-inventory.json'), (Join-Path $NativeRoot 'expected-store-pure-requirements.txt'), (Join-Path $NativeRoot 'expected-store-pure-lock.txt'), (Join-Path $NativeRoot 'stage-original-omegaconf.py'), $pipBootstrap, $releaseConstraints)
             Invoke-Python -Label 'secure-final-inventory-pip' -Python $finalPythonExe -Arguments @($pipBootstrap) -WorkingDirectory $NativeRoot
-            Invoke-Python -Label 'install-pure-pins' -Python $finalPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-deps', '-r', (Join-Path $NativeRoot 'final-pure-requirements-no-omega.txt')) -WorkingDirectory $NativeRoot
-            $nativePins = @('brotli==1.2.1', 'cffi==2.1.1', 'charset-normalizer==3.5.1', 'cryptography==50.0.1', 'greenlet==3.5.6', 'numpy==2.5.3', 'onnxruntime==1.29.0', 'opencv-python==5.0.0.93', 'pillow==13.0.0', 'pyclipper==1.4.0', 'pyinstaller==6.22.3', 'pymupdf==1.28.0', 'PyYAML==6.0.3', 'shapely==2.1.2', 'PySide6==6.11.2', 'PySide6_Addons==6.11.2', 'PySide6_Essentials==6.11.2', 'shiboken6==6.11.2')
+            Invoke-Python -Label 'install-pure-pins' -Python $finalPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '--no-deps', '-r', (Join-Path $NativeRoot 'expected-store-pure-lock.txt')) -WorkingDirectory $NativeRoot
+            $nativePins = @('brotli==1.2.1', 'cffi==2.1.1', 'charset-normalizer==3.5.1', 'cryptography==51.0.1', 'greenlet==3.5.6', 'numpy==2.5.5', 'onnxruntime==1.32.0', 'opencv-python-headless==5.0.0.93', 'pillow==13.0.0', 'pyclipper==1.4.0', 'pyinstaller==6.22.3', 'pymupdf==1.28.2', 'PyYAML==6.0.3', 'shapely==2.1.2', 'PySide6==6.12.1', 'shiboken6==6.12.1', 'lingua-language-detector==2.2.0')
             foreach ($pin in $nativePins) {
+                # A direct URL would be downloaded despite --no-index.
+                if ($pin -notmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*==[0-9]+(\.[0-9]+)*\z') { throw "Native pin must be name==version: $pin" }
                 Invoke-Python -Label ("install-native-{0}" -f ($pin -replace '[^A-Za-z0-9.-]', '_')) -Python $finalPythonExe -Arguments @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-deps', '--no-index', '--find-links', $wheelsRoot, $pin) -WorkingDirectory $NativeRoot
             }
             Invoke-Python -Label 'stage-original-omegaconf' -Python $finalPythonExe -Arguments @((Join-Path $NativeRoot 'stage-original-omegaconf.py'), '--original-site-packages', (Join-Path $NativeRoot 'original-inputs/omegaconf'), '--destination-site-packages', (Join-Path $NativeRoot 'final-venv/Lib/site-packages')) -WorkingDirectory $NativeRoot
@@ -616,14 +895,14 @@ import importlib.metadata as md, json, re, sys
 from packaging.utils import canonicalize_name
 from pathlib import Path
 root, project = map(Path, sys.argv[1:])
-original = {canonicalize_name(k): str(v) for k, v in json.loads((root / "original-distributions.json").read_text(encoding="utf-8")).items()}
+inventory = {canonicalize_name(k): str(v) for k, v in json.loads((root / "expected-store-inventory.json").read_text(encoding="utf-8")).items()}
 active = {}
 security_packages = {"certifi", "pip", "setuptools", "wheel", "brotli", "pillow"}
 security_minimums = {
-    "certifi": (2026, 10, 19),
-    "pip": (26, 2, 2),
-    "setuptools": (84, 1, 0),
-    "wheel": (0, 46, 2),
+    "certifi": (2026, 11, 20),
+    "pip": (26, 3, 1),
+    "setuptools": (84, 2, 1),
+    "wheel": (0, 48, 0),
     "brotli": (1, 2, 1),
     "pillow": (13, 0, 0),
 }
@@ -640,7 +919,7 @@ for name, minimum in security_minimums.items():
         raise SystemExit(f"release constraints are missing a supported active security pin: {name}")
     if tuple(map(int, actual.split("."))) < minimum:
         raise SystemExit(f"active security pin is below the required minimum: {name} {actual}")
-expected = dict(original)
+expected = dict(inventory)
 for name in tuple(expected):
     if name in active:
         expected[name] = active[name]
@@ -649,16 +928,50 @@ site = root / "final-venv" / "Lib" / "site-packages"
 actual = {canonicalize_name(d.metadata["Name"]): d.version for d in md.distributions(path=[str(site)]) if d.metadata.get("Name")}
 diff = {name: (version, actual.get(name)) for name, version in expected.items() if actual.get(name) != version}
 if diff:
-    raise SystemExit("current runtime inventory mismatch against original records and active security pins: " + repr(diff))
-print("ORIGINAL_DISTRIBUTIONS=" + str(len(original)))
+    raise SystemExit("current runtime inventory mismatch against the expected Store inventory and active security pins: " + repr(diff))
+unexpected = sorted(set(actual) - set(expected))
+if unexpected:
+    raise SystemExit("final runtime has distributions outside the expected Store inventory: " + repr(unexpected))
+import hashlib, ssl
+import certifi
+from cryptography.hazmat.backends.openssl import backend as cryptography_backend
+if not ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "):
+    raise SystemExit(f"final runtime _ssl must use statically linked OpenSSL 3.5.10, found {ssl.OPENSSL_VERSION}")
+cryptography_openssl = cryptography_backend.openssl_version_text()
+if not cryptography_openssl.startswith("OpenSSL 4.1.1 "):
+    raise SystemExit(f"cryptography must use statically linked OpenSSL 4.1.1, found {cryptography_openssl}")
+context = ssl.create_default_context(cafile=certifi.where())
+if context.cert_store_stats()["x509_ca"] < 100:
+    raise SystemExit("certifi CA bundle did not load into the default SSL context")
+expected_digests = {
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "sha3_256": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
+    "blake2b": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+}
+for name, digest in expected_digests.items():
+    if name not in hashlib.algorithms_available or hashlib.new(name, b"abc").hexdigest() != digest:
+        raise SystemExit(f"hashlib {name} is unavailable or wrong in the final runtime")
+# OpenSSL is static in _ssl/_hashlib and cryptography: the runtime must ship no OpenSSL DLL.
+runtime_roots = (Path(sys._base_executable).resolve().parent, root / "final-venv")
+shared_openssl = sorted(str(path) for base in runtime_roots for path in base.rglob("*.dll") if re.match(r"(?i)lib(crypto|ssl)", path.name))
+if shared_openssl:
+    raise SystemExit("final runtime ships OpenSSL DLLs despite the static OpenSSL build: " + repr(shared_openssl))
+print("EXPECTED_STORE_DISTRIBUTIONS=" + str(len(inventory)))
 print("ACTIVE_PIP=" + actual["pip"])
+print("OPENSSL_VERSION=" + ssl.OPENSSL_VERSION)
+print("CRYPTOGRAPHY_OPENSSL_VERSION=" + cryptography_openssl)
+print("CERTIFI_CA=" + str(context.cert_store_stats()["x509_ca"]))
+print("SHARED_OPENSSL_DLLS=0")
 '@
-            Invoke-Python -Label 'validate-current-version-inventory' -Python $finalPythonExe -Arguments @('-c', $validation, $NativeRoot, $projectRoot) -WorkingDirectory $NativeRoot
+            # Windows PowerShell 5.1 drops the double quotes inside a native argument; run it from a file.
+            $validationScript = Join-Path $NativeRoot 'validate-current-version-inventory.py'
+            if ($Build) { [IO.File]::WriteAllText($validationScript, $validation, (New-Object Text.UTF8Encoding $false)) }
+            Invoke-Python -Label 'validate-current-version-inventory' -Python $finalPythonExe -Arguments @($validationScript, $NativeRoot, $projectRoot) -WorkingDirectory $NativeRoot
         }
     }
 }
 
-$allStages = @('Bootstrap', 'OpenSSL', 'CPython', 'Qt', 'PySide', 'NativeWheels', 'MuPDF', 'ONNXRuntime', 'PyInstaller', 'FinalInventory')
+$allStages = @('Bootstrap', 'OpenSSL', 'OpenSSLCPython', 'CPython', 'Qt', 'PySide', 'NativeWheels', 'Lingua', 'MuPDF', 'ONNXRuntime', 'PyInstaller', 'FinalInventory')
 $selectedStages = if ($Stage -contains 'All') { $allStages } else { $allStages | Where-Object { $Stage -contains $_ } }
 if (-not $selectedStages) { throw 'No rebuild stages were selected.' }
 
@@ -667,7 +980,7 @@ if (-not $Build) {
     Write-Output "Project checkout: $projectRoot"
     Write-Output "Native output root: $NativeRoot"
     Write-Output "Tools root: $ToolsRoot"
-    Write-Output 'Historical inputs: CPython 3.13.15; OpenSSL 4.0.2; Qt/PySide 6.11.2; MSVC 19.39.33523; SDK 10.0.26100.0; VCLibs 14.40.33728.0.'
+    Write-Output 'Historical inputs: CPython 3.13.15; OpenSSL 4.0.2 (active security source 4.1.1); Qt/PySide 6.11.2 (active Qt 6.12.1, Qt PDF 6.140.1, PySide 6.12.1); MSVC 19.39.33523; SDK 10.0.26100.0; VCLibs 14.40.33728.0.'
     Write-Output 'Tool acquisition remains an explicit prerequisite; this script does not install Visual Studio, Windows SDK, VCLibs, Perl, Rust, or LLVM.'
 }
 else {

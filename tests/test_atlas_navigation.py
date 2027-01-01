@@ -33,10 +33,6 @@ def qt(monkeypatch, tmp_path):
     app.setFont(old_font)
 
 
-
-
-
-
 def _settle(qt, *, owner, timeout_ms=2000):
     from PySide6 import QtCore
     from PySide6.QtTest import QTest
@@ -58,24 +54,10 @@ def _settle(qt, *, owner, timeout_ms=2000):
     assert not running, "Qt animations did not finish before the bounded wait expired"
 
 
-def _visible_list_content_width(list_widget):
-    row_widths = [
-        list_widget.sizeHintForIndex(list_widget.indexFromItem(item)).width()
-        for index in range(list_widget.count())
-        if not (item := list_widget.item(index)).isHidden()
-    ]
-    return max(232, max(row_widths, default=0)
-               + list_widget.width() - list_widget.viewport().width())
-
-
-
-
-
-
 def test_main_navigation_can_overlay_during_run_without_replacing_run_state(qt):
     from core.gui.desktop import create_desktop_window
     window = create_desktop_window(settings_loader=lambda: [])
-    window.resize(984, 900)
+    window.resize(900, 900)
     window.show()
     try:
         _settle(qt, owner=window)
@@ -114,15 +96,14 @@ def test_main_navigation_can_overlay_during_run_without_replacing_run_state(qt):
         _settle(qt, owner=window)
         assert not controller.overlay.isVisible()
         assert window._run_dir == "fixture-run"
-        assert window.settings_navigation_toggle.isVisible()
+        assert window.settings_tabs.bar.isVisible()
     finally:
         window._run_dir = None
         window.close()
         qt.processEvents()
 
 
-def test_settings_categories_overlay_and_keep_unsaved_editor(qt):
-    from PySide6 import QtCore, QtWidgets
+def test_settings_tabs_keep_unsaved_editor_across_tab_switches_and_resizes(qt):
     from PySide6.QtTest import QTest
     from core.gui.desktop import create_desktop_window
     name = "CITATION_VERIFIER_MAILTO"
@@ -135,54 +116,23 @@ def test_settings_categories_overlay_and_keep_unsaved_editor(qt):
     window.navigation.setCurrentRow(3)
     try:
         _settle(qt, owner=window)
-        controller = window._settings_navigation_controller
-        assert controller.is_overlay
         editor = window._settings_editors[name]
         editor.setFocus()
         QTest.keyClicks(editor, "unsaved@example.test")
-        width = window.settings_stack.width()
-        window.settings_navigation_toggle.click()
-        _settle(qt, owner=window)
-        assert controller.overlay.isVisible()
-        assert window.settings_stack.width() == width
-        assert editor.text() == "unsaved@example.test"
         assert name in window._settings_dirty
+        assert not window._settings_footer.isHidden()
 
-        outside_action = QtWidgets.QPushButton("outside action", window)
-        outside_action.setGeometry(window.width() - 80, 8, 72, 32)
-        outside_calls = []
-        outside_action.clicked.connect(lambda: outside_calls.append(True))
-        qt.processEvents()
-        QTest.mouseClick(outside_action, QtCore.Qt.MouseButton.LeftButton)
+        window._select_settings_category(1)
         _settle(qt, owner=window)
-        assert not outside_calls
-        assert not controller.overlay.isVisible()
-        assert editor.text() == "unsaved@example.test"
-        window.settings_navigation_toggle.click()
-        _settle(qt, owner=window)
-        assert controller.overlay.isVisible()
-
-        window.settings_categories.setCurrentRow(1)
-        _settle(qt, owner=window)
-        assert not controller.overlay.isVisible()
-        assert window.settings_categories.currentRow() == 1
+        assert window.settings_tabs.current_key() == "resolution"
         window.resize(1500, 900)
         _settle(qt, owner=window)
-        assert not controller.is_overlay
-        assert window.settings_categories.isVisible()
-        assert not window.settings_navigation_toggle.isVisible()
+        assert window.settings_tabs.bar.isVisible()
         assert not window.navigation_toggle.isVisible()
-        window.settings_categories.setCurrentRow(0)
+        window._select_settings_category(0)
         _settle(qt, owner=window)
         assert window._settings_editors[name].text() == "unsaved@example.test"
-
-        controller.overlay.deleteLater()
-        QtCore.QCoreApplication.sendPostedEvents(
-            None, QtCore.QEvent.Type.DeferredDelete,
-        )
-        qt.processEvents()
-        QTest.mouseClick(outside_action, QtCore.Qt.MouseButton.LeftButton)
-        assert outside_calls == [True]
+        assert not window._settings_footer.isHidden()
     finally:
         window._settings_dirty.clear()
         window.close()
@@ -194,7 +144,7 @@ def test_narrow_options_cover_content_and_keep_staged_choices_across_resize(qt):
     from PySide6.QtTest import QTest
     from core.gui.desktop import create_desktop_window
     window = create_desktop_window(settings_loader=lambda: [])
-    window.resize(984, 900)
+    window.resize(900, 900)
     window.show()
     try:
         _settle(qt, owner=window)
@@ -216,7 +166,7 @@ def test_narrow_options_cover_content_and_keep_staged_choices_across_resize(qt):
         assert not window._atlas_options_overlay
         assert drawer.parentWidget() is body
         assert controls["fetch"].isChecked() == original
-        window.resize(984, 900)
+        window.resize(900, 900)
         _settle(qt, owner=window)
         assert window._atlas_options_overlay
         apply = next(b for b in drawer.findChildren(QtWidgets.QPushButton)

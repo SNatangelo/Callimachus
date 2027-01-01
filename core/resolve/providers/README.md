@@ -159,7 +159,7 @@ issue adapter must not require edits to the service, adjudicator, or database sc
 3. Run the suite
 
 That is the contract. If adding a source requires touching `core/resolve/`,
-`core/fetch.py`, `core/app/pipeline.py`, or `core/app/run.py`, the provider interface is
+`core/fetch/`, `core/app/pipeline.py`, or `core/app/run.py`, the provider interface is
 missing a hook and the gap should be fixed before merging the new source.
 
 ## Minimal example

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -56,11 +57,21 @@ def _callimachus_user_agent() -> str:
 
 DEFAULT_BROWSER_USER_AGENT = _callimachus_user_agent()
 DEFAULT_API_USER_AGENT = DEFAULT_BROWSER_USER_AGENT
+# The services that ask for a contact email in the User-Agent. Every other host,
+# a cited web page above all, is asked without it.
+_CONTACT_HOSTS = frozenset({
+    "api.crossref.org", "data.crossref.org", "api.datacite.org", "data.datacite.org",
+    "data.crosscite.org", "doi.org", "dx.doi.org", "api.openalex.org",
+    "api.unpaywall.org", "openlibrary.org", "www.ebi.ac.uk",
+})
+_CONTACT_SUFFIX = re.compile(r"\s*\(mailto:.*\)\s*$", re.IGNORECASE | re.DOTALL)
 DEFAULT_ACCEPT_LANGUAGE = "en-US,en;q=0.9,it-IT;q=0.8,it;q=0.7"
 
 _PROVIDER_CREDENTIAL_HEADERS = frozenset({
     "wiley-tdm-client-token",
     "x-els-apikey",
+    "authorization",
+    "x-api-key",
 })
 
 
@@ -134,6 +145,16 @@ def _http_origin(url: str) -> tuple[str, str, int] | None:
     return scheme, hostname.lower(), port
 
 
+def _carries_provider_credentials(req: urllib.request.Request) -> bool:
+    for attribute in ("headers", "unredirected_hdrs"):
+        headers = getattr(req, attribute, None)
+        if isinstance(headers, dict) and any(
+            str(name).lower() in _PROVIDER_CREDENTIAL_HEADERS for name in headers
+        ):
+            return True
+    return False
+
+
 def _strip_provider_credentials(req: urllib.request.Request) -> None:
     """Remove publisher credentials from both urllib header stores."""
     for attribute in ("headers", "unredirected_hdrs"):
@@ -141,8 +162,19 @@ def _strip_provider_credentials(req: urllib.request.Request) -> None:
         if not isinstance(headers, dict):
             continue
         for name in tuple(headers):
-            if name.lower() in _PROVIDER_CREDENTIAL_HEADERS:
+            if str(name).lower() in _PROVIDER_CREDENTIAL_HEADERS:
                 del headers[name]
+
+
+def _withhold_contact(req: urllib.request.Request) -> None:
+    """Take the contact email out of a request to a host that does not ask for it."""
+    origin = _http_origin(req.full_url)
+    if origin is not None and origin[1] in _CONTACT_HOSTS:
+        return
+    for headers in (req.headers, req.unredirected_hdrs):
+        for name, value in headers.items():
+            if name.lower() == "user-agent":
+                headers[name] = _CONTACT_SUFFIX.sub("", value)
 
 
 class _ConsentCookieRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -190,13 +222,29 @@ class _ConsentCookieRedirectHandler(urllib.request.HTTPRedirectHandler):
         if chain is None:
             chain = []
             req._redirect_chain = chain
+
+        source_origin = _http_origin(req.full_url)
+        destination_origin = _http_origin(newurl2)
+        if (
+            source_origin is not None
+            and destination_origin is not None
+            and source_origin[0] == "https"
+            and destination_origin[0] == "http"
+            and _carries_provider_credentials(req)
+        ):
+            # Fail closed: a credentialed request is never downgraded to http.
+            raise urllib.error.HTTPError(
+                req.full_url, code,
+                "refused https->http redirect for a credentialed request",
+                headers, fp,
+            )
+        # Only now: a refused hop is not one the request followed.
         chain.append((code, newurl2))
 
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl2)
         if new_req is not None:
             # urllib carries request headers across redirects. Publisher API
             # credentials must never leave their original HTTP origin.
-            source_origin = _http_origin(req.full_url)
             destination_origin = _http_origin(new_req.full_url)
             if (
                 source_origin is None
@@ -204,6 +252,7 @@ class _ConsentCookieRedirectHandler(urllib.request.HTTPRedirectHandler):
                 or source_origin != destination_origin
             ):
                 _strip_provider_credentials(new_req)
+            _withhold_contact(new_req)
             # Strip any stale Cookie header carried over from the previous request
             # so we don't leak a consent cookie to third-party redirect targets.
             new_req.remove_header("Cookie")
@@ -237,6 +286,7 @@ _consent_opener = _build_consent_opener()
 
 
 def open_request(req: urllib.request.Request, timeout: int):
+    _withhold_contact(req)
     return _consent_opener.open(req, timeout=timeout)
 
 

@@ -51,20 +51,20 @@ jobs:
         run: python packaging/bootstrap_pip.py
       - name: Ensure pinned packaging and Brotli before Pillow validation
         if: runner.os == 'Windows'
-        run: python packaging/prepare_windows_pillow.py --ensure-parent-packaging
+        run: python packaging/windows/prepare_pillow.py --ensure-parent-packaging
       - name: Fingerprint verified Windows Pillow toolchain
         id: windows-pillow
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python packaging/prepare_windows_pillow.py --fingerprint >> $env:GITHUB_OUTPUT
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        run: python packaging/windows/prepare_pillow.py --fingerprint >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.os == 'Windows'
         with:
           path: build/security-pillow/cache
           key: ${{ steps.windows-pillow.outputs.key }}
       - name: Build or restore verified Windows Pillow wheel
         if: runner.os == 'Windows'
-        run: python packaging/prepare_windows_pillow.py
+        run: python packaging/windows/prepare_pillow.py
       - name: Install qualified Windows Pillow before runtime dependencies
         if: runner.os == 'Windows'
         run: >-
@@ -80,11 +80,7 @@ jobs:
         shell: bash
         run: |
           python packaging/bootstrap_pip.py
-          python -m pip install --only-binary=:all: \
-            -c packaging/release-constraints.txt \
-            -r requirements.txt -r requirements-gui.txt \
-            -r requirements-ocr.txt -r requirements-rag.txt \
-            pytest pytest-subtests
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt
       - name: Qualify Pillow bundled Brotli on Linux
         if: runner.os == 'Linux'
         run: python packaging/prepare_pillow.py --install
@@ -121,9 +117,7 @@ jobs:
         shell: bash
         run: |
           python packaging/bootstrap_pip.py
-          python -m pip install --only-binary=:all: \
-            -c packaging/release-constraints.txt \
-            -r requirements.txt -r requirements-gui.txt pytest
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt
       - name: Create an isolated synthetic Keychain
         run: |
           set -euo pipefail

@@ -25,10 +25,11 @@ The helper prepares these paths for the native build driver:
 | Pinned VCLibs framework Appx | `build/store-tools/vclibs-desktop-14.51/Microsoft.VCLibs.x64.14.00.Desktop.appx` |
 | Framework audit MSI and cabinet | `build/store-tools/vclibs-desktop-14.51/` |
 | Qt libclang 18.1.7 | `build/store-tools/qt-build-tools/clang/` |
-| CMake 4.4.3 wheel | `build/store-tools/python-build-tools/cmake/cmake/data/bin/cmake.exe` |
-| Ninja 1.13.2 wheel | `build/store-tools/python-build-tools/ninja/ninja/data/bin/ninja.exe` |
+| CMake 4.4.4 wheel | `build/store-tools/python-build-tools/cmake/cmake/data/bin/cmake.exe` |
+| Ninja 1.13.2 wheel | `build/store-tools/python-build-tools/ninja/ninja-1.13.2.data/scripts/ninja.exe` |
 | Strawberry Perl portable distribution | `build/store-tools/strawberry-perl/` |
 | Rust 1.85.0 usable toolchain prefix | `build/store-tools/rust-1.85/prefix/` |
+| Rust 1.88.0 prefix, Lingua stage only | `build/store-tools/rust-1.88/prefix/` |
 | NASM 3.02 for Pillow's libjpeg-turbo | `build/store-tools/nasm/nasm-3.02/nasm.exe` |
 
 Invoke tools by those explicit paths. The build should not resolve `cmake`,
@@ -84,23 +85,21 @@ do not substitute the generic current v143 toolset. The SDK inputs are
 Microsoft NuGet packages pinned at `10.0.26100.9169`; the native include/lib
 layout exposes Windows SDK files version `10.0.26100.0`.
 
-## Candidate Qt 6.12 rebuild tools
+## Qt 6.12 rebuild tools
 
 Qt 6.12 source, matching PySide/Shiboken source, and separate Qt PDF 6.140
 source pins are recorded in `packaging/store/native-recipes/qt612-source-inputs.json`.
 The Qt PDF source listing publishes a SHA-1 sidecar; the pinned SHA-256 was
 computed only after that sidecar matched. Verify source provenance and inspect
-archives before use. The candidate native recipe requires the exact 14.39
-compiler/linker and uses at most two build jobs. It remains unqualified until
-native tests, final PE audit, package smoke and Sandbox checks pass.
+archives before use. The native recipe requires the exact 14.39
+compiler/linker and uses at most two build jobs. Each build must pass the
+native tests, final PE audit, package smoke and Sandbox checks.
 
 The pinned SDK NuGet x64 payload can be merged with libraries directly under
 `Windows Kits/10/ucrt/x64` and `Windows Kits/10/um/x64`; headers remain under
 `Include/10.0.26100.0`. Do not assume a versioned `Lib` directory exists.
-The Ninja 1.13.2 wheel can place its executable at
-`python-build-tools/ninja/ninja-1.13.2.data/scripts/ninja.exe`; verify the
-actual wheel layout instead of relying on the older table above. Supply the
-actual executable paths explicitly to the candidate recipe.
+Verify the actual layout of the CMake and Ninja wheels and supply the executable
+paths explicitly to the native recipe.
 
 Qt PDF's GN generation requests x86 and x64 toolchain metadata even when
 `target_cpu` is x64. Preserve upstream activation for the unused x86 metadata

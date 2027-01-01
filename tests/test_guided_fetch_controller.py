@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,15 @@ from core.app.commands import tasks
 @pytest.fixture(autouse=True)
 def _stub_stage_artifact_io(monkeypatch):
     """Keep controller unit tests explicit about their fake run/storage seam."""
+    def reject_database_access(*_args, **_kwargs):
+        raise AssertionError("Controller unit tests must use the fake repository")
+
+    monkeypatch.setattr(sqlite3, "connect", reject_database_access)
+    monkeypatch.setattr(guided_fetch, "_load_guided_ocr_artifacts", lambda _run: {})
+    monkeypatch.setattr(
+        guided_fetch.provided_fulltext,
+        "list_pending_ocr_scans", lambda _run, **_kwargs: [],
+    )
     monkeypatch.setattr(
         guided_fetch,
         "_store_guided_fetch_stage",
@@ -334,7 +344,7 @@ def test_completed_ocr_replaces_a_durable_staged_pdf_before_proceeding(
     scan.write_bytes(b"%PDF-1.4 fixture scan")
     staged_scan = source_payload(file_path=str(scan))
     event_record = {
-        "action": "stage", "event_id": "a" * 32,
+        "action": "stage", "event_id": "a" * 12,
         "task_id": "fetch:r1", "task_kind": "fetch", "task_generation": 0,
     }
     controller._staged["r1"] = staged_scan
@@ -343,7 +353,7 @@ def test_completed_ocr_replaces_a_durable_staged_pdf_before_proceeding(
         controller, "_stage_artifact_loader",
         lambda _run: {
             "latest": {
-                hashlib.sha256(b"r1").hexdigest(): {
+                hashlib.sha256(b"r1").hexdigest()[:16]: {
                     "record": event_record, "payload": staged_scan,
                 },
             },

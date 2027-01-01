@@ -37,7 +37,7 @@ def test_optional_and_build_only_requirements_are_not_in_release_inventory(monke
 @pytest.mark.parametrize("distribution,expected", [
     ("pypdfium2", "build_licenses/pdfium.txt"),
     ("onnxruntime", "thirdpartynotices.txt"),
-    ("playwright", "thirdpartynotices.txt"),
+    ("lingua-language-detector", "licenses/license"),
 ])
 def test_critical_wheels_have_real_notice_files(distribution, expected):
     installed = metadata.distribution(distribution)
@@ -50,8 +50,7 @@ def test_collect_copies_notices_and_records_versions(monkeypatch, tmp_path):
     notice_files = {}
     for name, version, relative_names in (
         ("pypdfium2", "5.0.0.93", ("build_licenses/pdfium.txt", "licenses/LICENSE.txt")),
-        ("onnxruntime", "1.29.0", ("ThirdPartyNotices.txt", "LICENSE.txt")),
-        ("playwright", "1.62.0", ("ThirdPartyNotices.txt", "LICENSE.txt")),
+        ("onnxruntime", "1.32.0", ("ThirdPartyNotices.txt", "LICENSE.txt")),
     ):
         distribution = SimpleNamespace(
             version=version, metadata={"Name": name, "License": "MIT"}, files=[],
@@ -64,9 +63,9 @@ def test_collect_copies_notices_and_records_versions(monkeypatch, tmp_path):
             source.write_text("notice text", encoding="utf-8")
             notice_files[name].append((Path(relative_name), source))
     for name, version in (
-        ("PySide6", "6.12.0"), ("PySide6_Essentials", "6.12.0"),
-        ("PySide6_Addons", "6.12.0"), ("shiboken6", "6.12.0"),
-        ("PySide6_Pdf", "6.12.0.140"), ("PySide6_WebEngine", "6.12.0.140"),
+        ("PySide6", "6.12.1"), ("PySide6_Essentials", "6.12.1"),
+        ("PySide6_Addons", "6.12.1"), ("shiboken6", "6.12.1"),
+        ("PySide6_Pdf", "6.12.1.140"), ("PySide6_WebEngine", "6.12.1.140"),
     ):
         normalized = NOTICES._normalize(name)
         packages[normalized] = SimpleNamespace(
@@ -88,7 +87,7 @@ def test_collect_copies_notices_and_records_versions(monkeypatch, tmp_path):
     assert {NOTICES._normalize(str(item["name"])) for item in inventory} == set(packages)
     assert (destination / "Qt-PySide6" / "LGPL-3.0-only.txt").is_file()
     for name, version in (
-        ("PySide6_Pdf", "6.12.0.140"), ("PySide6_WebEngine", "6.12.0.140"),
+        ("PySide6_Pdf", "6.12.1.140"), ("PySide6_WebEngine", "6.12.1.140"),
     ):
         assert (destination / f"{NOTICES._normalize(name)}-{version}" / "LGPL-3.0-only.txt").is_file()
     assert list(destination.rglob("*pdfium.txt"))
@@ -100,7 +99,7 @@ def test_missing_pdfium_notices_fails_closed(monkeypatch, tmp_path):
         name: SimpleNamespace(
             version="1.0", metadata={"Name": name, "License": "MIT"}, files=[],
         )
-        for name in ("onnxruntime", "playwright")
+        for name in ("onnxruntime",)
     }
     monkeypatch.setattr(NOTICES, "_distributions", lambda: packages)
     with pytest.raises(RuntimeError, match="pdfium"):
@@ -111,7 +110,7 @@ def test_authors_file_alone_does_not_satisfy_license_requirement(monkeypatch, tm
     fake = SimpleNamespace(version="1.0", metadata={"Name": "fake"}, files=[])
     packages = {}
     notice_inventory = {}
-    for name in ("pypdfium2", "onnxruntime", "playwright"):
+    for name in ("pypdfium2", "onnxruntime"):
         packages[name] = SimpleNamespace(
             version="1.0", metadata={"Name": name, "License": "MIT"}, files=[],
         )
@@ -196,17 +195,17 @@ def test_wheel_binary_owner_uses_installed_file_inventory(monkeypatch, tmp_path)
     }
 
 
-def test_extensionless_playwright_node_is_attributed_to_wheel(monkeypatch, tmp_path):
+def test_extensionless_fake_runtime_node_is_attributed_to_wheel(monkeypatch, tmp_path):
     site = tmp_path / "site-packages"
-    source = site / "playwright" / "driver" / "node"
+    source = site / "fake_runtime" / "driver" / "node"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"binary")
     distribution = SimpleNamespace(
-        files=[Path("playwright/driver/node")], locate_file=lambda relative: site / relative,
+        files=[Path("fake_runtime/driver/node")], locate_file=lambda relative: site / relative,
     )
     monkeypatch.setattr(NOTICES.metadata, "distribution", lambda _name: distribution)
-    assert NOTICES._wheel_binary_owners([{"name": "playwright", "version": "1"}], {source.resolve()}) == {
-        source.resolve(): "playwright",
+    assert NOTICES._wheel_binary_owners([{"name": "fake_runtime", "version": "1"}], {source.resolve()}) == {
+        source.resolve(): "fake_runtime",
     }
 
 
@@ -496,9 +495,9 @@ def test_pyinstaller_analysis_binary_inventory_is_not_empty(tmp_path):
 
 
 @pytest.mark.parametrize(("platform", "version", "accepted"), [
-    ("win32", "6.12.0", True), ("win32", "6.11.3", False),
-    ("linux", "6.12.0", True), ("linux", "6.11.3", False),
-    ("darwin", "6.12.0", True), ("darwin", "6.11.3", False),
+    ("win32", "6.12.1", True), ("win32", "6.11.3", False),
+    ("linux", "6.12.1", True), ("linux", "6.11.3", False),
+    ("darwin", "6.12.1", True), ("darwin", "6.11.3", False),
 ])
 def test_qt_documents_use_pinned_series_and_reject_wrong_version(
     monkeypatch, platform, version, accepted,
@@ -577,6 +576,15 @@ def test_unreviewed_qt_module_fails_closed(tmp_path):
         NOTICES._qt_sections([("libQt6Unknown.so.6", tmp_path / "unknown")])
 
 
+def test_linux_qt_6121_eglfs_gbm_support_needs_no_separate_notice(tmp_path):
+    # Qt 6.12.1 Linux wheels add this qtbase-internal eglfs KMS/GBM library.
+    sections = NOTICES._qt_sections([
+        ("libQt6Core.so.6", tmp_path / "core"),
+        ("libQt6EglFsKmsGbmSupport.so.6", tmp_path / "gbm"),
+    ])
+    assert sections == {"qt-core"}
+
+
 def test_macos_qt_framework_names_select_component_notices(tmp_path):
     sections = NOTICES._qt_sections([
         ("PySide6/Qt/lib/QtCore.framework/Versions/A/QtCore", tmp_path / "QtCore"),
@@ -598,3 +606,159 @@ def test_indexed_notice_must_exist_and_be_nonempty(tmp_path):
     license_file = component / "LICENSE.txt"
     license_file.write_text("Real notice text", encoding="utf-8")
     NOTICES.verify_notice_inventory(notices)
+
+def _openssl_archive(version, content=b"Apache License Version 2.0\n"):
+    body = io.BytesIO()
+    with tarfile.open(fileobj=body, mode="w:gz") as archive:
+        info = tarfile.TarInfo(f"openssl-{version}/LICENSE.txt")
+        info.size = len(content)
+        archive.addfile(info, io.BytesIO(content))
+    return body.getvalue()
+
+
+def _static_openssl_build(monkeypatch, tmp_path, names):
+    python_root = tmp_path / "Python313"
+    native_build = python_root / "PCbuild" / "amd64"
+    native_build.mkdir(parents=True)
+    sources = []
+    for name in names:
+        (native_build / name).write_bytes(b"native")
+        sources.append((name, native_build / name))
+    notices = tmp_path / "notices"
+    notices.mkdir()
+    (notices / "index.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(NOTICES.sys, "platform", "win32")
+    monkeypatch.setattr(NOTICES.sys, "base_prefix", str(python_root))
+    monkeypatch.setattr(NOTICES, "_python_license", lambda: (b"PYTHON SOFTWARE FOUNDATION LICENSE", "test"))
+    monkeypatch.setattr(NOTICES, "_bundled_binaries", lambda _toc: sources)
+    return notices
+
+
+def test_statically_linked_windows_openssl_keeps_its_notice(monkeypatch, tmp_path):
+    # The Store build links OpenSSL 3.5.10 into _ssl/_hashlib and ships no OpenSSL DLL.
+    notices = _static_openssl_build(monkeypatch, tmp_path, ["_ssl.pyd", "_hashlib.pyd"])
+    monkeypatch.setattr(NOTICES, "_running_openssl_version", lambda: "3.5.10")
+    requested = []
+
+    def archive_for(url, sha):
+        requested.append((url, sha))
+        return _openssl_archive("3.5.10")
+
+    monkeypatch.setattr(NOTICES, "_download_checked", archive_for)
+    NOTICES.add_native_notices(notices, tmp_path / "Analysis-00.toc")
+
+    inventory = json.loads((notices / "index.json").read_text(encoding="utf-8"))
+    openssl = [item for item in inventory if item["name"] == "Windows Python static OpenSSL"]
+    assert len(openssl) == 1
+    assert openssl[0]["version"] == "3.5.10"
+    assert openssl[0]["binaries"] == ["_hashlib.pyd", "_ssl.pyd"]
+    assert requested == [NOTICES.WINDOWS_STATIC_OPENSSL_SOURCES["3.5.10"]]
+    assert requested[0][1] == "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+    assert (notices / "windows-python-openssl-3.5.10" / "LICENSE.txt").read_bytes().startswith(b"Apache")
+    NOTICES.verify_notice_inventory(notices)
+
+
+def test_statically_linked_windows_openssl_without_a_pinned_source_is_refused(monkeypatch, tmp_path):
+    notices = _static_openssl_build(monkeypatch, tmp_path, ["_ssl.pyd"])
+    monkeypatch.setattr(NOTICES, "_running_openssl_version", lambda: "4.0.2")
+    monkeypatch.setattr(NOTICES, "_download_checked", lambda _url, _sha: pytest.fail("no download expected"))
+
+    with pytest.raises(RuntimeError, match="OpenSSL 4.0.2 has no pinned notice source"):
+        NOTICES.add_native_notices(notices, tmp_path / "Analysis-00.toc")
+
+
+def test_installer_openssl_dlls_keep_the_installer_notice_only(monkeypatch, tmp_path):
+    notices = _static_openssl_build(monkeypatch, tmp_path, ["_ssl.pyd", "libcrypto-3.dll", "libssl-3.dll"])
+    monkeypatch.setattr(NOTICES, "_running_openssl_version", lambda: pytest.fail("static path not expected"))
+    monkeypatch.setattr(NOTICES, "_download_checked", lambda _url, _sha: _openssl_archive("3.0.21"))
+    NOTICES.add_native_notices(notices, tmp_path / "Analysis-00.toc")
+
+    names = [item["name"] for item in json.loads((notices / "index.json").read_text(encoding="utf-8"))]
+    assert names == ["CPython", "Windows Python installer OpenSSL"]
+
+
+def test_store_runtime_gets_one_openssl_notice_per_static_version(monkeypatch, tmp_path):
+    # CPython links OpenSSL 3.5.10; the cryptography Rust extension links OpenSSL 4.1.1.
+    notices = _static_openssl_build(monkeypatch, tmp_path, ["_ssl.pyd"])
+    python_root = tmp_path / "Python313"
+    rust = python_root / "Lib" / "site-packages" / "cryptography" / "hazmat" / "bindings" / "_rust.pyd"
+    rust.parent.mkdir(parents=True)
+    rust.write_bytes(b"native")
+    bundled = [("_ssl.pyd", python_root / "PCbuild" / "amd64" / "_ssl.pyd"),
+               ("cryptography\\hazmat\\bindings\\_rust.pyd", rust)]
+    monkeypatch.setattr(NOTICES, "_bundled_binaries", lambda _toc: bundled)
+    monkeypatch.setattr(NOTICES, "_wheel_binary_owners", lambda _inventory, sources: set(sources))
+    monkeypatch.setattr(NOTICES, "_running_openssl_version", lambda: "3.5.10")
+    monkeypatch.setattr(NOTICES, "_cryptography_openssl_version", lambda: "4.1.1")
+    hashes = {}
+
+    def archive_for(url, sha):
+        version = url.rsplit("openssl-", 1)[1].removesuffix(".tar.gz")
+        hashes[version] = sha
+        return _openssl_archive(version)
+
+    monkeypatch.setattr(NOTICES, "_download_checked", archive_for)
+    NOTICES.add_native_notices(notices, tmp_path / "Analysis-00.toc")
+
+    inventory = json.loads((notices / "index.json").read_text(encoding="utf-8"))
+    entries = {item["name"]: item for item in inventory if "OpenSSL" in item["name"]}
+    assert set(entries) == {"Windows Python static OpenSSL", "cryptography static OpenSSL"}
+    assert entries["Windows Python static OpenSSL"]["version"] == "3.5.10"
+    assert entries["cryptography static OpenSSL"]["version"] == "4.1.1"
+    assert entries["cryptography static OpenSSL"]["directory"] == "cryptography-openssl-4.1.1"
+    assert hashes == {
+        "3.5.10": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+        "4.1.1": "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62",
+    }
+    assert (notices / "cryptography-openssl-4.1.1" / "LICENSE.txt").is_file()
+    assert (notices / "windows-python-openssl-3.5.10" / "LICENSE.txt").is_file()
+    NOTICES.verify_notice_inventory(notices)
+
+
+def test_cryptography_openssl_version_is_parsed_strictly(monkeypatch):
+    import types
+    backend = types.SimpleNamespace(openssl_version_text=lambda: "OpenSSL 4.1.1 1 Dec 2026")
+    module = types.ModuleType("cryptography.hazmat.backends.openssl")
+    module.backend = backend
+    monkeypatch.setitem(__import__("sys").modules, "cryptography.hazmat.backends.openssl", module)
+    assert NOTICES._cryptography_openssl_version() == "4.1.1"
+    backend.openssl_version_text = lambda: "LibreSSL 4.1.1"
+    with pytest.raises(RuntimeError, match="unrecognised OpenSSL version"):
+        NOTICES._cryptography_openssl_version()
+
+
+@pytest.mark.parametrize(
+    ("text", "info", "expected"),
+    [
+        ("OpenSSL 3.5.10 1 Dec 2026", (3, 5, 0, 10, 0), "3.5.10"),
+        ("OpenSSL 3.0.21 9 Jun 2026", (3, 0, 0, 21, 0), "3.0.21"),
+        ("OpenSSL 4.1.1 1 Dec 2026", (4, 1, 0, 1, 0), "4.1.1"),
+    ],
+)
+def test_running_openssl_version_reads_the_release_from_the_version_text(
+    monkeypatch, text, info, expected
+):
+    # OPENSSL_VERSION_INFO uses the pre-3.0 layout, so its third field is not the patch.
+    import ssl
+
+    monkeypatch.setattr(ssl, "OPENSSL_VERSION", text)
+    monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", info)
+    assert NOTICES._running_openssl_version() == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["OpenSSL 1.1.1w  11 Sep 2023", "LibreSSL 3.8.2", "OpenSSL 3.5", ""],
+)
+def test_running_openssl_version_refuses_unrecognised_text(monkeypatch, text):
+    import ssl
+
+    monkeypatch.setattr(ssl, "OPENSSL_VERSION", text)
+    with pytest.raises(RuntimeError, match="unrecognised OpenSSL version"):
+        NOTICES._running_openssl_version()
+
+
+def test_running_openssl_version_matches_the_live_interpreter():
+    import ssl
+
+    version = NOTICES._running_openssl_version()
+    assert ssl.OPENSSL_VERSION.startswith(f"OpenSSL {version} ")

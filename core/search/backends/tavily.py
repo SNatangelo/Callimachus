@@ -9,6 +9,7 @@ import json
 import os
 
 from .. import transport
+from . import normalize_results
 
 ENV_TAVILY_KEY = "TAVILY_API_KEY"
 TAVILY_URL = "https://api.tavily.com/search"
@@ -34,7 +35,6 @@ def search(query: str, max_results: int, *, run_dir: str | None = None) -> list[
         data = json.loads(got[1].decode("utf-8", "replace"))
     except (ValueError, TypeError):
         return None
-    if not isinstance(data.get("results"), list):
+    if not isinstance(data, dict):
         return None
-    return [{"url": item.get("url"), "title": item.get("title") or ""}
-            for item in data["results"] if isinstance(item, dict) and item.get("url")]
+    return normalize_results(data.get("results"))

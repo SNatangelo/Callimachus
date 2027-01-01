@@ -4,7 +4,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Run-state, report, and verification-gate tests."""
 from tests._bootstrap import *  # noqa: F401,F403
-from core.invocation import run_prefix
+from core.app.phases import fetch as fetch_phase
+from core.app.fetch import ocr as fetch_ocr
+from tests._parse_fixtures import stored_references
 
 
 class TestEffectiveStyleReporting(unittest.TestCase):
@@ -50,6 +52,82 @@ class TestEffectiveStyleReporting(unittest.TestCase):
             repo.set_run_setting("style", "apa7")
             repo.close()
             self.assertNotEqual(first, _db_projection_sha256(tmp))
+
+
+class TestReportProvenanceSnapshot(unittest.TestCase):
+    def test_provenance_digests_share_a_read_snapshot_during_verify_write(self):
+        import core.report as report
+        from unittest.mock import patch
+        from core.infra.db import RunRepository
+
+        summary = {
+            "claims": 1, "references": 1, "pairs_total": 1,
+            "pairs_missing_text": 0, "pairs_accepted": 0, "ci_pass": False,
+        }
+        with tempfile.TemporaryDirectory() as run:
+            repo = RunRepository.create(
+                run, run_id="snapshot-test", input_path="paper.pdf", input_sha256="sha",
+                accuracy="standard", style=None, model_id=None, http_profile="default",
+                challenge_mode="off", fixture_fingerprint="fixture",
+            )
+            repo.replace_parse_payload(
+                manuscript_text="Claim [1].",
+                claims=[{
+                    "id": "c1", "manuscript_id": "m1", "sentence": "Claim [1].",
+                    "marker_numbers": [1], "marker_raw": "[1]",
+                }],
+                references=[{
+                    "id": "r1", "ref_number": 1, "raw_entry": "Reference.",
+                    "source_type": "article",
+                }],
+                citations=[{"claim_id": "c1", "ref_id": "r1", "ref_number": 1}],
+            )
+            repo.ensure_verification_pair(
+                claim_id="c1", ref_id="r1", scope="fulltext_complete",
+            )
+            repo.close()
+
+            before = report.provenance_fields(run, summary)
+            original_raw_payloads = RunRepository.verification_raw_payloads
+            writer_committed = []
+
+            def write_after_raw_read(reader):
+                snapshot = original_raw_payloads(reader)
+                if not writer_committed:
+                    writer = RunRepository.open(run)
+                    try:
+                        self.assertIsNot(reader._conn, writer._conn)
+                        self.assertTrue(writer.claim_verification_pair_terminal(
+                            claim_id="c1", ref_id="r1", scope="fulltext_complete",
+                            status="uncertain", outcome=None,
+                            cause="structural_claim_contamination",
+                        ))
+                    finally:
+                        writer.close()
+                    writer_committed.append(True)
+                return snapshot
+
+            with patch.object(
+                RunRepository, "verification_raw_payloads", write_after_raw_read,
+            ):
+                during_write = report.provenance_fields(run, summary)
+
+            after = report.provenance_fields(run, summary)
+
+        self.assertEqual(writer_committed, [True])
+        self.assertEqual(
+            during_write["run_db_projection_sha256"],
+            before["run_db_projection_sha256"],
+        )
+        self.assertEqual(
+            during_write["verification_sha256"], before["verification_sha256"],
+        )
+        self.assertNotEqual(
+            after["run_db_projection_sha256"], before["run_db_projection_sha256"],
+        )
+        self.assertNotEqual(
+            after["verification_sha256"], before["verification_sha256"],
+        )
 
 
 class TestEvidenceExcerptRendering(unittest.TestCase):
@@ -114,8 +192,8 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
     def test_exact_acl_identity_gets_specific_external_label(self):
         import importlib
 
-        renderer = importlib.import_module("core.report.render")
-        label = renderer._external_identity_label(
+        external_identity = importlib.import_module("core.report.projections.external_identity")
+        label = external_identity._external_identity_label(
             [{"identity_status": "exact_acl_id_confirmed"}]
         )
 
@@ -124,9 +202,9 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
     def test_non_exact_identity_keeps_existing_unverified_fallback(self):
         import importlib
 
-        renderer = importlib.import_module("core.report.render")
+        external_identity = importlib.import_module("core.report.projections.external_identity")
         self.assertIsNone(
-            renderer._external_identity_label(
+            external_identity._external_identity_label(
                 [{"identity_status": "externally_corroborated_text"}]
             )
         )
@@ -134,12 +212,12 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
     def test_exact_acl_identity_replaces_stale_existence_check_reason(self):
         import importlib
 
-        renderer = importlib.import_module("core.report.render")
+        external_identity = importlib.import_module("core.report.projections.external_identity")
         stale_reason = "no identifier (DOI/PMID/ISBN/URL): search online to verify"
         label = "externally corroborated via exact ACL source"
 
         self.assertEqual(
-            renderer._existence_check_reason(
+            external_identity._existence_check_reason(
                 status="unverified",
                 reason=stale_reason,
                 external_label=label,
@@ -147,7 +225,7 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
             label,
         )
         self.assertEqual(
-            renderer._existence_check_reason(
+            external_identity._existence_check_reason(
                 status="unverified",
                 reason=stale_reason,
                 external_label=None,
@@ -158,15 +236,15 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
     def test_exact_acl_identity_replaces_only_the_stale_claim_issue(self):
         import importlib
 
-        renderer = importlib.import_module("core.report.render")
+        external_identity = importlib.import_module("core.report.projections.external_identity")
         label = "externally corroborated via exact ACL source"
-        issue = renderer._claim_issue_with_external_identity(
+        issue = external_identity._claim_issue_with_external_identity(
             "bibliographic identity not automatically confirmed",
             [{"ref_id": "r39"}],
             {"r39": {"status": "unverified"}},
             {"r39": label},
         )
-        mixed_issue = renderer._claim_issue_with_external_identity(
+        mixed_issue = external_identity._claim_issue_with_external_identity(
             "bibliographic identity not automatically confirmed",
             [{"ref_id": "r39"}, {"ref_id": "r10"}],
             {"r39": {"status": "unverified"}, "r10": {"status": "unverified"}},
@@ -182,7 +260,7 @@ class TestExternalSourceIdentityReportLabel(unittest.TestCase):
 class TestGapsAccuracy(unittest.TestCase):
     """Accuracy grade -> floor tier + chase_fulltext, plus the network_blocked guard."""
 
-    def _run_gaps(self, refs, resolves, manifest_entries, accuracy):
+    def _run_gaps(self, refs, resolves, manifest_entries, accuracy, inspect=None):
         import shutil
         from unittest import mock
         from core.fetch.diagnostics import gaps
@@ -224,7 +302,10 @@ class TestGapsAccuracy(unittest.TestCase):
                     provenance_relation=entry.get("provenance_relation"),
                 )
             repo.close()
-            return gaps.build_gap_report(run, accuracy=accuracy)
+            out = gaps.build_gap_report(run, accuracy=accuracy)
+            if inspect is not None:
+                inspect(run, out)
+            return out
         finally:
             shutil.rmtree(run)
 
@@ -233,7 +314,7 @@ class TestGapsAccuracy(unittest.TestCase):
     REFS = [{"id": "r1", "ref_number": 1}, {"id": "r2", "ref_number": 2}]
     RESOLVES = {
         "r1": {"status": "resolved", "fulltext_exists": True, "oa_status": "paywalled"},
-        "r2": {"status": "resolved", "fulltext_exists": False},
+        "r2": {"status": "resolved", "via": "europepmc", "fulltext_exists": False},
     }
     MANIFEST = [{"ref_id": "r1", "tier": "abstract", "origin": "crossref"},
                 {"ref_id": "r2", "tier": "abstract", "origin": "crossref"}]
@@ -241,7 +322,8 @@ class TestGapsAccuracy(unittest.TestCase):
     def test_maximum_never_settles_for_abstract(self):
         out = self._run_gaps(self.REFS, self.RESOLVES, self.MANIFEST, "maximum")
         self.assertEqual(len(out["ready_fulltext"]), 0)   # abstracts rejected at maximum
-        self.assertEqual(len(out["gaps"]), 2)
+        # r2 has no full text to ask for, so only r1 is a gap.
+        self.assertEqual([g["ref_id"] for g in out["gaps"]], ["r1"])
 
     def test_standard_chases_fulltext_but_keeps_ceiling(self):
         out = self._run_gaps(self.REFS, self.RESOLVES, self.MANIFEST, "standard")
@@ -249,6 +331,8 @@ class TestGapsAccuracy(unittest.TestCase):
         gap_ids = {g["ref_id"] for g in out["gaps"]}
         self.assertEqual(ready_ids, {"r2"})   # ceiling only when no fuller text exists
         self.assertEqual(gap_ids, {"r1"})     # paywalled abstract remains fetch-upgradable
+        self.assertEqual(out["summary"]["ready_fulltext"], 0)  # r2 is ready on its abstract
+        self.assertEqual(out["summary"]["ready_abstract"], 1)
         self.assertEqual(out["summary"]["ready_paywalled_abstract_fallbacks"], 1)
 
     def test_abstract_grade_accepts_abstract_as_final(self):
@@ -310,6 +394,88 @@ class TestGapsAccuracy(unittest.TestCase):
         self.assertFalse(g["provisional"])
         self.assertIsNone(g["suggested_tier"])
 
+    def test_a_work_without_a_full_text_leaves_no_gap(self):
+        # r2 is a Europe PMC conference abstract: asking for a full text would
+        # send the user after nothing. maximum lists it apart instead of as ready.
+        for accuracy, ready in (("maximum", False), ("maximum_fallback", True),
+                                ("standard", True), ("abstract", True),
+                                ("standard_web", True)):
+            with self.subTest(accuracy=accuracy):
+                out = self._run_gaps(self.REFS, self.RESOLVES, self.MANIFEST, accuracy)
+                rows = {r["ref_id"]: r for r in out["ready_fulltext"]}
+                self.assertNotIn("r2", {g["ref_id"] for g in out["gaps"]})
+                self.assertEqual("r2" in rows, ready)
+                self.assertEqual([r["ref_id"] for r in out["no_fulltext_exists"]],
+                                 [] if ready else ["r2"])
+                if ready:
+                    self.assertEqual(rows["r2"]["ceiling"], "abstract")
+
+    ABSENT = {"status": "resolved", "via": "europepmc", "fulltext_exists": False}
+    ABSTRACT = [{"ref_id": "r1", "tier": "abstract", "origin": "crossref"}]
+
+    def test_maximum_stops_asking_only_when_non_existence_is_a_fact(self):
+        for name, resolve, manifest in (
+            ("Europe PMC", self.ABSENT, self.ABSTRACT),
+            ("refined by Europe PMC", {**self.ABSENT, "via": "crossref",
+             "fulltext_exists_refined_by": "europepmc"}, self.ABSTRACT),
+            ("OpenAlex, refined by Europe PMC", {**self.ABSENT, "via": "openalex",
+             "fulltext_exists_refined_by": "europepmc", "fulltext_availability": {
+                 "status": "unknown", "scope": "provider", "observed_by": "openalex"},
+             "evidence_profile": {
+                 "has_identifier": False, "has_searchable_title": True, "has_author": True,
+                 "has_year": True, "has_venue": False, "source_kind": "article_like",
+                 "source_type_confidence": "high", "source_type_evidence": [],
+                 "indexability": "high", "checks_completed": ["openalex"],
+                 "minimum_checks_completed": True, "best_candidate": None,
+                 "resolution_basis": "metadata_search", "existence_confidence": "medium",
+                 "title_overlap": 1.0, "metadata_match": None, "identifier_fallback": None,
+                 "synthetic_reference_risk": {"score": 0, "band": "none", "signals": []},
+                 "fulltext_availability": {
+                     "status": "unknown", "scope": "provider", "observed_by": "openalex"}}},
+             self.ABSTRACT),
+            ("trial registry", {**self.ABSENT, "via": "clinical_trials_search",
+             "abstract": "Registry summary."}, []),
+        ):
+            with self.subTest(name):
+                out = self._run_gaps([{"id": "r1", "ref_number": 1}], {"r1": resolve},
+                                     manifest, "maximum")
+                self.assertEqual(out["gaps"], [])
+                self.assertEqual([r["ref_id"] for r in out["no_fulltext_exists"]], ["r1"])
+
+    def test_maximum_keeps_asking_when_a_text_was_only_not_located(self):
+        refs = [{"id": "r1", "ref_number": 1}]
+        web = [{"ref_id": "r1", "tier": "web", "origin": "web"}]
+        preview = [{"ref_id": "r1", "tier": "web", "origin": "googlebooks"}]
+        for name, resolve, manifest in (
+            ("court opinion", {**self.ABSENT, "via": "courtlistener", "work_type": "case"}, []),
+            ("court with an abstract", {**self.ABSENT, "via": "courtlistener"}, self.ABSTRACT),
+            ("UN document", {**self.ABSENT, "via": "un_digital_library"}, self.ABSTRACT),
+            ("manuscript pointer", {"status": "unverified", "fulltext_exists": False,
+             "reference_status_tag": "manuscript_pointer", "fabrication_risk": "low",
+             "tag_reason": "fixture"}, []),
+            ("no text at all", self.ABSENT, []),
+            ("web text only", self.ABSENT, web),
+            ("book preview only", self.ABSENT, preview),
+            ("suspected fabricated", {**self.ABSENT, "status": "suspected_fabricated",
+             "reference_status_tag": "suspected_fabricated", "fabrication_risk": "high",
+             "tag_reason": "fixture"}, self.ABSTRACT),
+        ):
+            with self.subTest(name):
+                out = self._run_gaps(refs, {"r1": resolve}, manifest, "maximum")
+                self.assertEqual([g["ref_id"] for g in out["gaps"]], ["r1"])
+                self.assertEqual(out["no_fulltext_exists"], [])
+
+    def test_a_network_failure_is_not_hidden_by_a_work_without_any_text(self):
+        refs = [{"id": f"r{n}", "ref_number": n} for n in (1, 2, 3)]
+        down = {"status": "unresolved", "reason": "network"}
+        out = self._run_gaps(refs, {"r1": self.ABSENT, "r2": down, "r3": down}, [], "maximum")
+        self.assertTrue(out["network_blocked"])
+
+    def test_maximum_fallback_without_any_text_keeps_the_gap(self):
+        # No full text exists, but the abstract was not obtained either.
+        out = self._run_gaps(self.REFS, self.RESOLVES, [], "maximum_fallback")
+        self.assertEqual({g["ref_id"] for g in out["gaps"]}, {"r1", "r2"})
+
     # rp: full text retrieved, but it is a PREPRINT (not the version of record).
     REFS_PREPRINT = [{"id": "rp", "ref_number": 5}]
     RESOLVES_PREPRINT = {"rp": {"status": "resolved", "fulltext_exists": True}}
@@ -336,6 +502,70 @@ class TestGapsAccuracy(unittest.TestCase):
         self.assertIn("PROVISIONALLY", g["needs"])
         self.assertEqual(out["summary"]["preprint_only_fulltext"], 1)
 
+    def test_back_reference_tiers_are_the_antecedents_only(self):
+        # Verify reads a back-reference's antecedent and never the note's own
+        # entries, so the gap list must not count the note's own copy.
+        refs = [
+            {"id": "n1", "ref_number": 1, "raw_entry": "Smith, A Study of Things (2020)."},
+            {"id": "n2", "ref_number": 2, "raw_entry": "Id. at 96."},
+        ]
+        resolves = {
+            "n1": {"status": "resolved", "fulltext_exists": "unknown"},
+            "n2": {"status": "resolved", "fulltext_exists": "unknown",
+                   "resolution_basis": "cross_reference"},
+        }
+        # Antecedent has no text; the note holds the abstract resolve copied.
+        out = self._run_gaps(
+            refs, resolves, [{"ref_id": "n2", "tier": "abstract", "origin": "crossref"}],
+            "abstract",
+        )
+        self.assertEqual({r["ref_id"] for r in out["ready_fulltext"]}, set())
+        self.assertEqual({g["ref_id"] for g in out["gaps"]}, {"n1", "n2"})
+        # Antecedent covered: the note is covered too, by the antecedent's text.
+        out = self._run_gaps(
+            refs, resolves, [{"ref_id": "n1", "tier": "abstract", "origin": "crossref"}],
+            "abstract",
+        )
+        self.assertEqual({r["ref_id"] for r in out["ready_fulltext"]}, {"n1", "n2"})
+        self.assertEqual(out["gaps"], [])
+
+    def test_gap_list_reads_the_fulltext_verify_reads(self):
+        # G4: a preprint and the version of record are both stored. The gap list
+        # must describe the full text Verify selects (best_for), not another one.
+        refs = [{"id": "rp", "ref_number": 5}]
+        manifest = [
+            {"ref_id": "rp", "tier": "fulltext", "origin": "unpaywall",
+             "content_version": "preprint"},
+            {"ref_id": "rp", "tier": "fulltext", "origin": "webfetch",
+             "content_version": "published"},
+        ]
+        seen = {}
+
+        def inspect(run, out):
+            seen["selected"] = sources.best_for(sources.load_manifest(run), "rp")
+
+        out = self._run_gaps(refs, self.RESOLVES_PREPRINT, manifest, "maximum",
+                             inspect=inspect)
+        selected_version = seen["selected"]["content_version"]
+        if selected_version == "preprint":
+            self.assertEqual(out["gaps"][0]["content_version"], "preprint")
+            self.assertEqual(out["ready_fulltext"], [])
+        else:
+            self.assertEqual(out["gaps"], [])
+            self.assertEqual(out["ready_fulltext"][0]["origin"], seen["selected"]["origin"])
+
+    def test_best_by_tier_matches_best_for_within_a_tier(self):
+        newest = {"ref_id": "r", "tier": "fulltext", "origin": "webfetch"}
+        oldest = {"ref_id": "r", "tier": "fulltext", "origin": "unpaywall"}
+        flagged = {"ref_id": "r", "tier": "fulltext", "origin": "pdf",
+                   "extraction_flags": ["columns"]}
+        abstract = {"ref_id": "r", "tier": "abstract", "origin": "crossref"}
+        for entries in ([newest, oldest, abstract], [flagged, oldest, newest, abstract]):
+            with self.subTest(entries=[e["origin"] for e in entries]):
+                chosen = sources.best_by_tier(entries)
+                self.assertIs(chosen["fulltext"], sources.best_for({"entries": entries}, "r"))
+                self.assertIs(chosen["abstract"], abstract)
+
     def test_preprint_fulltext_ready_but_flagged_at_standard(self):
         # standard accepts the preprint as a fallback, but flags it provisional/never-green.
         out = self._run_gaps(self.REFS_PREPRINT, self.RESOLVES_PREPRINT,
@@ -345,6 +575,68 @@ class TestGapsAccuracy(unittest.TestCase):
         self.assertEqual(r["content_version"], "preprint")
         self.assertTrue(r["provisional"])
         self.assertEqual(out["summary"]["preprint_only_fulltext"], 1)
+
+    def test_identity_confirmed_unknown_version_stays_provisional_in_gaps_and_report(self):
+        from core.fetch.diagnostics import gaps
+        from core.infra.db import RunRepository
+        from core.resolve import sources
+        import core.report as report
+
+        ref = {
+            "id": "r-unknown-version",
+            "ref_number": 1,
+            "raw_entry": "Smith. Example study. 2020.",
+        }
+        with tempfile.TemporaryDirectory() as run:
+            repo = RunRepository.create(
+                run,
+                run_id="run-unknown-source-version",
+                input_path="C:\\paper.pdf",
+                input_sha256="abc123",
+                accuracy="standard",
+                style="vancouver",
+                model_id=None,
+                http_profile="default",
+                challenge_mode="off",
+                fixture_fingerprint="fixture-1",
+            )
+            repo.replace_parse_payload(claims=[], references=[ref], citations=[])
+            repo.upsert_resolve_result(ref["id"], {
+                "ref_id": ref["id"],
+                "status": "resolved",
+                "fulltext_exists": True,
+            })
+            repo.close()
+            sources.store_text(
+                run,
+                ref,
+                "fulltext",
+                "openalex",
+                "Identity-confirmed full text with undetermined source version.",
+                identity_status="confirmed",
+                identity_note="document identity confirmed independently of source version",
+                content_version="unknown",
+                library_ref=ref,
+            )
+
+            standard = gaps.build_gap_report(run, accuracy="standard")
+            self.assertEqual(standard["summary"]["preprint_only_fulltext"], 0)
+            ready = standard["ready_fulltext"][0]
+            self.assertEqual(ready["content_version"], "unknown")
+            self.assertTrue(ready["provisional"])
+            self.assertIn("source version could not be determined", ready["note"])
+
+            maximum = gaps.build_gap_report(run, accuracy="maximum")
+            self.assertEqual(maximum["ready_fulltext"], [])
+            gap = maximum["gaps"][0]
+            self.assertTrue(gap["provisional"])
+            self.assertFalse(gap.get("has_preprint_fulltext", False))
+            self.assertEqual(gap["content_version"], "unknown")
+            self.assertIn("source version could not be determined", gap["needs"])
+
+            markdown, _summary = report.render(run)
+            self.assertIn("source version: **unknown**", markdown)
+            self.assertIn("verdict provisional", markdown)
 
     def test_officially_surfaced_preprint_uses_citation_path_wording(self):
         out = self._run_gaps(
@@ -487,7 +779,7 @@ class TestBenchmark(unittest.TestCase):
                     "marker_raw": "[1]",
                 },
                 {"id": "r1", "ref_number": 1, "raw_entry": "Reference."},
-                "fulltext_complete", source_path,
+                "fulltext_complete", source_text,
                 source_text_id="benchmark-claim-source",
                 source_text_sha256=source_sha256,
             )
@@ -550,7 +842,7 @@ class TestBenchmark(unittest.TestCase):
                     "reasoning_effort": "high",
                     "context_profile": "large",
                     "max_source_chars": "",
-                    "semantic_contract": "verify-claim-evidence-v10",
+                    "semantic_contract": "verify-claim-evidence-v11",
                 },
                 "verify_claim_evidence_config": config,
             })
@@ -631,8 +923,10 @@ class TestBenchmark(unittest.TestCase):
                     "write_report",
                     return_value=report_result,
                 ),
-                mock.patch.object(report_gate.verify_run, "verify", return_value=gate_result),
-                mock.patch.object(report_gate.verify_run, "write_signature_status"),
+                mock.patch.object(
+                    report_gate.verify_run, "write_signature_status",
+                    return_value={"base_gate": gate_result},
+                ),
                 mock.patch.object(report_gate, "load_run_projection", return_value={}),
                 mock.patch.object(report_gate, "build_human_report_projection", return_value=mock.sentinel.projection),
                 mock.patch.object(report_gate, "render_human_report", return_value=mock.sentinel.rendered),
@@ -641,7 +935,9 @@ class TestBenchmark(unittest.TestCase):
             ):
                 self.assertEqual(report_gate.phase_report({"run_dir": run}), "done")
             integrity_gate.begin_pipeline_transition.assert_not_called()
-            write_html.assert_called_once_with(run, rendered=mock.sentinel.rendered, gate=None)
+            write_html.assert_called_once_with(
+                run, rendered=mock.sentinel.rendered, gate=None, _report_dir=run,
+            )
 
             repo = RunRepository.open(run)
             try:
@@ -665,29 +961,37 @@ class TestBenchmark(unittest.TestCase):
         gate_result = {"ok": True, "failures": [], "warnings": [], "info": {}}
         common = (
             mock.patch.object(report_gate, "write_report", return_value=result),
-            mock.patch.object(report_gate.verify_run, "verify", return_value=gate_result),
-            mock.patch.object(report_gate.verify_run, "write_signature_status"),
+            mock.patch.object(
+                report_gate.verify_run, "write_signature_status",
+                return_value={"base_gate": gate_result},
+            ),
             mock.patch.object(report_gate, "load_run_projection", return_value={}),
             mock.patch.object(report_gate, "build_human_report_projection", return_value=mock.sentinel.projection),
             mock.patch.object(report_gate, "render_human_report", return_value=mock.sentinel.rendered),
         )
-        with tempfile.TemporaryDirectory() as run, contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
-            os.environ.pop(report_gate.ENV_REPORT_HTML, None)
-            for patch in common:
-                stack.enter_context(patch)
-            writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
-            self.assertEqual(report_gate.phase_report({"run_dir": run}), "done")
-            writer.assert_called_once_with(run, rendered=mock.sentinel.rendered, gate=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._debug_run(tmp, "run-html-default")
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+                os.environ.pop(report_gate.ENV_REPORT_HTML, None)
+                for patch in common:
+                    stack.enter_context(patch)
+                writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
+                self.assertEqual(report_gate.phase_report({"run_dir": run}), "done")
+                writer.assert_called_once_with(
+                    run, rendered=mock.sentinel.rendered, gate=None, _report_dir=run,
+                )
 
-        with tempfile.TemporaryDirectory() as run, mock.patch.dict(
-            os.environ, {report_gate.ENV_REPORT_HTML: "off"}
-        ), contextlib.ExitStack() as stack:
-            for patch in common:
-                stack.enter_context(patch)
-            writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
-            self.assertEqual(report_gate.phase_report({"run_dir": run}), "done")
-            writer.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._debug_run(tmp, "run-html-disabled")
+            with mock.patch.dict(
+                os.environ, {report_gate.ENV_REPORT_HTML: "off"}
+            ), contextlib.ExitStack() as stack:
+                for patch in common:
+                    stack.enter_context(patch)
+                writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
+                self.assertEqual(report_gate.phase_report({"run_dir": run}), "done")
+                writer.assert_not_called()
 
     def test_report_html_environment_contract(self):
         from core.app.phases import report_gate
@@ -704,28 +1008,82 @@ class TestBenchmark(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, report_gate.ENV_REPORT_HTML):
             report_gate._report_html_enabled({report_gate.ENV_REPORT_HTML: "sometimes"})
 
-    def test_report_phase_never_generates_html_when_gate_fails(self):
+    def test_report_phase_reads_markdown_facts_once_for_each_publication(self):
+        from pathlib import Path
         from unittest import mock
         from core.app.phases import report_gate
+        from core.infra.integrity import signing
 
-        result = {
-            "audit_ready": True, "debug_mode": False,
-            "integrity_run_state": "clean", "integrity_content_store_state": "clean",
-        }
-        gate_result = {"ok": False, "failures": ["incomplete"], "warnings": [], "info": {}}
         with tempfile.TemporaryDirectory() as run, mock.patch.dict(
-            os.environ, {report_gate.ENV_REPORT_HTML: "1"}
-        ), contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(report_gate, "write_report", return_value=result))
-            stack.enter_context(mock.patch.object(report_gate.verify_run, "verify", return_value=gate_result))
-            stack.enter_context(mock.patch.object(report_gate.verify_run, "write_signature_status"))
-            writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
-            stack.enter_context(mock.patch.object(report_gate, "_save_state"))
-            self.assertEqual(report_gate.phase_report({"run_dir": run}), "_gate_failed")
-            writer.assert_not_called()
+            os.environ, {report_gate.ENV_REPORT_HTML: "1"},
+        ):
+            TestVerifyRunGate()._build_run(run, with_verdict=True)
+            journal = Path(run, "report.journal.md")
+            certificate = Path(run, "report.signature_status.md")
+            html = Path(run, "report.html")
+            real_open = open
+            real_write_report = report_gate.write_report
+            gate_reads = 0
+            published = False
+
+            def track_journal_reads(path, mode="r", *args, **kwargs):
+                nonlocal gate_reads
+                if published and path == str(journal) and mode == "r":
+                    gate_reads += 1
+                return real_open(path, mode, *args, **kwargs)
+
+            def publish_report(*args, **kwargs):
+                nonlocal published
+                result = real_write_report(*args, **kwargs)
+                if tamper:
+                    journal.write_bytes(b"rewritten history\n" + journal.read_bytes())
+                published = True
+                return result
+
+            for signing_key, verification_key, tamper, phase, verdict, hmac_ok in (
+                (None, None, False, "done", "CONTENT_SEAL_ONLY", "no"),
+                ("test-key", "test-key", False, "done", "SIGNED_OK", "yes"),
+                ("test-key", "wrong-key", False, "done", "NOT_STRONGLY_SIGNED", "no"),
+                ("test-key", "test-key", True, "_gate_failed", "INVALID", "no"),
+            ):
+                with self.subTest(verdict=verdict):
+                    gate_reads = 0
+                    published = False
+                    with (
+                        mock.patch.object(
+                            signing, "load_key",
+                            side_effect=lambda: verification_key if published else signing_key,
+                        ),
+                        mock.patch.object(report_gate, "write_report", side_effect=publish_report),
+                        mock.patch("builtins.open", side_effect=track_journal_reads),
+                    ):
+                        self.assertEqual(report_gate.phase_report({"run_dir": run}), phase)
+                    status = certificate.read_text(encoding="utf-8")
+                    self.assertIn(f"Verdict: **{verdict}**", status)
+                    self.assertIn(f"HMAC signature valid: **{hmac_ok}**", status)
+                    self.assertEqual(html.exists(), not tamper)
+                    if tamper:
+                        self.assertIn("report.journal.md entry 1 is malformed", status)
+                        stdout = io.StringIO()
+                        with (
+                            mock.patch.object(sys, "argv", ["verify", "--run", run]),
+                            contextlib.redirect_stdout(stdout),
+                            contextlib.redirect_stderr(io.StringIO()),
+                            self.assertRaises(SystemExit) as exit_status,
+                        ):
+                            report_gate.verify_run.main()
+                        self.assertEqual(exit_status.exception.code, 20)
+                        result = json.loads(stdout.getvalue())
+                        self.assertFalse(result["ok"])
+                        self.assertTrue(any("report.journal.md entry 1 is malformed" in f
+                                            for f in result["failures"]))
+                    else:
+                        html.unlink()
+                    self.assertEqual(gate_reads, 1)
 
     def test_report_phase_html_config_and_writer_failure_return_error(self):
         from unittest import mock
+        from io import StringIO
         from core.app.phases import report_gate
 
         result = {
@@ -735,53 +1093,63 @@ class TestBenchmark(unittest.TestCase):
         gate_result = {"ok": True, "failures": [], "warnings": [], "info": {}}
         common = (
             mock.patch.object(report_gate, "write_report", return_value=result),
-            mock.patch.object(report_gate.verify_run, "verify", return_value=gate_result),
-            mock.patch.object(report_gate.verify_run, "write_signature_status"),
+            mock.patch.object(
+                report_gate.verify_run, "write_signature_status",
+                return_value={"base_gate": gate_result},
+            ),
         )
-        with tempfile.TemporaryDirectory() as run, mock.patch.dict(
-            os.environ, {report_gate.ENV_REPORT_HTML: "sometimes"}
-        ), contextlib.ExitStack() as stack:
-            for patch in common:
-                stack.enter_context(patch)
-            self.assertEqual(report_gate.phase_report({"run_dir": run}), "error")
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._debug_run(tmp, "run-html-invalid-config")
+            with mock.patch.dict(
+                os.environ, {report_gate.ENV_REPORT_HTML: "sometimes"}
+            ), contextlib.ExitStack() as stack:
+                for patch in common:
+                    stack.enter_context(patch)
+                writer = stack.enter_context(mock.patch.object(report_gate, "write_html_report"))
+                stderr = StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(report_gate.phase_report({"run_dir": run}), "error")
+                self.assertIn(f"ValueError: {report_gate.ENV_REPORT_HTML}", stderr.getvalue())
+                report_gate.write_report.assert_called_once_with(run, integrity=None)
+                report_gate.verify_run.write_signature_status.assert_called_once_with(
+                    run, strict_crediting=False, _report_dir=run,
+                )
+                writer.assert_not_called()
 
-        with tempfile.TemporaryDirectory() as run, mock.patch.dict(
-            os.environ, {report_gate.ENV_REPORT_HTML: "1"}
-        ), contextlib.ExitStack() as stack:
-            for patch in common:
-                stack.enter_context(patch)
-            stack.enter_context(mock.patch.object(report_gate, "load_run_projection", return_value={}))
-            stack.enter_context(mock.patch.object(report_gate, "build_human_report_projection", return_value=mock.sentinel.projection))
-            stack.enter_context(mock.patch.object(report_gate, "render_human_report", return_value=mock.sentinel.rendered))
-            stack.enter_context(mock.patch.object(report_gate, "write_html_report", side_effect=OSError("disk full")))
-            self.assertEqual(report_gate.phase_report({"run_dir": run}), "error")
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._debug_run(tmp, "run-html-writer-failure")
+            with mock.patch.dict(
+                os.environ, {report_gate.ENV_REPORT_HTML: "1"}
+            ), contextlib.ExitStack() as stack:
+                for patch in common:
+                    stack.enter_context(patch)
+                stack.enter_context(mock.patch.object(report_gate, "load_run_projection", return_value={}))
+                stack.enter_context(mock.patch.object(report_gate, "build_human_report_projection", return_value=mock.sentinel.projection))
+                stack.enter_context(mock.patch.object(report_gate, "render_human_report", return_value=mock.sentinel.rendered))
+                writer = stack.enter_context(mock.patch.object(
+                    report_gate, "write_html_report", side_effect=OSError("disk full"),
+                ))
+                stderr = StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(report_gate.phase_report({"run_dir": run}), "error")
+                self.assertIn("OSError: disk full", stderr.getvalue())
+                report_gate.write_report.assert_called_once_with(run, integrity=None)
+                writer.assert_called_once_with(
+                    run, rendered=mock.sentinel.rendered, gate=None, _report_dir=run,
+                )
 
-    def test_report_phase_returns_error_for_verify_or_signature_status_failure(self):
-        from unittest import mock
+    def test_report_phase_returns_error_if_signature_status_cannot_be_written(self):
+        from pathlib import Path
         from core.app.phases import report_gate
 
-        report_result = {
-            "audit_ready": True,
-            "debug_mode": False,
-            "integrity_run_state": "clean",
-            "integrity_content_store_state": "clean",
-        }
-        gate_result = {"ok": True, "failures": [], "warnings": [], "info": {}}
-        for failing_operation in ("verify", "signature_status"):
-            with self.subTest(failing_operation=failing_operation), \
-                 mock.patch.object(report_gate, "write_report", return_value=report_result), \
-                 mock.patch.object(
-                     report_gate.verify_run,
-                     "verify",
-                     side_effect=(RuntimeError("verify boom") if failing_operation == "verify" else None),
-                     return_value=gate_result,
-                 ), \
-                 mock.patch.object(
-                     report_gate.verify_run,
-                     "write_signature_status",
-                     side_effect=(RuntimeError("status boom") if failing_operation == "signature_status" else None),
-                 ):
-                self.assertEqual(report_gate.phase_report({"run_dir": "run"}), "error")
+        with tempfile.TemporaryDirectory() as run:
+            TestVerifyRunGate()._build_run(run, with_verdict=True)
+            Path(run, "report.signature_status.md").mkdir()
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(report_gate.phase_report({"run_dir": run}), "error")
+            self.assertIn("report.signature_status.md", stderr.getvalue())
+            self.assertFalse(Path(run, "report.html").exists())
 
     def test_debug_report_begins_with_unreliable_banner(self):
         import core.report as report
@@ -946,33 +1314,46 @@ class TestVerifyRunGate(unittest.TestCase):
         from core.infra.integrity import signing
         md, summary = report.render(run)
         if sign:
-            body_sha256 = __import__("hashlib").sha256(
-                report.strip_seal(md).encode("utf-8")).hexdigest()
+            body_sha256 = __import__("hashlib").sha256(md.encode("utf-8")).hexdigest()
             payload = report.seal_payload(
                 report.provenance_fields(run, summary), body_sha256)
             content = __import__("hashlib").sha256(payload).hexdigest()
             seal = signing.sign(payload)
-            md += (f"\n<!-- citation-verifier-provenance alg={seal['alg']} "
-                   f"sig={seal['sig']} content={content} -->\n")
+            md += report.seal_line(seal["alg"], seal["sig"], content)
         report_path = os.path.join(run, "report.md")
+        if not sign:
+            # A hand-written report: no writer would journal an unsealed snapshot.
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(md)
+            return md
         journal_path = report.journal_path(run)
         history = ""
         if os.path.exists(journal_path):
             with open(journal_path, encoding="utf-8") as f:
                 history = f.read()
-        separator = report.journal_separator(history)
-        history_text = history + separator if history else ""
-        history_sha256 = (__import__("hashlib").sha256(history_text.encode("utf-8")).hexdigest()
-                          if history_text else None)
-        entry = report.journal_entry(md, created_at="2026-06-18T00:00:00Z",
-                                     history_sha256=history_sha256)
+        history_text = report.journal_append_text(history)
+        entry = report.journal_entry(md, run_id=report.report_run_id(run),
+                                     created_at="2026-06-18T00:00:00Z",
+                                     history_text=history_text, key=signing.load_key())
         with open(report_path, "w", encoding="utf-8") as f:
             f.write(md)
-        with open(journal_path, "a" if history else "w", encoding="utf-8") as f:
-            if separator:
-                f.write(separator)
-            f.write(entry)
+        with open(journal_path, "w", encoding="utf-8") as f:
+            f.write(history_text + entry)
         return md
+
+    @staticmethod
+    def _rewrite_latest_journal_entry(run, snapshot, *, key=None):
+        """Forge what a writer with `key` would append: replace the latest entry."""
+        import core.report as report
+        journal = report.journal_path(run)
+        with open(journal, encoding="utf-8") as f:
+            history = f.read()
+        latest = report.parse_report_journal(history, run_id=report.report_run_id(run))[-1]
+        prefix = history[:latest["start"]]
+        with open(journal, "w", encoding="utf-8") as f:
+            f.write(prefix + report.journal_entry(
+                snapshot, run_id=report.report_run_id(run),
+                created_at=latest["meta"]["created_at"], history_text=prefix, key=key))
 
     def _build_run(self, tmp, *, with_verdict, sign=True):
         if with_verdict:
@@ -1024,7 +1405,7 @@ class TestVerifyRunGate(unittest.TestCase):
         repo.close()
         # The source HAS text (so the pair is checkable).
         src = "The sky appears blue because of Rayleigh scattering."
-        sources.store_text(run, ref, "fulltext", "user", src, mapping="manual")
+        sources.store_text(run, ref, "fulltext", "user", src, mapping="manual", library_ref=ref)
         # Produce the sealed report via core.report (the only authentic path).
         self._write_report(run, sign=sign)
         return run
@@ -1098,14 +1479,19 @@ class TestVerifyRunGate(unittest.TestCase):
             ref_id = spec["ref_id"]
             scope = spec.get("scope", "fulltext_complete")
             sentence = spec.get("sentence", f"Claim {index} cites [{index}].")
-            claims.append({
-                "id": claim_id,
-                "manuscript_id": "m1",
-                "sentence": sentence,
-                "context_window": spec.get("context_window", sentence),
-                "marker_numbers": [index],
-                "marker_raw": f"[{index}]",
-            })
+            # Two specs with one claim_id are one claim citing two sources.
+            shared = next((item for item in claims if item["id"] == claim_id), None)
+            if shared is None:
+                claims.append({
+                    "id": claim_id,
+                    "manuscript_id": "m1",
+                    "sentence": sentence,
+                    "context_window": spec.get("context_window", sentence),
+                    "marker_numbers": [index],
+                    "marker_raw": f"[{index}]",
+                })
+            else:
+                shared["marker_numbers"].append(index)
             references.append({
                 "id": ref_id,
                 "ref_number": index,
@@ -1140,13 +1526,15 @@ class TestVerifyRunGate(unittest.TestCase):
         repo.close()
 
         for index, spec in enumerate(pair_specs, start=1):
+            stored_ref = {"id": spec["ref_id"], "ref_number": index}
             sources.store_text(
                 run,
-                {"id": spec["ref_id"], "ref_number": index},
+                stored_ref,
                 "fulltext",
                 "user",
                 spec["source_text"],
                 mapping="manual",
+                library_ref=stored_ref,
             )
 
         repo = RunRepository.open(run)
@@ -1161,6 +1549,7 @@ class TestVerifyRunGate(unittest.TestCase):
             model_id = spec.get("model_id", "model-a")
             credential_id = spec.get("credential_id", "provider-a:1")
             credential_fingerprint = spec.get("credential_fingerprint", _hash("secret-canary"))
+            claim = next(item for item in claims if item["id"] == claim_id)
             if spec.get("with_candidate", True):
                 source_hash = _hash(f"{request_id}:source_hash")
                 source_spans = [
@@ -1177,9 +1566,9 @@ class TestVerifyRunGate(unittest.TestCase):
                     cited_source_mode="full_text",
                     source_hash=source_hash,
                     source_spans=source_spans,
-                    claim=claims[index - 1]["sentence"],
-                    claim_context=claims[index - 1]["context_window"],
-                    citation_marker=claims[index - 1]["marker_raw"],
+                    claim=claim["sentence"],
+                    claim_context=claim["context_window"],
+                    citation_marker=claim["marker_raw"],
                     determined_outcome=(
                         outcome
                         if outcome in {
@@ -1198,7 +1587,7 @@ class TestVerifyRunGate(unittest.TestCase):
                 )
                 evidence = list(spec.get("evidence", []))
                 outcome_fields = {
-                    "claim_hash": _hash(claims[index - 1]["sentence"]),
+                    "claim_hash": _hash(claim["sentence"]),
                     "source_hash": _hash(f"{request_id}:source_hash"),
                     "supported_part": (
                         spec.get("supported_part") or evidence[0]
@@ -1207,7 +1596,7 @@ class TestVerifyRunGate(unittest.TestCase):
                     ),
                     "incompatible_proposition": (
                         spec.get("incompatible_proposition")
-                        or claims[index - 1]["sentence"]
+                        or claim["sentence"]
                         if outcome == "contradicts"
                         else None
                     ),
@@ -1216,7 +1605,6 @@ class TestVerifyRunGate(unittest.TestCase):
                         if outcome == "non_decidable"
                         else None
                     ),
-                    "provider_confidence": None,
                 }
                 grounded = []
                 for item in spec.get("grounded", []):
@@ -1260,7 +1648,6 @@ class TestVerifyRunGate(unittest.TestCase):
                         if outcome == "non_decidable"
                         else None
                     ),
-                    "provider_confidence": None,
                 }
                 answer = {
                     "logical_request_id": request_id,
@@ -1387,6 +1774,7 @@ class TestVerifyRunGate(unittest.TestCase):
             self.assertTrue(res["info"]["quality"]["run_reliable"])
 
     def test_uncertain_warnings_use_authoritative_scope_selection(self):
+        from core.report.rollup import latest_terminal_states
         from core.verify.verify_run import _terminal_uncertain_by_cause
 
         fulltext = {
@@ -1399,8 +1787,35 @@ class TestVerifyRunGate(unittest.TestCase):
             "status": "uncertain", "terminal_cause": "contested_negative",
             "terminal_at": "2026-01-02",
         }
-        self.assertEqual(_terminal_uncertain_by_cause((fulltext, web)), {})
-        self.assertEqual(_terminal_uncertain_by_cause((web, fulltext)), {})
+        self.assertEqual(_terminal_uncertain_by_cause(latest_terminal_states((fulltext, web))), {})
+        self.assertEqual(_terminal_uncertain_by_cause(latest_terminal_states((web, fulltext))), {})
+
+    def test_out_of_universe_uncertainty_warns_without_entering_quality_denominator(self):
+        from core.verify import verify_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            projection = verify_run._load_run_projection(run)
+            extra_terminal = {
+                "claim_id": "c-out", "ref_id": "r-out",
+                "scope": "fulltext_complete", "status": "uncertain",
+                "terminal_cause": None,
+                "terminal_at": "2026-02-03T04:05:06Z",
+            }
+            projection["pair_states"].append(extra_terminal)
+
+            result = verify_run.verify(run, _projection=projection)
+
+        quality = result["info"]["quality"]
+        self.assertTrue(any(
+            "c-out·[?]" in warning and "terminal cause `unknown`" in warning
+            for warning in result["warnings"]
+        ))
+        self.assertEqual(result["info"]["uncertain_by_terminal_cause"], {
+            "unknown": 1,
+        })
+        self.assertEqual(quality["mechanical_protocol_eligible_pairs"], 1)
+        self.assertEqual(quality["semantic_uncertainty_pairs"], 0)
 
     def test_known_deterministic_guard_is_not_a_protocol_failure(self):
         from core.report import render
@@ -1651,6 +2066,120 @@ class TestVerifyRunGate(unittest.TestCase):
         self.assertEqual(integrity["run"]["state"], "clean")
         self.assertEqual(integrity["content_store"]["state"], "clean")
 
+    def test_report_names_a_stored_text_discarded_on_resume(self):
+        import core.report as report
+        from core.infra.db import RunRepository
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_claim_evidence_run(tmp, [{
+                "claim_id": "c1", "ref_id": "r1",
+                "source_text": "The record is exhausted without a public semantic outcome.",
+                "pair_status": "exhausted", "terminal_outcome": None,
+                "terminal_cause": "jury2_rejected", "with_candidate": False,
+            }])
+            repo = RunRepository.open(run)
+            try:
+                with repo._write_transaction():
+                    repo._conn.execute("DELETE FROM source_texts")
+                    repo._conn.execute(
+                        "INSERT INTO source_text_materialization_invalidations(source_text_id,"
+                        "ref_id,tier,origin,stored_path,sha256,char_count,reason,recorded_at) "
+                        "VALUES('old','r1','fulltext','unpaywall','sources/parsed/x.txt','0',1,"
+                        "'file_hash_mismatch','2026-01-01T00:00:00Z')"
+                    )
+            finally:
+                repo.close()
+            body, _summary = report.render(run)
+        self.assertIn(
+            "- stored text: _the full text saved for this source was discarded on resume, "
+            "because its file had changed; nothing has replaced it_", body,
+        )
+
+    def test_reports_name_only_the_text_requests_nobody_answered(self):
+        import re
+        import core.report as report
+        from core.report.human.projection import build_human_report_projection
+        from core.report.io import load_run_projection
+        from core.infra.db import RunRepository
+        from core.infra.db.task_storage import _source_identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_claim_evidence_run(tmp, [{
+                "claim_id": f"c{index}", "ref_id": f"r{index}",
+                "source_text": f"Stored text {index}.",
+                "pair_status": "exhausted", "terminal_outcome": None,
+                "terminal_cause": "jury2_rejected", "with_candidate": False,
+            } for index in range(1, 7)])
+            repo = RunRepository.open(run)
+            try:
+                references = {}
+                for index in range(1, 7):
+                    ref_id = f"r{index}"
+                    repo.upsert_resolve_result(ref_id, {
+                        "status": "resolved", "fulltext_exists": True,
+                        "reference_status_tag": "confirmed", "fabrication_risk": "low",
+                        "tag_reason": "fixture",
+                    })
+                    row = repo._conn.execute(
+                        "SELECT * FROM reference_entries WHERE ref_id=?", (ref_id,)).fetchone()
+                    references[ref_id] = {field: row[field] for field in (
+                        "ref_number", "raw_entry", "title", "doi", "pmid", "url", "isbn", "year",
+                        "source_type", "source_kind", "indexability", "source_type_confidence",
+                    )}
+                for ref_id in ("r1", "r2", "r3", "r5"):
+                    repo.create_task(task_id=f"fetch:{ref_id}", slot="fetch", ref_id=ref_id, task_payload={
+                        "kind": "fetch", "status": "pending", "answer": None, "ref_id": ref_id,
+                        "ref_number": references[ref_id]["ref_number"],
+                        "reference": references[ref_id],
+                        "source_identity": _source_identity(repo._conn, ref_id),
+                        "instructions": "Retrieve an auditable source.",
+                    })
+                # r4 is asked through a browser request; r6 is never asked for.
+                repo.create_task(task_id="challenge:x", slot="fetch", task_payload={
+                    "kind": "browser_challenge", "status": "pending", "answer": None,
+                    "domain": "example.test", "instructions": "Open the sources.",
+                    "candidate_urls": ["https://example.test/r4"],
+                    "references": [{
+                        "ref_id": "r4", "candidate_urls": ["https://example.test/r4"],
+                        **{key: references["r4"][key]
+                           for key in ("ref_number", "raw_entry", "doi", "url")},
+                    }],
+                })
+                # r2 is declared not found; the text sent for r3 is refused.
+                for ref_id, answer in (("r2", {"found": False}),
+                                       ("r3", {"found": True, "text": "Another paper."})):
+                    repo.submit_task_answer(
+                        task_id=f"fetch:{ref_id}", actor_type="user", raw_payload=answer)
+                repo.mark_task_applied("fetch:r2")
+                refused = repo.get_task("fetch:r3").task_payload
+                repo.reopen_task("fetch:r3", task_payload={
+                    **refused, "status": "pending", "answer": None,
+                    "last_error": {
+                        "stage": "fetch_answer_ingest", "type": "ValueError",
+                        "message": "not the cited work", "traceback": "refused",
+                    }})
+                with repo._write_transaction():
+                    # Only r5 still has a full text.
+                    repo._conn.execute("DELETE FROM source_texts WHERE ref_id != 'r5'")
+            finally:
+                repo.close()
+            body, _summary = report.render(run)
+            again, _summary = report.render(run)
+            projection = load_run_projection(run)
+        line = ("- requested text: _nobody answered the request for this source: "
+                "its full text was neither supplied nor declared not found_")
+        sections = re.split(r"(?m)^### \[", body[body.index("Per-source detail"):])[1:]
+        self.assertEqual(
+            [section.split("]", 1)[0] for section in sections if line in section], ["1", "4"],
+        )
+        self.assertEqual(body, again)
+        self.assertEqual(projection["unanswered_fetch_refs"], ["r1", "r4"])
+        sources = build_human_report_projection(projection).as_dict()["sources"]
+        self.assertEqual(
+            [source["reference"]["id"] for source in sources
+             if source["fetch_request_unanswered"]], ["r1", "r4"],
+        )
+
     def test_report_renders_claim_evidence_terminals_and_rejects_stale_seal(self):
         import core.report as report
         from core.infra.db import RunRepository
@@ -1752,6 +2281,9 @@ class TestVerifyRunGate(unittest.TestCase):
                 "verification assessment: ⚪ _operational terminal without a semantic outcome · resolution `jury2_rejected` · no public semantic outcome_",
                 md,
             )
+            self.assertEqual(md.count("        - explanation: because\n"), 2)
+            self.assertEqual(md.count("        - supported part: "), 2)
+            self.assertIn("        - the source states instead: ", md)
             self.assertNotIn("_no verdict (source text not available)_", md)
             self.assertNotIn("missing evidence", md)
             self.assertIn("- LLM diagnostics (provider/model/credential alias/role):", md)
@@ -1817,7 +2349,7 @@ class TestVerifyRunGate(unittest.TestCase):
                 verification["failures"],
             )
 
-    def test_report_keeps_contested_positive_outcome_but_does_not_credit_it(self):
+    def test_report_credits_a_support_accepted_despite_the_refusal_and_says_so(self):
         import core.report as report
         from core.verify import verify_run
 
@@ -1840,23 +2372,89 @@ class TestVerifyRunGate(unittest.TestCase):
             md, summary = report.render(run)
 
             self.assertIn("assurance `contested`", md)
-            self.assertIn("semantic outcome contested by Jury2", md)
-            self.assertNotIn("source without text/verification", md)
-            self.assertIn("strict crediting positives: **0**", md)
-            self.assertEqual(summary["claims_warn"], 1)
-            self.assertEqual(summary["pairs_accepted"], 0)
+            self.assertIn("Pertinence refused by Jury 2, outcome accepted at the chosen severity", md)
+            self.assertNotIn("support NOT ASSESSABLE (source text unavailable)", md)
+            self.assertIn("strict crediting positives: **1**", md)
+            self.assertEqual(summary["claims_warn"], 0)
+            self.assertEqual((summary["pairs_accepted"], summary["pairs_uncertain"]), (1, 0))
+            self.assertIn("Pairs (claim, source): **1** — accepted **1**, uncertain **0**", md)
+            self.assertIn("- Pairs ended `uncertain`: **0**", md)
+            self.assertNotIn("Unclassified non-accepted terminals", md)
             self.assertEqual(summary["pairs_positive"], 1)
-            self.assertEqual(summary["pairs_crediting_positive"], 0)
-            self.assertFalse(summary["verification_projection"][0]["crediting"])
+            self.assertEqual(summary["pairs_crediting_positive"], 1)
+            self.assertTrue(summary["verification_projection"][0]["crediting"])
             self.assertTrue(summary["verification_complete"])
 
             self._write_report(run, sign=True)
             strict = verify_run.verify(run, strict_crediting=True)
-            self.assertFalse(strict["ok"])
-            self.assertIn(
+            self.assertNotIn(
                 "no crediting verification result in the entire run (strict mode).",
                 strict["failures"],
             )
+            self.assertEqual(
+                [line.split(':')[0] for line in strict["warnings"] if "Jury 2" in line or "uncertain" in line],
+                ["1 pair(s) accepted at the chosen Jury 2 severity although "
+                 "Jury 2 refused their passages"],
+            )
+            # The gate counts the pair as the report does.
+            info = strict["info"]
+            self.assertEqual((info["accepted_pairs"], info["pairs_terminal_uncertain"]), (1, 0))
+            self.assertEqual(info["quality"]["unclassified_terminal_pairs"], 0)
+            self.assertTrue(info["quality"]["protocol_valid"])
+            self.assertTrue(info["quality"]["semantic_decision_complete"])
+
+    def test_report_keeps_the_verdict_jury2_did_not_settle_as_an_unconfirmed_proposal(self):
+        for cause, assurance, badge, note in (
+            ("jury2_technical", "pertinence_unchecked",
+             "pertinence not checked (Jury2 technical failure)",
+             "Pertinence not checked: Jury 2 gave no usable answer"),
+            ("jury2_provider_uncertain", "pertinence_uncertain",
+             "pertinence uncertain (Jury2 not sure enough)",
+             "Pertinence uncertain: Jury 2 was not sure enough"),
+        ):
+            self._reported_as_an_unconfirmed_proposal(cause, assurance, badge, note)
+
+    def _reported_as_an_unconfirmed_proposal(self, cause, assurance, badge, note):
+        import core.report as report
+        from core.verify import verify_run
+
+        for outcome, why in (
+            ("supports", badge),
+            ("contradicts", f"a source may contradict the claim; {badge}"),
+        ):
+            with self.subTest(cause=cause, outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                run = self._build_claim_evidence_run(tmp, [{
+                    "claim_id": "c1",
+                    "ref_id": "r1",
+                    "source_text": "The quoted passage supports the claim.",
+                    "outcome": outcome,
+                    "pair_status": "uncertain",
+                    "terminal_outcome": outcome,
+                    "terminal_cause": cause,
+                    "terminal_resolution": cause,
+                    "terminal_assurance": assurance,
+                    "evidence": ["supports the claim"],
+                    "grounded": [{"span_id": "span-1", "text": "supports the claim"}],
+                    "with_candidate": True,
+                }])
+
+                md, summary = report.render(run)
+
+                self.assertIn(
+                    f"verification outcome: **{outcome}** · **Unconfirmed proposal** · {note}", md)
+                self.assertIn(why, md)
+                self.assertNotIn("contested by Jury2", md)
+                self.assertIn("«supports the claim»", md)
+                self.assertNotIn("✓ «supports the claim»", md)
+                self.assertEqual((summary["claims_warn"], summary["claims_fail"]), (1, 0))
+                self.assertEqual(summary["pairs_crediting_positive"], 0)
+
+                self._write_report(run, sign=True)
+                strict = verify_run.verify(run, strict_crediting=True)
+                self.assertIn(
+                    "no crediting verification result in the entire run (strict mode).",
+                    strict["failures"],
+                )
 
     def test_negative_outcome_is_reported_as_model_finding_requiring_review(self):
         import core.report as report
@@ -1925,6 +2523,276 @@ class TestVerifyRunGate(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertTrue(any("content seal does NOT match" in f for f in res["failures"]))
 
+    def test_text_appended_after_the_genuine_seal_fails_with_the_key(self):
+        """The seal must be the exact final line: text appended after a genuine HMAC seal
+        (closed by an empty comment, journal snapshot rewritten to match) is rejected."""
+        from unittest.mock import patch
+        import core.report as report; from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"CITATION_VERIFIER_SIGNING_KEY": "trusted-key"}):
+            os.environ.pop("CITATION_VERIFIER_SIGNING_KEY_FILE", None)
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            self.assertTrue(verify_run.verify(run, require_signature=True)["ok"])
+            path = os.path.join(run, "report.md")
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            forged = (text.rstrip("\n") + "\n\n## 6. Addendum\n\n"
+                      "- All cited claims are fully supported by their sources.\n\n<!-- -->\n")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(forged)
+            self._rewrite_latest_journal_entry(run, forged, key="trusted-key")
+            res = verify_run.verify(run, require_signature=True)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("NO provenance seal" in f for f in res["failures"]))
+
+    def test_signed_journal_history_cannot_be_rewritten_without_the_key(self):
+        """The keyed seal of the latest journal entry authenticates the whole history:
+        rewriting, deleting or re-dating earlier snapshots fails --require-signature."""
+        import re
+        import shutil
+        from unittest.mock import patch
+        import core.report as report; from core.verify import verify_run
+        from core.report.render import write_report
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"CITATION_VERIFIER_SIGNING_KEY": "trusted-key"}):
+            os.environ.pop("CITATION_VERIFIER_SIGNING_KEY_FILE", None)
+            base = self._build_run(os.path.join(tmp, "base"), with_verdict=True, sign=True)
+            write_report(base, integrity=None)
+            self.assertTrue(verify_run.verify(base, require_signature=True)["ok"])
+            with open(report.journal_path(base), encoding="utf-8") as f:
+                journal = f.read()
+            run_id = report.report_run_id(base)
+            first, second = report.parse_report_journal(journal, run_id=run_id)
+            self.assertEqual(second["meta"]["alg"], "hmac-sha256")
+            old = first["body"].replace("Rayleigh", "Mie")
+            resealed_first = report.journal_entry(
+                old, run_id=run_id, created_at=first["meta"]["created_at"],
+                history_text="", key=None)
+            later = journal[first["end"]:]
+            prefix = resealed_first + "\n"
+            forged_second = report.journal_entry(
+                second["body"], run_id=run_id, created_at=second["meta"]["created_at"],
+                history_text=prefix, key="attacker-key")
+            redated = re.sub(r"created_at=\S+", "created_at=2020-01-01T00:00:00Z",
+                             journal[second["start"]:], count=1)
+            cases = {
+                "rewritten old entry": (resealed_first + later, "entry 2 history hash"),
+                "rewritten and re-chained": (prefix + forged_second,
+                                             "entry 2 HMAC signature is INVALID"),
+                "deleted old entry": (journal[second["start"]:], "entry 1 history hash"),
+                "re-dated latest entry": (journal[:second["start"]] + redated,
+                                          "entry 2 seal does NOT match its content"),
+                "deleted journal": (None, "report.journal.md missing"),
+            }
+            for name, (forged, expected) in cases.items():
+                with self.subTest(name):
+                    run = shutil.copytree(base, os.path.join(tmp, name.replace(" ", "-")))
+                    if forged is None:
+                        os.remove(report.journal_path(run))
+                    else:
+                        with open(report.journal_path(run), "w", encoding="utf-8") as f:
+                            f.write(forged)
+                    res = verify_run.verify(run, require_signature=True)
+                    self.assertFalse(res["ok"], name)
+                    self.assertTrue(any(expected in f for f in res["failures"]),
+                                    res["failures"])
+
+    def test_writer_refuses_to_extend_an_invalid_journal(self):
+        """Appending would re-sign a forged history, so the writer fails closed."""
+        from unittest.mock import patch
+        import core.report as report
+        from core.report.render import write_report
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"CITATION_VERIFIER_SIGNING_KEY": "trusted-key"}):
+            os.environ.pop("CITATION_VERIFIER_SIGNING_KEY_FILE", None)
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            self._rewrite_latest_journal_entry(run, open(
+                os.path.join(run, "report.md"), encoding="utf-8").read(), key="attacker-key")
+            with self.assertRaisesRegex(RuntimeError, "invalid report journal"):
+                write_report(run, integrity=None)
+            with open(report.journal_path(run), encoding="utf-8") as f:
+                self.assertEqual(len(report.parse_report_journal(
+                    f.read(), run_id=report.report_run_id(run))), 1)
+
+    def test_configured_but_unusable_key_file_fails_closed(self):
+        """A key file that is named but missing or empty must not silently degrade the
+        seal to sha256: the writer refuses, and the gate and present report a failure."""
+        from unittest.mock import patch
+        from core.app.commands import present
+        from core.infra.integrity import signing
+        from core.report.render import write_report
+        from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(os.path.join(tmp, "run"), with_verdict=True, sign=True)
+            empty = os.path.join(tmp, "empty.key")
+            open(empty, "w", encoding="utf-8").close()
+            for path, reason in ((os.path.join(tmp, "missing.key"), "cannot be read"),
+                                 (empty, "is empty")):
+                with self.subTest(reason), patch.dict(
+                        os.environ, {signing.ENV_KEY_FILE: path,
+                                     signing.ENV_KEY: "fallback-key"}):
+                    with self.assertRaisesRegex(signing.SigningKeyError, reason):
+                        write_report(run, integrity=None)
+                    res = verify_run.verify(run)
+                    self.assertFalse(res["ok"])
+                    self.assertTrue(any(reason in f for f in res["failures"]), res["failures"])
+                    ok, text = present.present(run)
+                    self.assertFalse(ok)
+                    self.assertIn(reason, text)
+
+    def test_inconsistent_run_database_is_a_gate_failure_not_a_traceback(self):
+        import contextlib
+        import io
+        import sqlite3
+        import sys
+        from contextlib import closing
+        from unittest.mock import patch
+        from core.app.commands import present
+        from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            with closing(sqlite3.connect(os.path.join(run, "run.sqlite"))) as conn, conn:
+                conn.execute("UPDATE verification_pair_state SET terminal_outcome='contradicts'")
+            res = verify_run.verify(run, require_signature=True)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any(f.startswith("run database validation failed")
+                                for f in res["failures"]), res["failures"])
+            self.assertEqual(
+                verify_run.signature_status(run)["verdict"], "INVALID")
+            in_callback_mode = verify_run.verify(run, cancel_check=lambda: None)
+            self.assertFalse(in_callback_mode["ok"])
+            ok, _text = present.present(run)
+            self.assertFalse(ok)
+            with patch.object(sys, "argv", ["verify", "--run", run]), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as exit_status:
+                verify_run.main()
+            self.assertEqual(exit_status.exception.code, 20)
+
+    def test_keyless_edit_with_recomputed_content_seal_fails(self):
+        """Without the key the content seal is public: an edited verdict with a
+        recomputed content= must still match the deterministic renderer."""
+        import hashlib
+        import core.report as report; from core.verify import verify_run
+        from core.app.commands import present
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            path = os.path.join(run, "report.md")
+            with open(path, encoding="utf-8") as f:
+                body, alg, _sig, _content = report.split_sealed_report(f.read())
+            self.assertEqual(alg, "sha256")
+            edited = body.replace("supports", "contradicts")
+            self.assertNotEqual(edited, body)
+            _md, summary = report.render(run)
+            payload = report.seal_payload(
+                report.provenance_fields(run, summary),
+                hashlib.sha256(edited.encode("utf-8")).hexdigest())
+            content = hashlib.sha256(payload).hexdigest()
+            forged = edited + report.seal_line("sha256", content, content)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(forged)
+            self._rewrite_latest_journal_entry(run, forged)
+            res = verify_run.verify(run)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("does NOT match the deterministic renderer" in f
+                                for f in res["failures"]), res["failures"])
+            ok, text = present.present(run)
+            self.assertFalse(ok)
+            self.assertNotIn("contradicts", text)
+
+    def test_report_body_is_independent_of_the_run_directory_path(self):
+        """The body is a pure function of the run state: a moved run still verifies."""
+        import shutil
+        from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(os.path.join(tmp, "a"), with_verdict=True, sign=True)
+            moved = shutil.copytree(run, os.path.join(tmp, "moved"))
+            with open(os.path.join(moved, "report.md"), encoding="utf-8") as f:
+                self.assertNotIn(os.path.abspath(run), f.read())
+            res = verify_run.verify(moved)
+            self.assertTrue(res["ok"], res["failures"])
+
+    def test_flipping_a_standalone_run_to_agent_attested_fails_closed(self):
+        """The renderer comparison is skipped only for authority-bound publications; a
+        standalone DB edited to claim agent_attested must not skip it silently."""
+        import sqlite3
+        from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            db = next(os.path.join(run, n) for n in os.listdir(run) if n.endswith(".sqlite"))
+            conn = sqlite3.connect(db)
+            try:
+                guard = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='trigger' "
+                    "AND name='execution_assurance_transition_guard'").fetchone()[0]
+                conn.execute("DROP TRIGGER execution_assurance_transition_guard")
+                conn.execute(
+                    "UPDATE execution_assurance SET initial_origin='agent', "
+                    "protection='agent_attested', agent_identity='forged'")
+                conn.execute(guard)
+                conn.commit()
+            finally:
+                conn.close()
+            res = verify_run.verify(run)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("report publication unavailable" in f
+                                for f in res["failures"]), res["failures"])
+
+    def test_assurance_downgrade_after_report_marks_report_stale_until_rerendered(self):
+        """Execution assurance is printed in the body: a later downgrade makes the old
+        report stale (fail closed) until the report is written again."""
+        from unittest.mock import patch
+        from core.infra.integrity import execution_assurance
+        from core.report import write_report
+        from core.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            self.assertTrue(verify_run.verify(run)["ok"])
+            with patch.object(execution_assurance, "_confirm_human", lambda reason: None):
+                execution_assurance.resolve_existing(
+                    run, "agent-x", allow_local_downgrade=True)
+            res = verify_run.verify(run)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("deterministic renderer" in f and "stale" in f
+                                for f in res["failures"]), res["failures"])
+            write_report(run, integrity=None)
+            res = verify_run.verify(run)
+            self.assertTrue(res["ok"], res["failures"])
+
+    def test_present_labels_an_unkeyed_seal_as_not_signed(self):
+        from core.app.commands import present
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_run(tmp, with_verdict=True, sign=True)
+            ok, text = present.present(run)
+            self.assertTrue(ok)
+            self.assertIn("content seal only, NOT signed", text)
+            self.assertNotIn("signed, code-produced", text)
+
+    def test_seal_shaped_manuscript_text_does_not_break_an_honest_report(self):
+        """Seal-shaped text quoted from the manuscript is body content, not the seal."""
+        from core.verify import verify_run
+        fake = ("citation-verifier-provenance alg=sha256 sig=" + "a" * 64
+                + " content=" + "b" * 64)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._build_claim_evidence_run(tmp, [{
+                "claim_id": "c1", "ref_id": "r1",
+                "sentence": f"The audit trailer reads {fake} in every report [1].",
+                "source_text": "The sky appears blue because of Rayleigh scattering.",
+                "outcome": "supports", "pair_status": "accepted",
+                "terminal_outcome": "supports", "terminal_cause": "jury2_accepted",
+                "terminal_resolution": "jury2_accepted", "terminal_assurance": "passed",
+                "evidence": ["blue because of Rayleigh scattering"],
+                "grounded": [{"span_id": "span-1",
+                              "text": "blue because of Rayleigh scattering"}],
+            }])
+            md = self._write_report(run, sign=True)
+            body = md.split("\n<!-- citation-verifier-provenance alg=")[0]
+            # The report escapes the hyphens of quoted text; the reader sees it as written.
+            self.assertIn(fake, body.replace("\\-", "-"))
+            res = verify_run.verify(run)
+            self.assertTrue(res["ok"], res["failures"])
+
     def test_append_only_history_chain_detects_rewrite(self):
         import core.report as report; from core.verify import verify_run
         with tempfile.TemporaryDirectory() as tmp:
@@ -1933,17 +2801,16 @@ class TestVerifyRunGate(unittest.TestCase):
             self.assertTrue(verify_run.verify(run)["ok"])
             with open(report.journal_path(run), encoding="utf-8") as f:
                 text = f.read()
-            latest = report.latest_report_entry(text)
-            self.assertIsNotNone(latest)
+            latest = report.parse_report_journal(text, run_id=report.report_run_id(run))[-1]
             tampered = (text[:latest["start"]].replace(
-                "Citation Verification Report", "Rewritten history", 1)
+                "Citation Verification Report", "Citation Verification Rep0rt", 1)
                 + text[latest["start"]:])
             with open(report.journal_path(run), "w", encoding="utf-8") as f:
                 f.write(tampered)
             res = verify_run.verify(run)
             self.assertFalse(res["ok"])
-            self.assertTrue(any("report.journal.md append-only history hash" in f
-                                for f in res["failures"]))
+            self.assertTrue(any("entry 1 seal does NOT match its content" in f
+                                for f in res["failures"]), res["failures"])
 
 
 
@@ -2050,6 +2917,32 @@ class TestPresent(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("WITHHELD", text)
 
+    def test_presents_the_published_revision_not_the_root_report(self):
+        # The gate verifies the committed publication revision; present must
+        # print exactly those bytes, never a hand-written root report.md.
+        import shutil
+        from core.app.commands import present
+        from core.report import publication
+        with tempfile.TemporaryDirectory() as tmp:
+            run = TestVerifyRunGate()._build_run(tmp, with_verdict=True, sign=True)
+            pid, revision = publication.new_revision(run)
+            for name in ("report.md", "report.journal.md"):
+                shutil.copy(os.path.join(run, name), os.path.join(revision, name))
+            publication.stage_pointer(run, publication.stage_manifest(pid, revision))
+            with open(os.path.join(revision, "report.md"), encoding="utf-8") as f:
+                published = f.read()
+            forged = "# Citation Verification Report\n\nHAND-WRITTEN: no problems found.\n"
+            with open(os.path.join(run, "report.md"), "w", encoding="utf-8") as f:
+                f.write(forged)
+            ok, text = present.present(run)
+            self.assertTrue(ok)
+            self.assertNotIn("HAND-WRITTEN", text)
+            self.assertIn(published.strip().splitlines()[0], text)
+            os.unlink(os.path.join(run, "report.md"))
+            ok, text = present.present(run)
+            self.assertTrue(ok)
+            self.assertIn(published.strip().splitlines()[0], text)
+
 
 def test_authority_projection_requires_isolated_trust_domain():
     import importlib
@@ -2104,7 +2997,7 @@ class TestReportAbstractAvailability(unittest.TestCase):
         self.assertIn("content seal only", weak)
         self.assertIn("NOT signed", weak)
 
-    def _render_for(self, resolve_payload):
+    def _render_for(self, resolve_payload, supplied_fulltext=None):
         import core.report as report
         from core.infra.db import RunRepository
         with tempfile.TemporaryDirectory() as run:
@@ -2130,8 +3023,25 @@ class TestReportAbstractAvailability(unittest.TestCase):
             )
             repo.upsert_resolve_result("r1", {"ref_id": "r1", **resolve_payload})
             repo.close()
+            if supplied_fulltext is not None:
+                from core.resolve import sources
+                ref = {"id": "r1", "raw_entry": "Smith J. Example article. 2020.",
+                       "source_type": "article"}
+                sources.store_text(run, ref, "fulltext", "user", supplied_fulltext,
+                                   mapping="manual", library_ref=ref)
             md, _summary = report.render(run)
             return md
+
+    def test_supplied_full_text_is_never_reported_as_missing(self):
+        base = {"status": "resolved", "fulltext_exists": False, "abstract": "Text"}
+        for via in ("europepmc", "courtlistener"):
+            with self.subTest(via=via):
+                md = self._render_for(
+                    {**base, "via": via}, supplied_fulltext="Example article. " * 80)
+                rows = [row for row in md.splitlines() if row.startswith("- full text:")]
+                self.assertEqual(rows, ["- full text: _available via user_"])
+                self.assertIn("fulltext (user)", md)
+                self.assertNotIn("does not exist", md)
 
     def test_report_shows_abstract_available_from_metadata(self):
         md = self._render_for({
@@ -2149,6 +3059,27 @@ class TestReportAbstractAvailability(unittest.TestCase):
             "fulltext_exists": True,
         })
         self.assertIn("- abstract: _not available_", md)
+
+    def test_report_says_no_full_text_exists_only_when_it_is_a_fact(self):
+        base = {"status": "resolved", "fulltext_exists": False, "abstract": "Text"}
+        md = self._render_for({**base, "via": "europepmc"})
+        self.assertIn("- full text: _non-existent", md)
+        for via in ("courtlistener", "un_digital_library", "manuscript"):
+            with self.subTest(via=via):
+                md = self._render_for({**base, "via": via})
+                self.assertNotIn("non-existent", md)
+                self.assertNotIn("does not exist", md)
+                self.assertIn("- full text: _none located_", md)
+
+    def test_tier_line_agrees_when_the_abstract_is_only_in_the_resolve_record(self):
+        from core.report.markdown.tier_progression import tier_progression_line
+
+        web = [{"tier": "web", "origin": "web"}]
+        base = {"status": "resolved", "fulltext_exists": False, "abstract": "Text"}
+        line = tier_progression_line(web, {**base, "via": "europepmc"}, judged_tiers=frozenset())
+        self.assertIn("fulltext (does not exist", line)
+        line = tier_progression_line(web, {**base, "via": "courtlistener"}, judged_tiers=frozenset())
+        self.assertIn("fulltext (not found)", line)
 
     def test_report_shows_paywalled_abstract_fallback(self):
         md = self._render_for({
@@ -2535,6 +3466,243 @@ class TestFetchCompletionGate(unittest.TestCase):
             finally:
                 repo.close()
 
+    def test_a_work_that_is_only_an_abstract_gets_no_fetch_task(self):
+        from unittest import mock
+        from core.app import run as driver
+        from core.resolve import sources
+        from core.infra.db import RunRepository
+
+        for accuracy, tasks in (("maximum", []), ("maximum_fallback", []),
+                                ("standard", [])):
+            with self.subTest(accuracy=accuracy):
+                tmp, run = self._make_fetch_run()
+                with tmp:
+                    repo = RunRepository.open(run)
+                    try:
+                        repo.upsert_resolve_result("r1", {
+                            "ref_id": "r1", "status": "resolved",
+                            "via": "europepmc", "fulltext_exists": False,
+                            "reference_status_tag": "confirmed",
+                            "fabrication_risk": "low", "tag_reason": "fixture",
+                        })
+                    finally:
+                        repo.close()
+                    stored_ref = {"id": "r1", "ref_number": 1}
+                    sources.store_text(
+                        run, stored_ref, "abstract", "crossref",
+                        "Example paper. The whole conference abstract. " * 10,
+                        library_ref=stored_ref,
+                    )
+                    with mock.patch.object(
+                        fetch_phase, "_auto_fetch_fulltexts",
+                        lambda st, need, refs, *, resolve_fetch_context=None: [],
+                    ):
+                        driver.phase_fetch({
+                            "run_dir": run, "accuracy": accuracy,
+                            "fetch_paused": False, "challenge_mode": "off",
+                        })
+                    repo = RunRepository.open(run)
+                    try:
+                        self.assertEqual(
+                            [task.task_id for task in repo.list_tasks(slot="fetch")], tasks,
+                        )
+                    finally:
+                        repo.close()
+
+    def test_resume_retires_the_request_for_a_full_text_that_does_not_exist(self):
+        from unittest import mock
+        from core.app import run as driver
+        from core.resolve import sources
+        from core.infra.db import RunRepository
+
+        tmp, run = self._make_fetch_run()
+        with tmp:
+            def resolved(via):
+                repo = RunRepository.open(run)
+                try:
+                    repo.upsert_resolve_result("r1", {
+                        "ref_id": "r1", "status": "resolved", "via": via,
+                        "fulltext_exists": False, "reference_status_tag": "confirmed",
+                        "fabrication_risk": "low", "tag_reason": "fixture",
+                    })
+                finally:
+                    repo.close()
+
+            def fetch(paused):
+                driver.phase_fetch({"run_dir": run, "accuracy": "maximum",
+                                    "fetch_paused": paused, "challenge_mode": "off"})
+                repo = RunRepository.open(run)
+                try:
+                    return [task.status for task in repo.list_tasks(slot="fetch")]
+                finally:
+                    repo.close()
+
+            stored_ref = {"id": "r1", "ref_number": 1}
+            sources.store_text(
+                run, stored_ref, "abstract", "crossref",
+                "Example paper. The whole conference abstract. " * 10,
+                library_ref=stored_ref,
+            )
+            with mock.patch.object(
+                fetch_phase, "_auto_fetch_fulltexts",
+                lambda st, need, refs, *, resolve_fetch_context=None: [],
+            ):
+                # "Located none" asks for the text; Europe PMC then settles it.
+                resolved("courtlistener")
+                self.assertEqual(fetch(False), ["pending"])
+                resolved("europepmc")
+                self.assertEqual(fetch(True), ["applied"])
+
+    def test_a_table_only_work_with_no_full_text_is_never_asked_for(self):
+        from unittest import mock
+        from core.app import run as driver
+        from core.resolve import sources
+        from core.infra.db import RunRepository
+
+        tmp, run = self._make_fetch_run()
+        with tmp:
+            stored_ref = {"id": "r1", "ref_number": 1, "title": "Example paper",
+                          "raw_entry": "Smith. Example. 2020."}
+            repo = RunRepository.open(run)
+            try:
+                repo.replace_parse_payload(
+                    claims=[], references=[stored_ref], citations=[],
+                    table_only_citations=[{"ref_id": "r1", "ref_number": 1, "marker_raw": "[1]",
+                                           "raw_entry": stored_ref["raw_entry"]}])
+                repo.upsert_resolve_result("r1", {
+                    "ref_id": "r1", "status": "resolved", "via": "europepmc",
+                    "fulltext_exists": False, "reference_status_tag": "confirmed",
+                    "fabrication_risk": "low", "tag_reason": "fixture",
+                })
+            finally:
+                repo.close()
+            sources.store_text(
+                run, stored_ref, "abstract", "crossref",
+                "Example paper. The whole conference abstract. " * 10,
+                library_ref=stored_ref,
+            )
+            with mock.patch.object(
+                fetch_phase, "_auto_fetch_fulltexts",
+                lambda st, need, refs, *, resolve_fetch_context=None: [],
+            ):
+                driver.phase_fetch({"run_dir": run, "accuracy": "maximum",
+                                    "fetch_paused": False, "challenge_mode": "off"})
+            repo = RunRepository.open(run)
+            try:
+                self.assertEqual(repo.list_tasks(slot="fetch"), [])
+            finally:
+                repo.close()
+
+    def test_preprint_does_not_retire_the_version_of_record_task_under_maximum(self):
+        # G5: under maximum the FETCH task exists because the only full text is
+        # a preprint. Resuming without an answer must not retire it as covered.
+        from unittest import mock
+        from core.app import run as driver
+        from core.resolve import sources
+        from core.infra.db import RunRepository
+
+        for accuracy, expected in (("maximum", "pending"), ("standard", "applied")):
+            with self.subTest(accuracy=accuracy):
+                tmp, run = self._make_fetch_run()
+                with tmp:
+                    repo = RunRepository.open(run)
+                    try:
+                        repo.create_task(
+                            task_id="fetch:r1", slot="fetch", ref_id="r1",
+                            claim_id=None, scope=None,
+                            task_payload=self._fetch_task_payload(repo),
+                        )
+                        repo.upsert_resolve_result("r1", {
+                            "ref_id": "r1", "status": "resolved",
+                            "fulltext_exists": True,
+                            "reference_status_tag": "confirmed",
+                            "fabrication_risk": "low", "tag_reason": "fixture",
+                        })
+                    finally:
+                        repo.close()
+                    stored_ref = {"id": "r1", "ref_number": 1}
+                    sources.store_text(
+                        run, stored_ref, "fulltext", "unpaywall",
+                        "Preprint copy of the example paper. " * 30,
+                        content_version="preprint",
+                        library_ref=stored_ref,
+                    )
+                    with mock.patch.object(
+                        fetch_phase, "_auto_fetch_fulltexts",
+                        lambda st, need, refs, *, resolve_fetch_context=None: [],
+                    ):
+                        driver.phase_fetch({
+                            "run_dir": run, "accuracy": accuracy,
+                            "fetch_paused": True, "challenge_mode": "off",
+                        })
+                    repo = RunRepository.open(run)
+                    try:
+                        self.assertEqual(repo.get_task("fetch:r1").status, expected)
+                    finally:
+                        repo.close()
+
+    def test_an_automatically_stored_preprint_does_not_waive_the_record_task(self):
+        # G5: the automatic store of the preprint records a fetch_auto
+        # completion, which used to discharge the untouched FETCH task, so
+        # Fetch finished on the preprint under maximum.
+        from unittest import mock
+        from core.app import run as driver
+        import contextlib
+        import io
+        from core.app.fetch import replay as fetch_replay
+        from core.resolve import sources
+        from core.infra.db import RunRepository
+
+        tmp, run = self._make_fetch_run()
+        with tmp:
+            repo = RunRepository.open(run)
+            try:
+                repo.create_task(
+                    task_id="fetch:r1", slot="fetch", ref_id="r1",
+                    claim_id=None, scope=None,
+                    task_payload=self._fetch_task_payload(repo),
+                )
+                repo.upsert_resolve_result("r1", {
+                    "ref_id": "r1", "status": "resolved",
+                    "fulltext_exists": True,
+                    "reference_status_tag": "confirmed",
+                    "fabrication_risk": "low", "tag_reason": "fixture",
+                })
+            finally:
+                repo.close()
+            stored_ref = {"id": "r1", "ref_number": 1}
+            sources.store_text(
+                run, stored_ref, "fulltext", "unpaywall",
+                "Preprint copy of the example paper. " * 30,
+                content_version="preprint",
+                library_ref=stored_ref,
+            )
+            completion = fetch_replay._fetch_completion
+            with mock.patch.object(
+                fetch_phase, "_auto_fetch_fulltexts",
+                lambda st, need, refs, *, resolve_fetch_context=None: [],
+            ), mock.patch.object(
+                completion, "_validated_fetch_auto_completion_payloads",
+                return_value=({"r1": {"ref_id": "r1", "status": "stored"}}, {}),
+            ), mock.patch.object(
+                completion, "_stored_fetch_auto_payload_is_current", return_value=True,
+            ), mock.patch.object(
+                # A real automatic store leaves a fetch trace; the fixture has none.
+                fetch_phase, "_blocking_fetch_refs_without_trace", return_value=[],
+            ), contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = driver.phase_fetch({
+                    "run_dir": run, "accuracy": "maximum",
+                    "fetch_paused": True, "challenge_mode": "off",
+                })
+            self.assertEqual(rc, driver.ACTION_REQUIRED)
+            # Paused on the retrieval task itself, not on a later identity review.
+            self.assertIn("answer every pending FETCH task", out.getvalue())
+            repo = RunRepository.open(run)
+            try:
+                self.assertEqual(repo.get_task("fetch:r1").status, "pending")
+            finally:
+                repo.close()
+
     def test_phase_fetch_stays_paused_when_blocking_ref_has_no_trace(self):
         from core.app import run as driver
 
@@ -2542,6 +3710,40 @@ class TestFetchCompletionGate(unittest.TestCase):
         with tmp:
             rc = driver.phase_fetch({"run_dir": run, "accuracy": "standard", "fetch_paused": True})
             self.assertEqual(rc, driver.ACTION_REQUIRED)
+
+    def test_resuming_without_fetch_leaves_the_request_unanswered(self):
+        from core.app import run as driver
+        from core.infra.db import RunRepository
+        from core.infra.db.tasks.task_store import unanswered_fetch_refs
+
+        for declared_not_found, unanswered in ((False, ["r1"]), (True, [])):
+            with self.subTest(declared_not_found=declared_not_found):
+                tmp, run = self._make_fetch_run()
+                with tmp:
+                    repo = RunRepository.open(run)
+                    try:
+                        repo.create_task(
+                            task_id="fetch:r1", slot="fetch", ref_id="r1",
+                            task_payload=self._fetch_task_payload(repo),
+                        )
+                        if declared_not_found:
+                            repo.submit_task_answer(
+                                task_id="fetch:r1", actor_type="user",
+                                raw_payload={"found": False},
+                            )
+                            # As the resumed driver does before the phase runs.
+                            repo.mark_task_applied("fetch:r1")
+                    finally:
+                        repo.close()
+                    self.assertEqual(driver.phase_fetch({
+                        "run_dir": run, "accuracy": "standard", "no_fetch": True,
+                        "fetch_paused": True, "challenge_mode": "off",
+                    }), "gaps")
+                    repo = RunRepository.open(run)
+                    try:
+                        self.assertEqual(unanswered_fetch_refs(repo), unanswered)
+                    finally:
+                        repo.close()
 
     def test_phase_fetch_can_continue_after_explicit_not_found_answer(self):
         from core.app import run as driver
@@ -2567,6 +3769,24 @@ class TestFetchCompletionGate(unittest.TestCase):
             finally:
                 repo.close()
 
+            # S3: an answer recorded after the driver ingested answers (here:
+            # before any ingestion) was never read, so Fetch pauses instead of
+            # counting it as complete.
+            rc = driver.phase_fetch({"run_dir": run, "accuracy": "standard", "fetch_paused": True})
+            self.assertEqual(rc, driver.ACTION_REQUIRED)
+            repo = RunRepository.open(run)
+            try:
+                self.assertEqual(repo.get_task("fetch:r1").status, "answered")
+            finally:
+                repo.close()
+
+            # Once applied, as the resumed driver does before the phase runs,
+            # the explicit not-found answer lets Fetch continue.
+            repo = RunRepository.open(run)
+            try:
+                repo.mark_task_applied("fetch:r1")
+            finally:
+                repo.close()
             rc = driver.phase_fetch({"run_dir": run, "accuracy": "standard", "fetch_paused": True})
             self.assertEqual(rc, "gaps")
 
@@ -2576,8 +3796,8 @@ class TestFetchCompletionGate(unittest.TestCase):
         from core.infra.db import RunRepository
 
         tmp, run = self._make_fetch_run()
-        orig_auto_fetch = driver._auto_fetch_fulltexts
-        orig_auto_ocr = driver._auto_run_source_ocr
+        orig_auto_fetch = fetch_phase._auto_fetch_fulltexts
+        orig_auto_ocr = fetch_ocr._auto_run_source_ocr
         with tmp:
             repo = RunRepository.open(run)
             try:
@@ -2592,15 +3812,16 @@ class TestFetchCompletionGate(unittest.TestCase):
                 })
             finally:
                 repo.close()
+            stored_ref = {
+                "id": "r1",
+                "ref_number": 1,
+                "raw_entry": "Smith. Example. 2020.",
+                "title": "Example paper",
+                "source_type": "article",
+            }
             sources.store_text(
                 run,
-                {
-                    "id": "r1",
-                    "ref_number": 1,
-                    "raw_entry": "Smith. Example. 2020.",
-                    "title": "Example paper",
-                    "source_type": "article",
-                },
+                stored_ref,
                 "abstract",
                 "openalex",
                 "Stored abstract text with enough distinctive tokens.",
@@ -2608,10 +3829,13 @@ class TestFetchCompletionGate(unittest.TestCase):
                 mapping="tokens",
                 signal="tokens",
                 score=0.9,
+                library_ref=stored_ref,
             )
             try:
-                driver._auto_fetch_fulltexts = lambda st, need, refs: []
-                driver._auto_run_source_ocr = (
+                fetch_phase._auto_fetch_fulltexts = (
+                    lambda st, need, refs, *, resolve_fetch_context=None: []
+                )
+                fetch_ocr._auto_run_source_ocr = (
                     lambda st, refs, accuracy="standard": {
                         "attempted": 0,
                         "stored": 0,
@@ -2628,8 +3852,8 @@ class TestFetchCompletionGate(unittest.TestCase):
                 })
                 self.assertEqual(rc, driver.ACTION_REQUIRED)
             finally:
-                driver._auto_fetch_fulltexts = orig_auto_fetch
-                driver._auto_run_source_ocr = orig_auto_ocr
+                fetch_phase._auto_fetch_fulltexts = orig_auto_fetch
+                fetch_ocr._auto_run_source_ocr = orig_auto_ocr
 
             repo = RunRepository.open(run)
             try:
@@ -2646,7 +3870,7 @@ class TestFetchCompletionGate(unittest.TestCase):
         from core.infra.db import RunRepository
 
         tmp, run = self._make_fetch_run()
-        orig_auto_fetch = driver._auto_fetch_fulltexts
+        orig_auto_fetch = fetch_phase._auto_fetch_fulltexts
         orig_ocr = ocr_mod.ocr_pdf
         with tmp:
             repo = RunRepository.open(run)
@@ -2691,7 +3915,9 @@ class TestFetchCompletionGate(unittest.TestCase):
             )
 
             try:
-                driver._auto_fetch_fulltexts = lambda st, need, refs: []
+                fetch_phase._auto_fetch_fulltexts = (
+                    lambda st, need, refs, *, resolve_fetch_context=None: []
+                )
                 # A real scan carries its own title in the front matter: the
                 # automatic-OCR identity probe now corroborates the scan against the
                 # reference before promoting it to full text, so generic filler
@@ -2713,7 +3939,7 @@ class TestFetchCompletionGate(unittest.TestCase):
                 })
                 self.assertEqual(rc, "gaps")
             finally:
-                driver._auto_fetch_fulltexts = orig_auto_fetch
+                fetch_phase._auto_fetch_fulltexts = orig_auto_fetch
                 ocr_mod.ocr_pdf = orig_ocr
 
             repo = RunRepository.open(run)
@@ -2741,12 +3967,14 @@ class TestFetchCompletionGate(unittest.TestCase):
                         reason="unreadable",
                         move=False,
                     )
+                    stored_ref = {"id": "r1", "ref_number": 1}
                     entry = sources.store_text(
                         run,
-                        {"id": "r1", "ref_number": 1},
+                        stored_ref,
                         "fulltext",
                         "user",
                         "Alternative text recorded before the file was damaged.",
+                        library_ref=stored_ref,
                     )
                     alternative = os.path.join(run, "sources", entry["stored_as"])
                     if damage == "missing":
@@ -2762,10 +3990,128 @@ class TestFetchCompletionGate(unittest.TestCase):
                         markdown,
                     )
                     self.assertIn(
-                        f"(no alternative text — OCR pending, run `{run_prefix()} ocr`)",
+                        "(no alternative text — OCR pending, run the `ocr` command)",
                         markdown,
                     )
                     self.assertNotIn("fulltext (user) ✓ — used", markdown)
+
+    def test_tier_progression_names_the_fulltext_verify_selects(self):
+        # G4: with two stored full texts the report's tier progression must
+        # name the one best_for (and therefore Verify) selects.
+        import core.report as report
+        from core.resolve import sources
+
+        tmp, run = self._make_fetch_run()
+        with tmp:
+            for origin in ("user", "webfetch"):
+                stored_ref = {"id": "r1", "ref_number": 1}
+                sources.store_text(
+                    run, stored_ref, "fulltext", origin,
+                    f"Full text recorded from {origin}. " * 20,
+                    library_ref=stored_ref,
+                )
+            selected = sources.best_for(sources.load_manifest(run), "r1")
+            markdown, _summary = report.render(run)
+            progression = [
+                line for line in markdown.splitlines() if "Tier progression" in line
+            ]
+            self.assertEqual(len(progression), 1, progression)
+            # No pair was judged here, so the marker is "available, not judged";
+            # the point is that the selected origin is the one named.
+            self.assertIn(f"fulltext ({selected['origin']}) ✓", progression[0])
+
+
+class TestHardIdentifierReport(unittest.TestCase):
+    def test_markdown_category_and_source_label_use_the_original_declared_identifier(self):
+        import core.report as report
+        from core.infra.db import RunRepository
+
+        adjudication = {
+            "rule_version": "bibliographic-adjudication/v3",
+            "outcome": "identified_with_errors",
+            "identity_status": "identified_with_errors",
+            "check_status": "complete",
+            "correction_status": "identified",
+            "refutations": [{
+                "kind": "identifier_not_found",
+                "field": "doi",
+                "cited_value": "10.5555/cited-original",
+                "observed_value": None,
+                "source": "crossref+doi.org",
+                "basis": "the declared DOI did not identify a work",
+            }],
+        }
+        evidence_profile = {
+            "has_identifier": True,
+            "has_searchable_title": True,
+            "has_author": True,
+            "has_year": True,
+            "has_venue": False,
+            "source_kind": "article_like",
+            "source_type_confidence": "high",
+            "source_type_evidence": [],
+            "indexability": "high",
+            "checks_completed": ["crossref", "doi.org"],
+            "minimum_checks_completed": True,
+            "best_candidate": None,
+            "resolution_basis": "doi",
+            "existence_confidence": "high",
+            "title_overlap": 1.0,
+            "metadata_match": None,
+            "identifier_fallback": None,
+            "synthetic_reference_risk": {
+                "score": 1, "band": "low", "signals": ["complete_core_bibliography"],
+            },
+            "bibliographic_adjudication": adjudication,
+        }
+        with tempfile.TemporaryDirectory() as run:
+            repo = RunRepository.create(
+                run,
+                run_id="run-hard-identifier",
+                input_path="C:\\paper.pdf",
+                input_sha256="abc123",
+                accuracy="standard",
+                style=None,
+                model_id=None,
+                http_profile="default",
+                challenge_mode="off",
+                fixture_fingerprint="fixture-1",
+            )
+            try:
+                repo.replace_parse_payload(
+                    claims=[],
+                    references=stored_references([{
+                        "id": "r1", "ref_number": 1,
+                        "raw_entry": "Author. Example article. DOI: 10.5555/cited-original.",
+                        "source_type": "article", "source_kind": "article_like",
+                        "title": "Example article", "authors": ["Author"], "year": 2020,
+                        "doi": "10.5555/cited-original",
+                    }]),
+                    citations=[],
+                )
+                repo.upsert_resolve_result("r1", {
+                    "status": "not_found",
+                    "evidence_profile": evidence_profile,
+                })
+            finally:
+                repo.close()
+
+            markdown, summary = report.render(run)
+
+        self.assertIn("Hard identifier errors", markdown)
+        self.assertIn("bibliographic review label: **Hard identifier error**", markdown)
+        label_line = next(
+            line for line in markdown.splitlines()
+            if "bibliographic review label: **Hard identifier error**" in line
+        )
+        self.assertIn("`DOI` `10.5555/cited-original`", label_line)
+        self.assertIn("— not found", label_line)
+        self.assertIn("crossref+doi.org", label_line)
+        self.assertIn("the declared DOI did not identify a work", label_line)
+        self.assertEqual(summary["references_identifier_errors"], 1)
+        self.assertEqual(summary["references_identifier_error_numbers"], [1])
+        self.assertEqual(summary["references_not_found"], 1)
+        self.assertEqual(summary["references_resolved"], 0)
 
 
 class TestTerminalHealthDimensions(unittest.TestCase):

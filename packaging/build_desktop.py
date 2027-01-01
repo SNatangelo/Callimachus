@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path, PureWindowsPath
 
 import importlib.util
@@ -34,8 +35,17 @@ bind_frozen_audit = _dependency_audit.bind_frozen_audit
 run_prebuild_audit = _dependency_audit.run_prebuild_audit
 current_source_revision = _dependency_audit._revision
 
-
 ROOT = Path(__file__).resolve().parents[1]
+# By path for the same reason: the build does not import the application.
+_manifest_spec = importlib.util.spec_from_file_location(
+    "_callimachus_pdf_manifest",
+    ROOT / "core" / "fetch" / "extraction" / "source_pdf_manifest.py",
+)
+if _manifest_spec is None or _manifest_spec.loader is None:
+    raise RuntimeError("the PDF extraction manifest module is missing")
+_pdf_manifest = importlib.util.module_from_spec(_manifest_spec)
+_manifest_spec.loader.exec_module(_pdf_manifest)
+
 BUILD_ROOT = ROOT / "build" / "desktop"
 DISCOVERED_PACKAGES = (
     "core.parse.citation_schemes",
@@ -45,13 +55,17 @@ DISCOVERED_PACKAGES = (
     "core.resolve.providers",
     "core.fetch.fallbacks.fetch_modes",
     "core.fetch.http_profiles",
-    "core.verify.researchers",
     "core.style",
 )
 KEYRING_BACKENDS = {
     "win32": "keyring.backends.Windows",
     "darwin": "keyring.backends.macOS",
     "linux": "keyring.backends.SecretService",
+}
+CREDENTIAL_ADAPTERS = {
+    "win32": "core.infra.platforms.credentials.windows",
+    "darwin": "core.infra.platforms.credentials.macos.backend",
+    "linux": "core.infra.platforms.credentials.linux",
 }
 
 
@@ -66,12 +80,42 @@ def _stage_settings_defaults() -> Path:
     return destination
 
 
+def _stage_github_release_marker() -> Path | None:
+    """Stage the positive distribution marker only for an opted-in release build."""
+    if os.environ.get("CALLIMACHUS_GITHUB_RELEASE") != "1":
+        return None
+    marker = BUILD_ROOT / "GITHUB-RELEASE"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("Callimachus GitHub release distribution\n", encoding="utf-8")
+    return marker
+
+
+def _stage_pdf_manifest() -> Path:
+    """Record the PDF extraction code that the frozen app cannot read back."""
+    destination = BUILD_ROOT / _pdf_manifest.MANIFEST_NAME
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(_pdf_manifest.build_manifest(ROOT / "core"), sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return destination
+
+
 def _keyring_backend_module() -> str:
     try:
         return KEYRING_BACKENDS[sys.platform]
     except KeyError as exc:
         raise RuntimeError(
             f"desktop keyring backend is unsupported on {sys.platform}"
+        ) from exc
+
+
+def _credential_adapter_module() -> str:
+    try:
+        return CREDENTIAL_ADAPTERS[sys.platform]
+    except KeyError as exc:
+        raise RuntimeError(
+            f"desktop credential adapter is unsupported on {sys.platform}"
         ) from exc
 
 
@@ -111,13 +155,42 @@ def _dispatch_modules() -> tuple[str, ...]:
     return tuple(sorted(set(modules)))
 
 
-def _metadata() -> Path:
+def _imported_by_name_modules() -> tuple[str, ...]:
+    """Collect import_module("core...") targets, which PyInstaller cannot follow."""
+    modules: set[str] = set()
+    for source in (ROOT / "run.py", *(ROOT / "core").rglob("*.py")):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8-sig"))):
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            function = node.func
+            name = getattr(function, "attr", getattr(function, "id", None))
+            target = node.args[0]
+            if name not in {"import_module", "__import__"} or not (
+                isinstance(target, ast.Constant) and str(target.value).startswith("core.")
+            ):
+                continue
+            path = ROOT.joinpath(*target.value.split("."))
+            if not (path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()):
+                raise RuntimeError(
+                    f"module imported by name is missing: {target.value} "
+                    f"({source.relative_to(ROOT).as_posix()}:{node.lineno})"
+                )
+            modules.add(target.value)
+    return tuple(sorted(modules))
+
+
+def _version() -> str:
     try:
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise RuntimeError("a non-empty VERSION file is required to build a release") from exc
     if not version:
         raise RuntimeError("a non-empty VERSION file is required to build a release")
+    return version
+
+
+def _metadata() -> Path:
+    version = _version()
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5,
     ).strip()
@@ -157,7 +230,7 @@ def _macos_signing_identity() -> str | None:
 
 
 def _finalize_macos_bundle() -> None:
-    """Set the supported macOS release and reseal the completed app bundle."""
+    """Set the app version and supported macOS release, then reseal the completed app bundle."""
     if sys.platform != "darwin":
         return
     identity = _macos_signing_identity()
@@ -171,33 +244,21 @@ def _finalize_macos_bundle() -> None:
     if not isinstance(info, dict):
         raise RuntimeError(f"macOS application metadata is not a dictionary: {info_plist}")
     info["LSMinimumSystemVersion"] = "14.4"
+    # PyInstaller writes 0.0.0 for a bundle built without a spec file.
+    info["CFBundleShortVersionString"] = info["CFBundleVersion"] = _version()
     with info_plist.open("wb") as destination:
         plistlib.dump(info, destination, fmt=plistlib.FMT_XML, sort_keys=False)
-    # V8 in Playwright's Node needs executable memory under hardened runtime.
-    # Keep these exceptions on Node, never on the main application or Qt.
-    node = app_bundle / "Contents" / "Frameworks" / "playwright" / "driver" / "node"
-    if not node.is_file() or not node.resolve().is_relative_to(app_bundle.resolve()):
-        raise RuntimeError("the bundled Playwright Node runtime is missing or escapes the app")
-    subprocess.run(
-        [
-            "codesign", "--force", "--sign", identity or "-",
-            "--options", "runtime", "--timestamp=none",
-            "--entitlements", str(ROOT / "packaging" / "assets" / "macos-playwright-node.entitlements.plist"),
-            str(node),
-        ],
-        check=True, timeout=120,
-    )
     subprocess.run(
         [
             "codesign", "--force", "--sign", identity or "-",
             "--preserve-metadata=identifier,entitlements,flags",
             str(app_bundle),
         ],
-        check=True, timeout=120,
+        check=True, timeout=600,
     )
     subprocess.run(
         ["codesign", "--verify", "--deep", "--strict", str(app_bundle)],
-        check=True, timeout=120,
+        check=True, timeout=600,
     )
 
 
@@ -208,7 +269,7 @@ def _finalize_linux_bundle() -> None:
     bundle = BUILD_ROOT / "dist" / "Callimachus"
     executable = bundle / "Callimachus"
     internal_executable = bundle / "Callimachus.bin"
-    launcher_source = ROOT / "packaging" / "linux-launcher.sh"
+    launcher_source = ROOT / "packaging" / "linux" / "launcher.sh"
     if not executable.is_file():
         raise RuntimeError(f"Linux application executable is missing: {executable}")
     if internal_executable.exists():
@@ -229,6 +290,7 @@ def build_arguments() -> list[str]:
     if notices_path.exists():
         shutil.rmtree(notices_path)
     notices = collect(notices_path)
+    github_release_marker = _stage_github_release_marker()
     data = [
         (_stage_settings_defaults(), "."),
         (ROOT / "DEPLOYMENT.md", "."),
@@ -239,19 +301,24 @@ def build_arguments() -> list[str]:
         (ROOT / "docs" / "user", "docs/user"),
         (ROOT / "docs" / "legal", "docs/legal"),
         (ROOT / "docs" / "deployment", "docs/deployment"),
-        (ROOT / "docs" / "architecture", "docs/architecture"),
         (ROOT / "core" / "parse" / "parsers.json", "core/parse"),
         (ROOT / "core" / "parse" / "config", "core/parse/config"),
+        (ROOT / "core" / "fetch" / "config", "core/fetch/config"),
         (ROOT / "core" / "resolve" / "providers.json", "core/resolve"),
         (ROOT / "core" / "resolve" / "providers" / "publisher_routes.json", "core/resolve/providers"),
         (ROOT / "core" / "resolve" / "providers" / "config", "core/resolve/providers/config"),
         (ROOT / "core" / "verify" / "claim_evidence" / "contracts" / "prompts",
          "core/verify/claim_evidence/contracts/prompts"),
         (ROOT / "core" / "gui" / "assets", "core/gui/assets"),
+        (ROOT / "core" / "report" / "config", "core/report/config"),
         (ROOT / "core" / "report" / "human" / "assets", "core/report/human/assets"),
+        (ROOT / "extensions" / "callimachus", "extensions/callimachus"),
         (metadata, "."),
+        (_stage_pdf_manifest(), "."),
         (notices, "THIRD-PARTY-NOTICES"),
     ]
+    if github_release_marker is not None:
+        data.append((github_release_marker, "."))
     for source, _ in data:
         if not source.exists():
             raise RuntimeError(f"required release resource is missing: {source}")
@@ -265,16 +332,19 @@ def build_arguments() -> list[str]:
         "--exclude-module", "_tkinter",
         "--exclude-module", "keyrings.alt",
         "--copy-metadata", "keyring",
+        "--copy-metadata", "lingua-language-detector",
         "--collect-all", "rapidocr",
         "--collect-all", "pypdfium2",
         "--collect-all", "onnxruntime",
-        "--collect-all", "playwright",
         "--collect-all", "bm25s",
     ]
-    for module in _dispatch_modules():
-        arguments.extend(("--hidden-import", module))
-    arguments.extend(("--hidden-import", _keyring_backend_module()))
-    for module in _discovered_modules():
+    for module in dict.fromkeys((
+        *_dispatch_modules(),
+        _keyring_backend_module(),
+        _credential_adapter_module(),
+        *_discovered_modules(),
+        *_imported_by_name_modules(),
+    )):
         arguments.extend(("--hidden-import", module))
     for source, destination in data:
         arguments.extend(("--add-data", f"{source}{os.pathsep}{destination}"))
@@ -298,6 +368,82 @@ def build_arguments() -> list[str]:
         arguments.extend(("--windowed", "--icon", str(icon)))
     arguments.append(str(ROOT / "run.py"))
     return arguments
+
+
+def _collected_files(name: str) -> dict[str, tuple[str, str]]:
+    """Read PyInstaller's list of the files it put beside one executable."""
+    folder = BUILD_ROOT / "work" / name
+    lists = sorted(folder.glob("COLLECT-*.toc"))
+    if len(lists) != 1:
+        raise RuntimeError(f"expected one collected file list in {folder}, found {len(lists)}")
+    files: dict[str, tuple[str, str]] = {}
+    for collection in ast.literal_eval(lists[0].read_text(encoding="utf-8")):
+        if isinstance(collection, list):
+            for bundled_name, source, kind in collection:
+                files[bundled_name] = (source, kind)
+    if not files:
+        raise RuntimeError(f"the collected file list is empty: {lists[0]}")
+    return files
+
+
+def _archive_contents(path: str) -> dict[str, tuple[int, int]]:
+    with zipfile.ZipFile(path) as archive:
+        return {item.filename: (item.file_size, item.CRC) for item in archive.infolist()}
+
+
+def _require_shared_runtime() -> None:
+    """Stop unless the desktop already ships every file the browser host needs.
+
+    Both executables read one `_internal` folder (`Contents/Frameworks` on
+    macOS), so a file only the host collects would be missing at run time.
+    """
+    desktop = _collected_files("Callimachus")
+    for name, (source, kind) in _collected_files("CallimachusBrowserHost").items():
+        if kind == "EXECUTABLE":
+            continue
+        shared = desktop.get(name)
+        if shared == (source, kind):
+            continue
+        # Each build writes its own copy of Python's start-up modules.
+        if (name == "base_library.zip" and shared is not None
+                and _archive_contents(source) == _archive_contents(shared[0])):
+            continue
+        raise RuntimeError(f"native messaging host needs a file the desktop does not ship: {name}")
+
+
+def _build_browser_host(run, desktop_arguments: list[str]) -> None:
+    """Add a console host; the Windows GUI bootloader has no protocol stdio.
+
+    Only its executable ships. It sits beside the desktop executable and uses
+    the same libraries.
+    """
+    arguments = list(desktop_arguments)
+    arguments[arguments.index("--name") + 1] = "CallimachusBrowserHost"
+    host_dist = BUILD_ROOT / "native-host-dist"
+    arguments[arguments.index("--distpath") + 1] = str(host_dist)
+    for flag, arity in (("--windowed", 0), ("--osx-bundle-identifier", 1), ("--icon", 1)):
+        if flag in arguments:
+            index = arguments.index(flag)
+            del arguments[index:index + 1 + arity]
+    arguments.insert(0, "--console")
+    arguments[-1] = str(ROOT / "packaging" / "browser_native_host.py")
+    run(arguments)
+    executable = "CallimachusBrowserHost.exe" if sys.platform == "win32" else "CallimachusBrowserHost"
+    source = host_dist / "CallimachusBrowserHost" / executable
+    if not source.is_file():
+        raise RuntimeError("native messaging console host is missing")
+    _require_shared_runtime()
+    application = (
+        BUILD_ROOT / "dist" / "Callimachus.app" / "Contents" / "MacOS"
+        if sys.platform == "darwin"
+        else BUILD_ROOT / "dist" / "Callimachus"
+    )
+    if not application.is_dir():
+        raise RuntimeError(f"desktop application folder is missing: {application}")
+    destination = application / executable
+    if destination.exists():
+        raise RuntimeError("native messaging host destination already exists")
+    shutil.copy2(source, destination)
 
 
 def _externalize_windows_runtime(analysis_toc: Path) -> frozenset[str]:
@@ -349,14 +495,15 @@ def main() -> None:
                          Path(windows_root) / "System32", Path(windows_root)]
             os.environ["PATH"] = os.pathsep.join(dict.fromkeys(map(str, locations)))
         run(arguments)
+        analysis_toc = BUILD_ROOT / "work" / "Callimachus" / "Analysis-00.toc"
+        external_binaries = _externalize_windows_runtime(analysis_toc)
+        _build_browser_host(run, arguments)
     finally:
         if previous_path is None:
             os.environ.pop("PATH", None)
         else:
             os.environ["PATH"] = previous_path
     notices = BUILD_ROOT / "THIRD-PARTY-NOTICES"
-    analysis_toc = BUILD_ROOT / "work" / "Callimachus" / "Analysis-00.toc"
-    external_binaries = _externalize_windows_runtime(analysis_toc)
     add_native_notices(notices, analysis_toc, external_binaries)
     add_qt_attributions(notices, analysis_toc)
     verify_notice_inventory(notices)

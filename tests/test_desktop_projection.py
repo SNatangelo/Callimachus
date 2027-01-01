@@ -18,6 +18,7 @@ from core.app.desktop import (
     discover_run_briefs,
     discover_run_summaries,
     load_cache_inventory,
+    load_claim_results,
     load_latest_run_brief,
     load_run_brief,
     load_run_overview,
@@ -30,10 +31,7 @@ import core.app.desktop as desktop_projection
 from core.fetch.storage import content_store
 from core.infra.db.repository import RunRepository
 from core.parse.parsing_common import _make_reference
-from core.verify.claim_evidence.contracts.jury1_flow import (
-    JURY1_PROMPT_SPEC,
-    JURY1_SYSTEM_PROMPT,
-)
+from core.verify.claim_evidence.contracts.jury1_flow import JURY1_SYSTEM_PROMPT
 from core.verify.claim_evidence.contracts.jury2 import JURY2_SYSTEM_PROMPT
 from core.verify.claim_evidence.domain.fingerprint import (
     FINGERPRINT_VERSION_V2,
@@ -51,6 +49,216 @@ def _repo(path, name="run"):
     )
 
 
+def test_claim_results_follow_effective_citation_and_identity_overlays(tmp_path):
+    repo = _repo(tmp_path, "effective-claim-results")
+    repo.replace_parse_payload(
+        claims=[
+            {
+                "claim_id": "c1", "sentence": "A corrected citation claim.",
+                "marker_numbers": [2],
+            },
+            {
+                "claim_id": "c2", "sentence": "A split-footnote claim.",
+                "marker_numbers": [1],
+            },
+        ],
+        references=[{
+            "ref_id": "r1", "ref_number": 1,
+            "raw_entry": "Original source title (2020).",
+            "title": "Original source title",
+        }, {
+            "ref_id": "footnote-parent", "ref_number": 2,
+            "raw_entry": "Combined manual footnote sources.",
+        }],
+        citations=[
+            {
+                "claim_id": "c1", "marker_raw": "(Corrected source, 2020)",
+                "candidate_ref_ids": ["r1"],
+            },
+            {"claim_id": "c2", "ref_id": "footnote-parent", "ref_number": 2},
+        ],
+        footnote_notes=[{
+            "note_id": "split-note", "manuscript_id": "m", "note_number": 1,
+            "raw_note": (
+                "First manual source title (2020). "
+                "Second manual source title (2021)."
+            ),
+            "extraction_status": "ambiguous",
+        }],
+        footnote_note_sources=[],
+        claim_footnotes=[{"claim_id": "c2", "note_id": "split-note"}],
+        footnote_note_parents=[{
+            "note_id": "split-note", "ref_id": "footnote-parent",
+        }],
+    )
+    occurrence = repo.parse_payload()["ambiguities"][0]["occurrence_id"]
+    repo.create_manual_parse_review(
+        task_id="citation-review", review_kind="citation_reference_review",
+        target_id=occurrence,
+        candidates=[{"id": "r1", "origin": "parser", "score": 0.9}],
+        instructions="Confirm the cited reference.",
+    )
+    target_hash = repo.get_task("citation-review").task_payload["target_sha256"]
+    answer_id = "citation-answer"
+    repo.submit_task_answer_with_provenance(
+        task_id="citation-review", actor_type="user", answer_id=answer_id,
+        raw_payload={
+            "action": "select_reference", "target_sha256": target_hash,
+            "ref_id": "r1",
+        },
+        provenance={
+            "answer_id": answer_id, "producer_class": "operator",
+            "producer_identity": "local-operator", "authenticated_uid": 1000,
+            "ingress_kind": "controlled_metadata",
+            "admitted_at": "2026-09-06T12:00:00+00:00", "file_count": 0,
+            "authority_id": "local-unattested",
+        },
+        files=[], expected_assurance=repo.get_execution_assurance(),
+    )
+    repo.apply_manual_parse_review("citation-review")
+
+    repo.create_manual_parse_review(
+        task_id="identity-review", review_kind="reference_identity_review",
+        target_id="r1", instructions="Correct the source identity.",
+    )
+    identity_hash = repo.get_task("identity-review").task_payload["target_sha256"]
+    repo.submit_task_answer(
+        task_id="identity-review", actor_type="user",
+        raw_payload={
+            "action": "correct_identity", "target_sha256": identity_hash,
+            "reason": "publisher record", "title": "Canonical source title",
+            "doi": "10.1/canonical",
+        },
+    )
+    repo.apply_manual_parse_review("identity-review")
+
+    repo.create_manual_parse_review(
+        task_id="split-review", review_kind="footnote_source_review",
+        target_id="split-note", instructions="Split the two cited sources.",
+    )
+    split_hash = repo.get_task("split-review").task_payload["target_sha256"]
+    repo.submit_task_answer(
+        task_id="split-review", actor_type="user",
+        raw_payload={
+            "action": "split_sources", "target_sha256": split_hash,
+            "reason": "The note names two distinct works.",
+            "source_texts": [
+                "First manual source title (2020).",
+                "Second manual source title (2021).",
+            ],
+        },
+    )
+    repo.apply_manual_parse_review("split-review")
+
+    raw_citations = repo.list_citations()
+    assert [(item.claim_id, item.ref_id) for item in raw_citations] == [
+        ("c2", "footnote-parent"),
+    ]
+    effective = repo.effective_parse_payload()
+    assert ("c1", "r1") in {
+        (item["claim_id"], item["ref_id"]) for item in effective["citations"]
+    }
+    effective_references = {
+        item["id"]: item for item in effective["references"]
+    }
+    assert effective_references["r1"]["title"] == "Canonical source title"
+    child_refs = [
+        item for item in effective["references"]
+        if item.get("_manual_parse", {}).get("original_ref_id") == "footnote-parent"
+    ]
+    assert len(child_refs) == 2
+    child = child_refs[0]
+    child_text = "Verified full text for the first manual split source."
+    source_path = tmp_path / "sources" / "first-manual-child.txt"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_text(child_text, encoding="utf-8")
+    repo.store_source_text(
+        source_text_id="first-manual-child-text", ref_id=child["id"],
+        identity_key="manual-child-source", tier="fulltext", origin="fixture",
+        stored_path="sources/first-manual-child.txt",
+        sha256=hashlib.sha256(child_text.encode("utf-8")).hexdigest(),
+        char_count=len(child_text),
+    )
+    repo.close()
+
+    result = load_claim_results(str(tmp_path))
+    claims = {row["claim"]["id"]: row for row in result["claims"]}
+    attributed_claim = claims["c1"]
+    assert attributed_claim["citations"][0]["provenance"] == "manual_citation_attribution"
+    assert attributed_claim["citations"][0]["ref_id"] == "r1"
+    assert attributed_claim["pair_results"][0]["source_title"] == "Canonical source title"
+
+    split_claim = claims["c2"]
+    assert {item["ref_id"] for item in split_claim["citations"]} == {
+        item["id"] for item in child_refs
+    }
+    child_pair = next(
+        pair for pair in split_claim["pair_results"]
+        if pair["ref_id"] == child["id"]
+    )
+    assert child_pair["source_title"] == "First manual source title (2020)."
+    assert child_pair["current_text_availability"] == "fulltext"
+
+
+def test_claim_results_keep_unresolved_source_correction_separate_from_pairs(tmp_path):
+    repo = _repo(tmp_path, "unresolved-claim-correction")
+    repo.replace_parse_payload(
+        claims=[{
+            "claim_id": "c1",
+            "sentence": "The cited result is supported by two references [1, 2].",
+            "marker_raw": "[1]",
+            "marker_numbers": [1, 2],
+        }],
+        references=[{
+            "ref_id": "ref-parent", "ref_number": 1,
+            "raw_entry": "Aggregated OCR entry: Smith J. Trial. 2020. Jones J. Survey. 2021.",
+        }, {
+            "ref_id": "ref-other", "ref_number": 2,
+            "raw_entry": "Independent source supporting the same claim.",
+            "title": "Independent supporting source",
+        }],
+        citations=[{
+            "claim_id": "c1", "ref_id": "ref-parent", "ref_number": 1,
+            "marker_raw": "[1]",
+        }, {
+            "claim_id": "c1", "ref_id": "ref-other", "ref_number": 2,
+            "marker_raw": "[2]",
+        }],
+    )
+    target = repo.source_correction_target("ref-parent")
+    request = repo.create_source_correction_request(
+        target_ref_id=target["target_ref_id"],
+        base_sha256=target["base_sha256"],
+        source_texts=[
+            "Smith J. Trial. 2020.",
+            "Jones J. Survey. 2021.",
+        ],
+        attributions=None,
+        origin_kind="source_inventory",
+        channel_id="f" * 64,
+        producer_class="local_operator_unattested",
+        producer_identity="desktop-projection-test",
+    )
+    correction = repo.apply_source_correction_request(request["request_id"])
+    _append_accepted_pair(repo, claim_id="c1", ref_id="ref-other")
+    repo.close()
+
+    result = load_claim_results(str(tmp_path))
+    assert result["orphan_citations"] == 0
+    claim = result["claims"][0]
+    assert [pair["ref_id"] for pair in claim["pair_results"]] == ["ref-other"]
+    assert [citation["ref_id"] for citation in claim["citations"]] == ["ref-other"]
+    assert claim["source_correction_unresolved"] == [{
+        "correction_id": correction["correction_id"],
+        "occurrence_id": target["occurrences"][0]["occurrence_id"],
+        "claim_id": "c1",
+        "role": "claim_citation",
+        "marker_raw": "[1]",
+        "status": "needs_confirmation",
+        "candidate_ref_ids": correction["child_ref_ids"],
+    }]
+
+
 def _ledger_hash(label: str) -> str:
     return hashlib.sha256(label.encode("utf-8")).hexdigest()
 
@@ -61,9 +269,10 @@ def test_pair_activity_requires_a_started_live_dispatch_and_stays_scoped(tmp_pat
                "scope": "fulltext_complete", "status": "open"} for n in (1, 2)]
     try:
         for n in (1, 2):
+            repo.ensure_verification_pair(claim_id=f"c{n}", ref_id=f"r{n}", scope="fulltext_complete")
             request = {
                 "logical_request_id": f"q{n}", "claim_id": f"c{n}", "ref_id": f"r{n}",
-                "scope": "fulltext_complete", "candidate_cycle": 1, "stage": "support_gate",
+                "scope": "fulltext_complete", "candidate_cycle": 1, "stage": "explanation_evidence",
                 **{name: "a" * 64 for name in (
                     "payload_hash", "source_hash", "context_hash", "retrieval_hash",
                     "prompt_hash", "model_hash", "policy_hash",
@@ -114,6 +323,7 @@ def _append_accepted_pair(
     status: str = "accepted",
     candidate_id: str | None = None, candidate_cycle: int = 1,
     terminalize: bool = True, jury2_reason: str = "verified",
+    explanation_fields: dict | None = None, outcome: str = "supports",
 ) -> None:
     scope = "fulltext_complete"
     candidate_id = candidate_id or f"candidate-{ref_id}"
@@ -131,10 +341,8 @@ def _append_accepted_pair(
         "claim": f"Claim {ref_id}",
         "claim_context": "Manuscript context.",
         "citation_marker": "[1]",
-        "task": {
-            "task_id": "support_gate",
-            "instructions": JURY1_PROMPT_SPEC.task_prompt("support_gate"),
-        },
+        "task": {"task_id": "explanation_evidence", "instructions": "Explain."},
+        "determined_outcome": "supports",
     }
     origin = {
         "logical_request_id": f"request-{candidate_id}",
@@ -143,7 +351,7 @@ def _append_accepted_pair(
         "scope": scope,
         "candidate_id": None,
         "candidate_cycle": candidate_cycle,
-        "stage": "support_gate",
+        "stage": "explanation_evidence",
         "payload": origin_payload,
         "payload_hash": payload_fingerprint(
             origin_payload, version=FINGERPRINT_VERSION_V2,
@@ -160,7 +368,7 @@ def _append_accepted_pair(
     )
 
     record = {
-        "outcome": "supports",
+        "outcome": outcome,
         "explanation": "The source states the claim.",
         "evidence": [evidence_text],
         "outcome_fields": {
@@ -169,7 +377,6 @@ def _append_accepted_pair(
             "supported_part": f"Claim {ref_id}",
             "incompatible_proposition": None,
             "reason": None,
-            "provider_confidence": None,
         },
         "grounded": [{
             "text": evidence_text,
@@ -187,6 +394,8 @@ def _append_accepted_pair(
         "model_hash": model_hash,
         "policy_hash": policy_hash,
     }
+    if explanation_fields is not None:
+        record["explanation_fields"] = explanation_fields
     record["fingerprint"] = candidate_fingerprint(
         outcome=record["outcome"],
         evidence=tuple(record["evidence"]),
@@ -211,9 +420,9 @@ def _append_accepted_pair(
         record=record,
     )
     jury2_payload = {
-        "asserted_relation": "basis",
-        "passage_subject": "the source-backed claim",
-        "selected_passages": [{"span_id": f"span-{ref_id}", "text": evidence_text}],
+        "claim": "The manuscript claim [1].",
+        "citation_marker": "[1]",
+        "passages": [{"id": "p1", "text": evidence_text}],
     }
     jury2_request = {
         **origin,
@@ -243,8 +452,12 @@ def _append_accepted_pair(
             event_type="jury2_yes" if jury2_answer else "jury2_no",
             payload={
                 "answer": jury2_answer,
-            "reason": jury2_reason if jury2_answer else "not established",
-                "provider_confidence": None,
+                "passages": [{
+                    "id": "p1",
+                    "fits_claim": jury2_answer,
+                    "reason": jury2_reason if jury2_answer else "not established",
+                    "provider_confidence": None,
+                }],
                 "logical_request_id": jury2_request["logical_request_id"],
                 "jury2_payload_hash": jury2_request["payload_hash"],
             },
@@ -262,7 +475,7 @@ def _append_accepted_pair(
         ref_id=ref_id,
         scope=scope,
         status=status,
-        outcome="supports",
+        outcome=outcome,
         cause=resolution,
         call_id=candidate_id,
     )
@@ -301,7 +514,7 @@ def test_run_snapshot_and_history_are_read_only_and_isolate_corrupt_runs(tmp_pat
     good_summary = next(row for row in summaries if row.get("available"))
     bad_summary = next(row for row in summaries if not row.get("available"))
     assert good_summary["source_counts"] == {
-        "resolved": 0, "fulltext": 0, "abstract": 0, "none": 1,
+        "resolved": 0, "fulltext": 0, "abstract": 0, "none": 0, "unresolved": 1,
     }
     assert good_summary["verification_counts"] == {
         "total": 0, "open": 0, "outcomes": {},
@@ -338,6 +551,33 @@ def test_history_summary_projects_pending_parse_review_count(tmp_path):
     assert summary["run_status"] == "paused"
     assert summary["action_required"] is True
     assert summary["parse_review_pending"] == 1
+
+
+def test_source_page_and_snapshot_name_refs_with_pending_parse_review(tmp_path):
+    repo = _repo(tmp_path, "parse-review-refs")
+    try:
+        references = []
+        for number in (1, 2):
+            reference = _make_reference(number, f"Smith. Title {number}. Journal (2020).")
+            reference["id"] = f"r{number}"
+            references.append(reference)
+        repo.replace_parse_payload(claims=[], references=references, citations=[])
+        repo.create_manual_parse_review(
+            task_id="review-1", review_kind="reference_identity_review",
+            target_id="r2", instructions="Review the reference identity.",
+        )
+        repo.update_run_phase("parse")
+        repo.update_run_status("paused")
+    finally:
+        repo.close()
+
+    page = load_source_page(str(tmp_path), offset=0, limit=2)
+    snapshot = load_run_snapshot(str(tmp_path), include_fetch_attempts=False)
+
+    assert page["parse_review_ref_ids"] == ["r2"]
+    assert snapshot["parse_review_ref_ids"] == ["r2"]
+    assert snapshot["parse_review_pending"] == 1
+    assert load_source_page(str(tmp_path), offset=0, limit=1)["parse_review_ref_ids"] == []
 
 
 def test_history_classifies_only_explicit_schema_rejections(tmp_path, monkeypatch):
@@ -463,11 +703,11 @@ def test_phase_progress_uses_only_durable_phase_and_counts():
 
 def test_progress_counts_use_distinct_durable_fetch_conclusions_and_actual_pairs():
     repo = SimpleNamespace(
-        list_citations=lambda: [
-            SimpleNamespace(claim_id="c1", ref_id="r1"),
-            SimpleNamespace(claim_id="c1", ref_id="r1"),
-            SimpleNamespace(claim_id="c2", ref_id="r2"),
-        ],
+        effective_parse_payload=lambda: {"citations": [
+            {"claim_id": "c1", "ref_id": "r1"},
+            {"claim_id": "c1", "ref_id": "r1"},
+            {"claim_id": "c2", "ref_id": "r2"},
+        ]},
         list_integrity_unit_completions=lambda group: [
             {"unit_id": "r1", "payload": {"ref_id": "r1", "status": "not_found"}},
             {"unit_id": "r1#2", "payload": {"ref_id": "r1", "status": "stored"}},
@@ -720,9 +960,21 @@ def test_source_page_keeps_accepted_verdict_projection_scoped(tmp_path, monkeypa
         **expected,
         "claim_text": "Claim 1.",
         "citation_marker": "[1]",
+        "current_text_availability": "unknown",
+        "verification_basis": "full_text",
         "jury1_record": {
             "outcome": "supports",
             "explanation": "The source states the claim.",
+            "supported_content": "Claim r1",
+            "unsupported_content": None,
+            "incompatible_proposition": None,
+            "narrative_reason": None,
+            "citation_role": None,
+            "discrepancies": [],
+            "diagnostics_status": None,
+            "overclaim": False,
+            "non_decidable_reason": None,
+            "verification_basis": "full_text",
             "evidence": [{
                 "quotation": "Quoted source evidence.",
                 "source_text": "Quoted source evidence.",
@@ -730,7 +982,10 @@ def test_source_page_keeps_accepted_verdict_projection_scoped(tmp_path, monkeypa
                 "raw_end": len("Quoted source evidence."),
             }],
         },
-        "jury2_record": {"result": "accepted", "reason": "verified"},
+        "jury2_record": {
+            "result": "accepted", "reason": "p1: verified",
+            "passages": [{"id": "p1", "fits_claim": True, "reason": "verified"}],
+        },
     }]
     assert scoped_reads == [["r1"], ["r1"]]
 
@@ -774,11 +1029,17 @@ def test_latest_brief_uses_durable_update_time_without_loading_snapshot(tmp_path
     broken = root / "broken"
     broken.mkdir()
     (broken / "run.sqlite").write_text("not sqlite", encoding="utf-8")
-    closed = []
+    opened, closed = [], []
     original_close = RunRepository.close
+    original_open_readonly = RunRepository.open_readonly
+
+    def tracked_open_readonly(cls, run_dir):
+        repo = original_open_readonly(run_dir)
+        opened.append(repo)
+        return repo
 
     def tracked_close(repo):
-        closed.append(repo._run_dir)
+        closed.append(repo)
         original_close(repo)
 
     def unexpected_full_projection(*_args, **_kwargs):
@@ -792,6 +1053,7 @@ def test_latest_brief_uses_durable_update_time_without_loading_snapshot(tmp_path
         return original_list_pending_tasks(repo, slot=slot)
 
     monkeypatch.setattr(RunRepository, "close", tracked_close)
+    monkeypatch.setattr(RunRepository, "open_readonly", classmethod(tracked_open_readonly))
     monkeypatch.setattr(RunRepository, "list_pending_tasks", pending_tasks_for_latest)
     monkeypatch.setattr(desktop_projection, "build_source_inventory", unexpected_full_projection)
     monkeypatch.setattr(
@@ -814,9 +1076,11 @@ def test_latest_brief_uses_durable_update_time_without_loading_snapshot(tmp_path
     assert direct["completed"] is False
     assert direct["action_required"] is True
     assert direct["report_html_present"] is False
-    # Each discovery pass closes both valid handles and the failed corrupt
-    # handle; the direct brief read closes one additional valid handle.
-    assert len(closed) == 7
+    # Every successful selector/brief read closes its own handle; failed
+    # schema validation also closes the corrupt run's partially opened handle.
+    assert opened and all(sum(item is repo for item in closed) == 1 for repo in opened)
+    assert {repo._run_dir for repo in opened} == {str(older.resolve()), str(newer.resolve())}
+    assert any(repo._run_dir == str(broken.resolve()) for repo in closed)
 
 
 def test_source_detail_is_scoped_and_snapshot_can_omit_fetch_attempts(tmp_path, monkeypatch):
@@ -897,6 +1161,33 @@ def test_source_detail_is_scoped_and_snapshot_can_omit_fetch_attempts(tmp_path, 
     assert load_source_detail(str(tmp_path), "missing") is None
 
 
+def test_source_detail_reports_only_this_refs_pending_parse_review(tmp_path):
+    repo = _repo(tmp_path, "source-detail-parse-review")
+    try:
+        repo.replace_parse_payload(
+            claims=[],
+            references=[
+                {"ref_id": "r1", "ref_number": 1, "raw_entry": "First source (2020).",
+                 "title": "First source"},
+                {"ref_id": "r2", "ref_number": 2, "raw_entry": "Second source (2021).",
+                 "title": "Second source"},
+            ],
+            citations=[],
+        )
+        repo.create_manual_parse_review(
+            task_id="identity-review", review_kind="reference_identity_review",
+            target_id="r1", instructions="Correct the source identity.",
+        )
+    finally:
+        repo.close()
+
+    first = load_source_detail(str(tmp_path), "r1")
+    second = load_source_detail(str(tmp_path), "r2")
+
+    assert first["parse_review"] == [{"kind": "reference_identity_review"}]
+    assert second["parse_review"] == []
+
+
 def test_source_detail_keeps_open_and_jury2_off_pairs_honest(tmp_path):
     repo = _repo(tmp_path, "jury-status-detail")
     try:
@@ -937,18 +1228,23 @@ def test_source_detail_keeps_open_and_jury2_off_pairs_honest(tmp_path):
     assert open_detail is not None
     assert open_detail["verification_pairs"][0]["jury1_record"] is None
     assert open_detail["verification_pairs"][0]["jury2_record"] == {
-        "result": "pending", "reason": None,
+        "result": "pending", "reason": None, "passages": [],
     }
     assert off_detail is not None
     off_pair = off_detail["verification_pairs"][0]
     assert off_pair["jury1_record"]["outcome"] == "supports"
     assert off_pair["jury2_record"] == {
-        "result": "not_evaluated", "reason": None,
+        "result": "not_evaluated", "reason": None, "passages": [],
     }
     assert rejected_detail is not None
     rejected_pair = rejected_detail["verification_pairs"][0]
+    assert [detail["verification_pairs"][0]["accepted_despite_refusal"]
+            for detail in (open_detail, off_detail, rejected_detail)] == [False, False, True]
     assert rejected_pair["jury2_record"] == {
-        "result": "rejected", "reason": "not established",
+        "result": "rejected", "reason": "p1: not established",
+        "passages": [{
+            "id": "p1", "fits_claim": False, "reason": "not established",
+        }],
     }
 
 
@@ -982,4 +1278,413 @@ def test_source_detail_does_not_borrow_jury2_yes_from_another_candidate(tmp_path
     assert pair["terminal_cause"] == "jury2_accepted"
     assert pair["winner_call_id"] == "selected-winner"
     assert pair["jury1_record"]["explanation"] == "The source states the claim."
-    assert pair["jury2_record"] == {"result": "pending", "reason": None}
+    assert pair["jury1_record"]["citation_role"] is None
+    assert pair["jury1_record"]["discrepancies"] == []
+    assert pair["jury1_record"]["diagnostics_status"] is None
+    assert pair["jury2_record"] == {"result": "pending", "reason": None, "passages": []}
+
+
+def test_source_detail_carries_jury1_descriptive_diagnostics(tmp_path):
+    repo = _repo(tmp_path, "jury1-diagnostics-detail")
+    try:
+        reference = _make_reference(1, "Doe. Source. Journal (2020).")
+        reference["id"] = "r1"
+        repo.replace_parse_payload(
+            claims=[{"id": "c1", "sentence": "Claim one.", "marker_raw": "[1]"}],
+            references=[reference],
+            citations=[{"claim_id": "c1", "ref_id": "r1"}],
+        )
+        _append_accepted_pair(
+            repo, ref_id="r1", claim_id="c1",
+            explanation_fields={
+                "unsupported_content": None,
+                "narrative_reason": None,
+                "citation_role": "premise",
+            },
+        )
+    finally:
+        repo.close()
+
+    detail = load_source_detail(str(tmp_path), "r1")
+
+    assert detail is not None
+    record = detail["verification_pairs"][0]["jury1_record"]
+    assert record["citation_role"] == "premise"
+    assert record["discrepancies"] == []
+    assert record["diagnostics_status"] is None
+
+
+def test_source_detail_carries_the_overclaim_name_of_a_partial(tmp_path):
+    repo = _repo(tmp_path, "jury1-overclaim-detail")
+    try:
+        reference = _make_reference(1, "Doe. Source. Journal (2020).")
+        reference["id"] = "r1"
+        repo.replace_parse_payload(
+            claims=[{"id": "c1", "sentence": "Claim one.", "marker_raw": "[1]"}],
+            references=[reference],
+            citations=[{"claim_id": "c1", "ref_id": "r1"}],
+        )
+        _append_accepted_pair(
+            repo, ref_id="r1", claim_id="c1", outcome="partial",
+            explanation_fields={
+                "unsupported_content": None,
+                "narrative_reason": None,
+                "overclaim": True,
+            },
+        )
+    finally:
+        repo.close()
+
+    pair = load_source_detail(str(tmp_path), "r1")["verification_pairs"][0]
+
+    assert pair["jury1_outcome"] == "partial"
+    assert pair["jury1_record"]["overclaim"] is True
+
+
+def test_the_sources_table_page_names_an_overclaim_and_still_records_partial(tmp_path):
+    from core.app.commands.desktop import _reference_rows
+
+    repo = _repo(tmp_path, "overclaim-page")
+    try:
+        references = [_make_reference(n, "Doe. Source. Journal (2020).") for n in (1, 2)]
+        for number, reference in enumerate(references, 1):
+            reference["id"] = f"r{number}"
+        repo.replace_parse_payload(
+            claims=[{"id": f"c{n}", "sentence": f"Claim {n}.", "marker_raw": f"[{n}]"} for n in (1, 2)],
+            references=references,
+            citations=[{"claim_id": f"c{n}", "ref_id": f"r{n}"} for n in (1, 2)],
+        )
+        for number, explained in (("1", {"overclaim": True}), ("2", {})):
+            _append_accepted_pair(
+                repo, ref_id=f"r{number}", claim_id=f"c{number}", outcome="partial",
+                explanation_fields={
+                    "unsupported_content": "The broader population.",
+                    "narrative_reason": "The source studied adults only.", **explained,
+                },
+            )
+    finally:
+        repo.close()
+
+    rows = _reference_rows(load_source_page(str(tmp_path), offset=0, limit=10), include_details=False)
+    assert [(row["result"], row["partial_names"]) for row in rows] == [
+        ("Jury1: partial", ["overclaim"]), ("Jury1: partial", ["partial"]),
+    ]
+
+
+def test_an_overclaim_jury2_did_not_settle_is_not_named_as_a_verdict():
+    from core.app.desktop_verification_records import partial_outcome_names
+
+    def pair(cause, outcome="partial", overclaim=True):
+        return {"terminal_outcome": outcome, "terminal_cause": cause, "overclaim": overclaim}
+
+    assert partial_outcome_names([
+        pair("jury2_technical"), pair("jury2_provider_uncertain"), pair("jury2_accepted", "related"),
+    ]) == []
+    assert partial_outcome_names([
+        pair("jury2_technical"), pair("jury2_accepted", overclaim=False),
+    ]) == ["partial"]
+    assert partial_outcome_names([
+        pair("jury2_accepted"), pair("jury2_accepted", overclaim=False),
+    ]) == ["overclaim", "partial"]
+
+
+def _report_comparison_run(tmp_path):
+    """Four cited pairs: credited, Jury 2 contested, two never verified; r4 not found."""
+    repo = _repo(tmp_path, "history-matches-report")
+    try:
+        references, claims, citations = [], [], []
+        for number in (1, 2, 3, 4):
+            reference = _make_reference(number, f"Doe. Source {number}. Journal (2020).")
+            reference["id"] = f"r{number}"
+            references.append(reference)
+            claims.append({
+                "id": f"c{number}", "sentence": f"Claim {number}.",
+                "marker_raw": f"[{number}]",
+            })
+            citations.append({"claim_id": f"c{number}", "ref_id": f"r{number}"})
+        repo.replace_parse_payload(claims=claims, references=references, citations=citations)
+        # r3 is resolved but not accepted: neither side counts it as matched.
+        for number, tag in ((1, "verified"), (2, "weakly_verified"), (3, "weak_metadata_match")):
+            repo.upsert_resolve_result(f"r{number}", {
+                "status": "resolved", "via": "fixture", "reference_status_tag": tag})
+        repo.upsert_resolve_result("r4", {"status": "not_found", "via": "fixture"})
+        _append_accepted_pair(repo, ref_id="r1", claim_id="c1")
+        _append_accepted_pair(
+            repo, ref_id="r2", claim_id="c2", jury2_answer=False,
+            resolution="jury2_rejected_nonbinding", assurance="contested",
+            status="uncertain",
+        )
+    finally:
+        repo.close()
+
+
+def test_history_summary_counts_pairs_and_sources_as_the_report_does(tmp_path):
+    """B13-01/02/04: History reads the report's pairs and existence buckets."""
+    _report_comparison_run(tmp_path)
+
+    summary = load_run_summary(str(tmp_path))
+
+    # Every cited pair counts, as in the report: two were never verified, and the
+    # Supports accepted although Jury 2 refused its passages credits the claim.
+    assert summary["verification_counts"] == {
+        "total": 4, "open": 2, "outcomes": {"supports": 2},
+    }
+    # Only an accepted source is matched; the weak and the not-found ones are not.
+    assert summary["source_counts"] == {
+        "resolved": 2, "fulltext": 0, "abstract": 0, "none": 2, "unresolved": 2,
+    }
+
+
+def test_history_counts_a_not_accepted_record_once_apart_from_its_text():
+    from core.app.desktop_progress import source_counts
+
+    def row(tag):
+        return {"resolve": {"status": "resolved", "reference_status_tag": tag}, "parsed": {},
+                "fetch": {"tier": "fulltext"}}
+
+    assert source_counts([row("verified"), row("weak_metadata_match")]) == {
+        "resolved": 1, "fulltext": 1, "abstract": 0, "none": 0, "unresolved": 1}
+
+
+def test_sources_table_history_and_report_agree_on_the_same_run(tmp_path, monkeypatch):
+    """B13-01..04: the Sources table and History say what the report says."""
+    import core.report.io as report_io
+    from core.app.commands.desktop import _reference_rows
+    from core.gui.desktop import load_translations
+    from core.gui.history.detail_data import history_result_text
+    from core.gui.presentation.source_outcomes import source_outcome_counts
+    from core.gui.sources.outcomes import parse_result_outcomes, worst_outcome
+    from core.report import render
+    from core.report.io import load_run_projection
+    from core.report.verification_projection import select_verification_pair_rows
+
+    _report_comparison_run(tmp_path)
+    # The fixture ledger records no provider dispatches: the call metrics are
+    # projected without them, every verdict fact is the real ledger.
+    llm_metrics = report_io.project_llm_metrics
+    monkeypatch.setattr(
+        report_io, "project_llm_metrics",
+        lambda _requests, _attempts, _events, _candidates, _candidate_events, states, rejections=():
+            llm_metrics((), (), (), (), (), states, rejections),
+    )
+    _markdown, report = render(str(tmp_path))
+    report_rows = {
+        row["ref_id"]: row
+        for row in select_verification_pair_rows(
+            load_run_projection(str(tmp_path))["verification_projection"]
+        )
+    }
+    history = load_run_summary(str(tmp_path))
+    table = {row["ref_id"]: row for row in _reference_rows(
+        load_run_snapshot(str(tmp_path)), include_details=False,
+    )}
+
+    # Pairs: History counts what the report counts, and credits what it credits.
+    counts = history["verification_counts"]
+    assert counts["total"] == report["pairs_total"] == 4
+    assert counts["outcomes"]["supports"] == report["pairs_crediting_positive"] == 2
+    for language in ("en", "it"):
+        text = load_translations(language)
+        assert history_result_text(history, text) == text[
+            "history_result_supported"
+        ].format(count=2, total=4)
+    # Sources: only the report's resolved sources are matched, every other one is apart.
+    assert history["source_counts"]["resolved"] == report["references_resolved"] == 2
+    assert (report["references_unverified"], report["references_not_found"]) == (1, 1)
+    assert history["source_counts"]["unresolved"] == 2
+    # The table: both supports credit the claim, the one Jury 2 refused included.
+    assert report_rows["r1"]["crediting"] is True
+    assert report_rows["r2"]["assurance"] == "contested"
+    assert report_rows["r2"]["crediting"] is True
+    cell = {ref: worst_outcome(parse_result_outcomes(row["result"])[0]) for ref, row in table.items()}
+    assert cell == {"r1": "supports", "r2": "supports", "r3": None, "r4": None}
+    assert source_outcome_counts(table.values())["supports"] == 2
+    for language in ("en", "it"):
+        text = load_translations(language)
+        assert text["source_outcome_uncertain"] == text["claim_status_uncertain"]
+
+
+# Only the projected outcome, terminal flag and crediting drive the count; the
+# ids name the terminal each row stands for.
+@pytest.mark.parametrize(("row", "expected"), [
+    pytest.param(
+        {"operational_terminal": True, "semantic_outcome": "supports", "crediting": True},
+        {"total": 1, "open": 0, "outcomes": {"supports": 1}}, id="jury2_accepted"),
+    pytest.param(
+        {"operational_terminal": True, "semantic_outcome": "supports", "crediting": False},
+        {"total": 1, "open": 0, "outcomes": {"uncertain": 1}}, id="supports_without_credit"),
+    pytest.param(
+        {"operational_terminal": True, "semantic_outcome": "contradicts", "crediting": False},
+        {"total": 1, "open": 0, "outcomes": {"contradicts": 1}},
+        id="jury2_rejected_nonbinding"),
+    *(pytest.param(
+        {"operational_terminal": True, "semantic_outcome": outcome, "crediting": False,
+         "assurance": assurance},
+        {"total": 1, "open": 0, "outcomes": {"uncertain": 1}}, id=f"{assurance}_{outcome}")
+      for assurance in ("pertinence_unchecked", "pertinence_uncertain")
+      for outcome in ("supports", "partial", "contradicts")),
+    pytest.param(
+        {"operational_terminal": True, "semantic_outcome": None, "crediting": False},
+        {"total": 1, "open": 0, "outcomes": {"unavailable": 1}}, id="jury1_technical"),
+    pytest.param(
+        {"operational_terminal": False, "semantic_outcome": None, "crediting": False},
+        {"total": 1, "open": 1, "outcomes": {}}, id="open"),
+])
+def test_history_pair_counts_follow_each_projected_row(monkeypatch, row, expected):
+    """One counted pair, one projected row.
+
+    A row whose claim is not among the parsed claims (c9) is not counted, even
+    though a citation names it, and neither is a citation without a source.
+    """
+    import core.app.desktop_progress as progress
+
+    rows = [{"claim_id": "c1", "ref_id": "r1", **row},
+            {"claim_id": "c9", "ref_id": "r9", "operational_terminal": True,
+             "semantic_outcome": "supports", "crediting": True}]
+    monkeypatch.setattr(progress, "select_verification_pair_rows", lambda projected: projected)
+    parse = {"claims": [{"id": "c1"}], "citations": [
+        {"claim_id": "c1", "ref_id": "r1"}, {"claim_id": "c9", "ref_id": "r9"},
+        {"claim_id": "c1", "ref_id": None},
+    ]}
+
+    assert progress.pair_verdict_counts(parse, rows) == expected
+
+
+def test_history_reads_and_projects_the_verification_ledger_once_per_run(tmp_path, monkeypatch):
+    """History counts reuse the rows the run snapshot projected."""
+    import sys
+
+    from core.report import verification_projection
+
+    _report_comparison_run(tmp_path)
+    reads, projections = [], []
+    read_payloads = RunRepository.current_verification_payloads
+    monkeypatch.setattr(
+        RunRepository, "current_verification_payloads",
+        lambda self, *args, **kwargs: reads.append(1) or read_payloads(self, *args, **kwargs),
+    )
+    project = verification_projection.project_verification_pairs
+
+    def counted(*args, **kwargs):
+        projections.append(1)
+        return project(*args, **kwargs)
+
+    # Every module that imported the projection gets the counting one.
+    for module in list(sys.modules.values()):
+        if getattr(module, "project_verification_pairs", None) is project:
+            monkeypatch.setattr(module, "project_verification_pairs", counted)
+
+    summary = load_run_summary(str(tmp_path))
+
+    assert summary["verification_counts"] == {
+        "total": 4, "open": 2, "outcomes": {"supports": 2},
+    }
+    assert (len(reads), len(projections)) == (1, 1)
+
+
+def test_a_writer_committing_between_ledger_selects_does_not_tear_the_read(tmp_path, monkeypatch):
+    """A read-only ledger read keeps one database snapshot while the verifier commits."""
+    from core.verify.claim_evidence.adapters.run_repository import ClaimEvidenceRunRepository
+
+    _report_comparison_run(tmp_path)
+    rows = ClaimEvidenceRunRepository._rows
+    commits = []
+
+    def commit_between_selects(self, table, order, **kwargs):
+        # The logical requests are already read: the verifier now commits a
+        # new request with its candidate before the candidates are read.
+        if table == "verification_candidates" and not commits:
+            commits.append(table)
+            writer = RunRepository.open(str(tmp_path))
+            try:
+                _append_accepted_pair(writer, ref_id="r3", claim_id="c3", terminalize=False)
+            finally:
+                writer.close()
+        return rows(self, table, order, **kwargs)
+
+    monkeypatch.setattr(ClaimEvidenceRunRepository, "_rows", commit_between_selects)
+    reader = RunRepository.open_readonly(str(tmp_path))
+    try:
+        during = reader.current_verification_payloads()
+        after = reader.current_verification_payloads()
+    finally:
+        reader.close()
+
+    assert commits == ["verification_candidates"]
+    assert sorted(row["ref_id"] for row in during["candidates"]) == ["r1", "r2"]
+    assert sorted(row["ref_id"] for row in after["candidates"]) == ["r1", "r2", "r3"]
+
+
+def test_a_writer_committing_mid_bounded_read_does_not_tear_it(tmp_path, monkeypatch):
+    """The bounded projection reads its pair states and candidates from one snapshot."""
+    _report_comparison_run(tmp_path)
+    pair_states = RunRepository.current_verification_pair_states
+    commits = []
+
+    def commit_after_pair_states(self, **kwargs):
+        states = pair_states(self, **kwargs)
+        if not commits:
+            commits.append(1)
+            writer = RunRepository.open(str(tmp_path))
+            try:
+                _append_accepted_pair(writer, ref_id="r3", claim_id="c3", terminalize=False)
+            finally:
+                writer.close()
+        return states
+
+    monkeypatch.setattr(RunRepository, "current_verification_pair_states", commit_after_pair_states)
+    reader = RunRepository.open_readonly(str(tmp_path))
+    try:
+        reads = [
+            reader.verification_pair_projection_payloads(ref_ids=["r1", "r2", "r3"])
+            for _ in range(2)
+        ]
+    finally:
+        reader.close()
+
+    assert commits == [1]
+    for read, refs in zip(reads, (["r1", "r2"], ["r1", "r2", "r3"])):
+        assert sorted(row["ref_id"] for row in read["pair_states"]) == refs
+        assert sorted(row["ref_id"] for row in read["candidates"]) == refs
+
+
+def test_a_corrupt_ledger_fails_closed_while_every_pair_is_open(tmp_path):
+    """History and the live snapshot still validate the ledger before any verdict."""
+    import sqlite3
+
+    from core.infra.db.repository import db_path
+
+    repo = _repo(tmp_path, "corrupt-open-ledger")
+    try:
+        reference = _make_reference(1, "Doe. Source 1. Journal (2020).")
+        reference["id"] = "r1"
+        repo.replace_parse_payload(
+            claims=[{"id": "c1", "sentence": "Claim 1.", "marker_raw": "[1]"}],
+            references=[reference], citations=[{"claim_id": "c1", "ref_id": "r1"}],
+        )
+        repo.upsert_resolve_result("r1", {"status": "resolved", "via": "fixture"})
+        _append_accepted_pair(repo, ref_id="r1", claim_id="c1", terminalize=False)
+    finally:
+        repo.close()
+    snapshot = load_run_snapshot(str(tmp_path))
+    assert [pair["status"] for pair in snapshot["verification_pairs"]] == ["open"]
+    assert load_run_summary(str(tmp_path))["available"] is True
+
+    # Tamper with the stored candidate, then restore the append-only guard.
+    conn = sqlite3.connect(db_path(str(tmp_path)))
+    try:
+        (guard,) = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'verification_candidates_no_update'"
+        ).fetchone()
+        conn.execute("DROP TRIGGER verification_candidates_no_update")
+        conn.execute("UPDATE verification_candidates SET fingerprint = ?", ("0" * 64,))
+        conn.execute(guard)
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(ValueError, match="stored candidate fingerprint mismatch"):
+        load_run_snapshot(str(tmp_path))
+    summary = load_run_summary(str(tmp_path))
+    assert summary["available"] is False
+    assert summary["error"] == "run unavailable: ValueError"

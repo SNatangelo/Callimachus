@@ -22,14 +22,16 @@ Without a subcommand, it loads `core.app.run`. With a subcommand, it dispatches 
 |---|---|
 | `--input PATH` | Start a new run from a manuscript. |
 | `--run DIR --resume` | Resume an existing DB-native run. |
-| `--run DIR --resume --guided-fetch` | Explicitly open the human-operated Guided Fetch window for an eligible paused Fetch run. This is suitable when Codex or Claude Code is running without a terminal TTY; it does not let the agent answer or attest sources. Any run invoked with `--agent-identity` requires a separately authenticated operator channel to submit Guided Fetch answers. |
+| `--run DIR --resume --guided-fetch` | Explicitly open the human-operated Guided Fetch window for an eligible paused Fetch run. It needs no terminal for a run a human launched; on a run an agent launched, without `--agent-identity`, the sources would be recorded as the operator's, so a human must confirm on an interactive terminal and the command refuses without one. It does not let the agent answer or attest sources. Any run invoked with `--agent-identity` requires a separately authenticated operator channel to submit Guided Fetch answers. |
 | `--run DIR --status` | Show the current phase and task state without advancing. |
 | `--json-only` | With `--status`, print only the machine-readable JSON snapshot. |
 | `--run OLD --fresh-start` | Create a new run ID using the parent input and stable configuration, then rerun the full interactive pipeline. This is not a resume and does not inherit `--no-fetch`, `--references-only`, or `--autonomous`. |
 | `--run NEW --fork-frozen-fetch-verify BASELINE` | Create a diagnostic child from a clean post-Fetch baseline. It copies Parse/Resolve/Fetch projections and regenerates Verify under current code. `NEW` must not exist. |
 | `--run NEW --fork-completed-verify PARENT` | Create a Verify child from a completed run. The child reuses the parent's frozen Parse/Resolve/Fetch evidence and applied, provenance-bound Parse adjudications; it records the parent and source-inventory provenance, then runs Verify with the current environment policy. `NEW` must not exist. |
+| `--run NEW --fork-reference-only-fetch PARENT` | Create a Fetch child from a completed `--references-only` run. The child reuses the parent's Parse/Resolve evidence, any source texts and Fetch attempts the parent recorded, and every Fetch task of the parent with its recorded answers and authenticated answer files; it then continues normal Fetch. When the parent stopped at a Fetch pause, the child resumes that pause: recorded answers are applied without being asked again, and only unanswered tasks remain. A parent that never ran Fetch starts Fetch from automatic retrieval. `NEW` must not exist. |
 | `--freeze-after-fetch` | Stop deliberately after Fetch; useful for creating a pre-Verify baseline. |
 | `--manual-review` | Add the opt-in Parse-review pause before Resolve. |
+| `--ignore-saved-answers` | Ask the bibliographic archives everything again in Resolve instead of reusing answers saved by earlier runs or works already checked in the Library. The run keeps this choice when resumed. |
 | `--manual-review-ref-number N` | Request a hash-bound review for reference `N`; repeatable and implies manual review. |
 | `--agent-identity ID` | Stable opaque harness identity, 1–64 ASCII characters; requires the configured integrity authority. |
 
@@ -52,13 +54,13 @@ python run.py --run runs/verify-rerun \
 | Option | Values and behavior |
 |---|---|
 | `--autonomous` | Mark the run as unattended and shorten pause messages. The driver runs Verify with or without this flag; tasks and gates can still pause the run. |
-| `--accuracy` | `maximum`, `maximum_fallback`, `standard`, `abstract`, or `standard_web`; default is `standard` unless overridden by the environment. |
-| `--style` | `vancouver`, `apa7`, `chicago`, or `mla9`; detected automatically when omitted. |
+| `--accuracy` | `maximum`, `maximum_fallback`, `standard`, `abstract`, or `standard_web` (needs a Tavily or Mojeek key); default is `standard` unless overridden by the environment. |
+| `--style` | `vancouver`, `apa7`, `chicago`, `chicago_nb`, `mla9`, `ama`, or `ieee`; detected automatically when omitted and stored only when detection is confident. |
 | `--model ID` | Model identifier to use and record in the run policy. |
 | `--verify-table-citations` | Turn citations found only in table rows into pairs to verify. By default they count toward coverage but do not become claims. |
 | `--max-retries N` | Legacy driver retry budget; default `2`. Jury1 and Jury2 have separate caps. |
-| `--no-fetch` | Do not pause for full-text recovery; use only text already found by Resolve. Missing sources remain explicitly unverifiable. |
-| `--references-only` | Run Parse and Resolve, skip Fetch and semantic Verify, and write `report.preview.html` with the standard HTML template. The preview is explicitly unsealed and not audit-ready. On resume, the flag switches a paused pre-report run to this partial mode without consuming its pending tasks. |
+| `--no-fetch` | Do not pause for full-text recovery; use only text already found by Resolve. Missing sources remain explicitly unverifiable. A completed run refuses it on `--resume`. |
+| `--references-only` | Run Parse and Resolve, skip Fetch and semantic Verify, and write `report.preview.html` with the standard HTML template. The preview is explicitly unsealed and not audit-ready. On resume, the flag switches a paused pre-report run to this partial mode without consuming its pending tasks or recorded answers; a completed run refuses it. `--fork-reference-only-fetch` later carries those tasks and answers into a Fetch child. |
 | `--mailto EMAIL` | Contact sent to bibliographic APIs for polite-pool access. |
 | `--http-profile` | `browser_like` or `plain`; defaults to the environment setting, then `browser_like`. |
 | `--challenge-mode MODE` | Strategy for publisher challenge pages. Canonical modes include `off` and `queue`; browser and interactive modes are also registered. Use `python run.py --help` for the installed list. |
@@ -69,16 +71,21 @@ python run.py --run runs/verify-rerun \
 
 `--debug-override-artifact-integrity` is accepted only with `--debug-override-reason`. It exists for an explicitly labeled diagnostic run. It is not a normal recovery procedure and cannot make untrusted artifacts audit-ready.
 
+It is also the only way to release a run or the shared Library that stays marked as in use by a process Callimachus cannot verify as stopped. Close that process first, then resume with both options. The release is written to the signed ledger with your reason; it is refused while the process is known to be running.
+
 ## Exit codes
 
 | Code | Meaning |
 |---:|---|
 | `0` | Command completed; for the driver, the run reached `done`; for `verify`, the gate passed. |
 | `2` | Argument, configuration, or execution error. |
-| `3` | Another process already holds the run lock. |
+| `3` | Another process already holds the run lock. The command line never closes that process; the desktop app can, after asking. |
+| `4` | Another process has taken this run over; this driver stopped and wrote nothing more to it. |
 | `10` | Action required: a typed task must be answered or applied. |
 | `20` | Completion gate failed, or the run is incomplete or unauthenticated. |
 | `21` | `present` refused to display a report that was not verified/authentic. |
+| `22` | Verify stopped in an orderly way because a provider rate limit was reached; resume after the indicated time. |
+| `130` | Interrupted (Ctrl+C); the run can be resumed with the printed `--resume` command. |
 
 ## Subcommands
 
@@ -102,7 +109,7 @@ Subcommands support inspection, provisioning, and targeted operations. A normal 
 | `gaps` | Compute missing-source gaps for an accuracy regime. |
 | `style-check` | Check one bibliography entry or a complete run against a style. |
 | `style-detect` | Detect the citation style from a run. |
-| `tasks` | List, inspect, and answer SQLite-backed tasks. |
+| `tasks` | List, inspect, and answer SQLite-backed tasks, or withdraw an answer. |
 | `configure` | Run GUI/headless setup, signing-key generation, and optional manual Claude Code hook-patch preparation. |
 | `app` | Launch the optional five-tab Callimachus desktop application. |
 | `benchmark` | Compare Verify terminals from runs that share one frozen deterministic layer. |
@@ -157,8 +164,14 @@ python run.py tasks list --run runs/<id> --slot fetch --status pending
 python run.py tasks show --run runs/<id> --task <task-id>
 python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
   --file-path article.pdf --url <source-url>
+python run.py tasks withdraw-answer --run runs/<id> --task <task-id> \
+  --reason "Wrong file"
 python run.py provide path --run runs/<id> --ref <ref-id>
 ```
+
+`withdraw-answer` takes back an answer given by mistake, of any kind of task,
+while nothing has been built on it; see
+[Withdraw an answer](05-tasks-and-recovery.md#withdraw-an-answer).
 
 For a PDF already parked in `sources/ocr_queue/`, produce the OCR text and
 answer its associated Fetch task explicitly:
@@ -177,6 +190,13 @@ the normal source identity and quality gates. The scan is retired only after
 successful admission with source origin `ocr`. A missing, changed, ambiguous, or
 unassociated scan is rejected and remains pending.
 
+A Guided Fetch answer (`--guided-fetch`) whose source raises an identity
+warning is refused, and the task names the warnings. To store it anyway, the
+human user repeats the answer with one `--accept-identity-warning <code>` per
+warning (`foreign_identifier`, `replaces_matched_text`,
+`resolve_identity_conflict`, `suspected_fabricated`) and confirms on a TTY; an
+agent cannot accept them. The report records each accepted warning.
+
 ### Gate and report
 
 ```bash
@@ -193,13 +213,17 @@ python run.py present --run runs/<id>
 
 `report-export` requires a completed semantic Verify run and a passing seal on
 `report.html`. It writes a separate redacted HTML file and a `.redaction.json`
-provenance manifest; existing output files are never overwritten.
+provenance manifest; existing output files are never overwritten. The AI summary,
+when the run has one, is included. It is left out, with a visible notice, when it
+contradicts the report or copies 12 or more consecutive words of text that the
+public copy removes.
 
 The normal pipeline generates `report.html` automatically after the canonical
 Markdown report passes its authenticity gate. Set
 `CITATION_VERIFIER_REPORT_HTML=0` to disable this output. `report-html` reads the
 same typed run projection and remains available to generate or regenerate the
-companion later without changing `report.md`. Completed, sealed schema-59 runs
+companion later without changing `report.md`; an AI summary already in the page
+is kept. Completed, sealed schema-59 runs
 are also supported through an explicit read-only compatibility path; the
 database and canonical Markdown artifacts are not migrated or rewritten, and
 the HTML diagnostics mark modern execution assurance as unavailable. Other

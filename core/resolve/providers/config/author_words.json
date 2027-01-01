@@ -1,0 +1,107 @@
+{
+  "_comment": "Words that tell a person from an organisation, or that stand beside a name without being part of it.",
+  "_comment_not_authors": "Signals of a note that a reader may take for an author.",
+  "not_authors": [
+    "see", "id", "ibid", "cf", "eg", "accord", "supra", "infra", "note", "the", "a", "an", "but",
+    "compare", "also"
+  ],
+  "_comment_name_suffixes": "'Jr.' and the like, after a surname.",
+  "name_suffixes": ["jr", "sr", "ii", "iii", "iv"],
+  "_comment_surname_particles": "Small words of a surname, which may be missing or stand apart.",
+  "surname_particles": [
+    "al", "da", "das", "de", "del", "della", "der", "di", "do", "dos", "du", "el", "la", "le", "van",
+    "von"
+  ],
+  "_comment_openalex_surname_particles": "The same, in the names OpenAlex gives.",
+  "openalex_surname_particles": [
+    "al", "da", "das", "de", "del", "della", "di", "do", "dos", "du", "ibn", "la", "le", "van", "von",
+    "der", "den"
+  ],
+  "_comment_openalex_name_suffixes": "Suffixes and degrees in the names OpenAlex gives.",
+  "openalex_name_suffixes": ["esq", "ii", "iii", "iv", "jr", "junior", "md", "phd", "senior", "sr", "v"],
+  "_comment_openalex_roles": "Roles printed beside a name.",
+  "openalex_roles": ["compiler", "compilers", "ed", "editor", "editors", "eds", "translator", "translators"],
+  "_comment_openalex_organisation_words": "A name holding one of these is an organisation.",
+  "openalex_organisation_words": [
+    "academy", "administration", "agency", "and", "association", "authority", "board", "bureau",
+    "center", "centre", "clinic", "college", "collaboration", "committee", "company", "consortium",
+    "corp", "corporation", "council", "department", "division", "faculty", "foundation", "gmbh", "group",
+    "hospital", "institute", "inc", "incorporated", "institution", "lab", "laboratory", "limited", "llc",
+    "llp", "ltd", "ministry", "of", "office", "organisation", "plc", "organization", "program",
+    "programme", "project", "research", "school", "society", "team", "university"
+  ],
+  "_comment_core_name_suffixes": "Suffixes in the names CORE gives.",
+  "core_name_suffixes": ["jr", "sr", "ii", "iii", "iv"],
+  "_comment_core_surname_particles": "Particles in the names CORE gives.",
+  "core_surname_particles": [
+    "de", "del", "della", "di", "da", "das", "dos", "du", "la", "le", "van", "der", "den", "von", "ten",
+    "ter", "bin", "ibn", "al", "el"
+  ],
+  "_comment_document_surname_particles": "Particles of the authors printed in a downloaded document.",
+  "document_surname_particles": ["van", "von", "der", "den", "de", "da", "di", "del", "dos", "la", "le", "ter", "zu"],
+  "_comment_chapter_surname_particles": "Particles of the authors of a chapter or a book.",
+  "chapter_surname_particles": [
+    "al", "bin", "da", "das", "de", "del", "della", "den", "der", "di", "do", "dos", "du", "el", "la",
+    "le", "ten", "ter", "van", "von", "zu"
+  ],
+  "_comment_chapter_name_suffixes": "Suffixes of the authors of a chapter or a book; capitals count.",
+  "chapter_name_suffixes": ["Jr", "jr", "Sr", "sr", "II", "III", "IV"],
+  "_comment_chapter_words_between_authors": "Words between the authors or editors of a book.",
+  "chapter_words_between_authors": ["and", "und", "et", "al", "with", "ed", "eds", "editor", "editors"],
+  "_comment_chapter_editor_marks": "They follow the editors of a book; capitals count.",
+  "chapter_editor_marks": ["Ed", "Eds", "Editor", "Editors"],
+  "_comment_editor_labels": "Labels of the editors of a book, in several languages.",
+  "editor_labels": ["ed", "eds", "editor", "editors", "hrsg", "hg", "dir", "coord", "coords"],
+  "_comment_honorifics": "Titles before a name in a library catalogue.",
+  "honorifics": ["st", "saint", "sir", "dr"],
+  "_comment_verdict_name_suffixes": "Suffixes that follow a surname; capitals count.",
+  "verdict_name_suffixes": ["Jr", "Sr", "II", "III", "IV"],
+  "_comment_placeholder_authors": "Not names of real people: one is enough. 'Anonymous' is left out on purpose, being a legitimate attribution.",
+  "placeholder_authors": [
+    "author name", "a. author", "firstname lastname", "first name last name", "lastname, firstname",
+    "last name, first name", "first author", "second author", "third author", "author one", "author two",
+    "author three", "first last", "last, first"
+  ],
+  "_comment_placeholder_authors_in_pairs": "Plausible names often used as placeholders: only a whole list of at least two counts.",
+  "placeholder_authors_in_pairs": ["john doe", "jane doe", "john smith", "jane smith", "john q. public", "joe bloggs"],
+  "_comment_joined_surname_prefixes": "With the surname particles: written joined to the surname, 'McDonald', 'O'Brien', 'St-Pierre'.",
+  "joined_surname_prefixes": ["abu", "ben", "bin", "d", "ibn", "mac", "mc", "o", "ou", "st", "ste", "ul"],
+  "_comment_book_surname_particles": "Particles of the authors and editors of a book.",
+  "book_surname_particles": [
+    "van", "von", "der", "den", "de", "da", "di", "del", "la", "le", "du", "dos", "ten", "ter"
+  ],
+  "_comment_organisation_words": "A name holding one of these is an organisation, not a person.",
+  "organisation_words": [
+    "organisation", "organisations", "organization", "organizations", "association", "associations",
+    "society", "societies", "committee", "committees", "council", "councils", "institute", "institutes",
+    "institution", "institutions", "agency", "agencies", "academy", "academies", "college", "colleges",
+    "university", "universities", "commission", "commissions", "board", "boards", "department",
+    "departments", "ministry", "ministries", "foundation", "foundations", "center", "centers", "centre",
+    "centres", "office", "offices", "federation", "federations", "network", "networks", "bureau",
+    "authority", "press", "investigators", "trialists", "initiative",
+    "google", "deepmind", "openai", "anthropic", "microsoft", "nvidia", "facebook", "meta ai", "bigscience",
+    "mlcommons", "hugging face", "huggingface", "baidu", "tencent", "alibaba"
+  ],
+  "_comment_group_words": "A name holding one of these is a group that signs as an author.",
+  "group_words": [
+    "Consortium", "Collaboration", "Group", "Team", "Investigators", "Network", "Committee",
+    "Initiative", "Organisation", "Organization", "Society", "Association", "Project", "Foundation",
+    "Institute", "Council", "Trialists"
+  ],
+  "_comment_not_a_person_words": "With the group words: a name holding one of these is no person.",
+  "not_a_person_words": [
+    "Study", "Studies", "Trial", "Trials", "Members", "Biobank", "Alliance", "Authors", "Party", "Force",
+    "Department", "Ministry", "Center", "Centre", "Office", "Agency", "University"
+  ],
+  "_comment_byline_name_suffixes": "Suffixes that follow a name in a list of authors.",
+  "byline_name_suffixes": ["jr", "sr", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"],
+  "_comment_hidden_author_words": "A name holding one of these hides the author.",
+  "hidden_author_words": ["anonymous", "anonymized", "anon", "redacted", "withheld", "masked"],
+  "_comment_hidden_author_names": "The same, by the whole name.",
+  "hidden_author_names": [
+    "author", "authors", "the author", "the authors", "unknown", "unknown author", "unknown authors",
+    "reviewer", "the reviewer", "the reviewers", "not provided"
+  ],
+  "_comment_more_authors_marks": "They stand for authors that are not named.",
+  "more_authors_marks": ["others", "et al", "al"]
+}

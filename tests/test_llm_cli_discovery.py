@@ -39,8 +39,9 @@ for line in sys.stdin:
             print(json.dumps({"type":"control_response","response":{
                 "subtype":"error","request_id":"catalog_init","error":"SECRET-ERROR"}}), flush=True)
         else:
+            request_id = "unexpected" if mode == "wrong_id" else "catalog_init"
             print(json.dumps({"type":"control_response","response":{
-                "subtype":"success","request_id":"catalog_init","response":{
+                "subtype":"success","request_id":request_id,"response":{
                     "models":[{"value":"claude-test"},{"value":"--unsafe"}]}}}), flush=True)
         continue
     method = request.get("method")
@@ -62,7 +63,9 @@ for line in sys.stdin:
             response = {"data":[],"nextCursor":None}
     else:
         raise RuntimeError("Unexpected method")
-    if mode == "provider_error":
+    if mode == "wrong_id":
+        print(json.dumps({"id":request["id"] + 100,"result":response}), flush=True)
+    elif mode == "provider_error":
         print(json.dumps({"id":request["id"],"error":{"message":"SECRET-ERROR"}}), flush=True)
     elif mode == "malformed":
         print("not json: SECRET-ERROR", flush=True)
@@ -78,14 +81,16 @@ def _fixture_cli(tmp_path, monkeypatch, provider, mode="ok"):
     sessions, commands = [], []
     original = discovery._Session
 
-    def session(argv, environ):
+    def session(argv, environ, *, cwd=None, timeout=None):
         commands.append(argv)
         kind = "auth" if argv[1:3] == ["auth", "status"] else (
             "codex" if provider == "codex_cli" else "claude"
         )
         instance = original(
             [sys.executable, "-u", str(script), mode, kind, str(transcript)], environ,
+            cwd=tmp_path if cwd is None else cwd, timeout=timeout,
         )
+        instance.requested_cwd = cwd
         sessions.append(instance)
         return instance
 
@@ -112,11 +117,14 @@ def test_codex_catalog_checks_auth_and_pages_without_a_generation(tmp_path, monk
     assert requests[2]["params"] == {"refreshToken": False}
     assert requests[-1]["params"]["cursor"] == "page2"
     assert commands == [["codex", "app-server"]]
+    assert all(item.requested_cwd is None for item in sessions)
     assert all(item.process.poll() is not None and not item.reader.is_alive() for item in sessions)
     assert "SECRET-ERROR" not in str(result) and "private-email" not in str(result)
 
 
 def test_claude_catalog_initializes_without_prompt_tools_or_hooks(tmp_path, monkeypatch):
+    app_root = tmp_path / "app-data"
+    monkeypatch.setattr(discovery, "private_work_root", lambda: app_root, raising=False)
     path, commands, sessions = _fixture_cli(tmp_path, monkeypatch, "claude_cli")
     result = discovery.cli_catalog("claude_cli", {})
     assert result["ok"] is True and result["models"] == ["claude-test"]
@@ -124,6 +132,12 @@ def test_claude_catalog_initializes_without_prompt_tools_or_hooks(tmp_path, monk
     assert commands[1][commands[1].index("--tools") + 1] == ""
     assert "--strict-mcp-config" in commands[1]
     assert '{"disableAllHooks":true}' in commands[1]
+    workdirs = [item.requested_cwd for item in sessions]
+    private_root = (app_root / ".cli-setup").resolve()
+    assert len(workdirs) == 2 and all(path is not None for path in workdirs)
+    assert all(path.parent == private_root for path in workdirs)
+    assert all(not path.exists() for path in workdirs)
+    assert "--safe-mode" in commands[1]
     requests = _requests(path)
     assert requests == [{"type":"control_request","request_id":"catalog_init",
                          "request":{"subtype":"initialize","hooks":None}}]
@@ -147,7 +161,7 @@ def test_logged_out_cli_returns_no_jury_options(tmp_path, monkeypatch, provider)
 
 
 @pytest.mark.parametrize("provider", ["codex_cli", "claude_cli"])
-@pytest.mark.parametrize("mode", ["provider_error", "malformed", "hang", "oversize"])
+@pytest.mark.parametrize("mode", ["provider_error", "malformed", "wrong_id", "hang", "oversize"])
 def test_cli_failure_is_bounded_redacted_and_process_is_stopped(tmp_path, monkeypatch, provider, mode):
     _path, _commands, sessions = _fixture_cli(tmp_path, monkeypatch, provider, mode)
     if mode == "hang":
@@ -221,7 +235,7 @@ def test_windows_teardown_does_not_close_pipes_owned_by_busy_threads(monkeypatch
     session.error_reader = BusyThread()
     session.writers = [BusyThread()]
     pipe = SimpleNamespace(close=unexpected_close)
-    session.process = SimpleNamespace(poll=lambda: 0, stdin=pipe, stdout=pipe, stderr=pipe)
+    session.process = SimpleNamespace(pid=0, poll=lambda: 0, stdin=pipe, stdout=pipe, stderr=pipe)
     monkeypatch.setattr(discovery, "os", SimpleNamespace(name="nt"))
     session.__exit__()
     assert session.closing.is_set()

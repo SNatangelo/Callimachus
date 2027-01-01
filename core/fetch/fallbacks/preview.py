@@ -66,7 +66,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from core.fetch.storage.fetch_library import _library_ref_for_resolution, library_resolution
 from core.invocation import format_run_examples
+from core.shared.url_text import without_unreadable_url
 
 try:
     from core.resolve import sources as _sources
@@ -228,8 +230,12 @@ def provision_preview(
     api_key: str | None = None,
     country: str = "US",
     store: bool = True,
+    resolve_result: dict | None = None,
 ) -> dict:
     """Confirm `passages` as fragments of the cited book via Google Books snippets.
+
+    `resolve_result` is the run's resolve result for `ref`; it decides which
+    declared identifiers may reach the Library (None = unresolved: none do).
 
     Returns a status dict:
       status: skipped     — no API key (opt-in tier inactive)
@@ -291,10 +297,12 @@ def provision_preview(
     if store:
         text = _build_source_text(ref, matched_title, kept_snippets)
         entry = _sources.store_text(
-            run_dir, ref, "web", "googlebooks", text,
+            run_dir, without_unreadable_url(ref), "web", "googlebooks", text,
             source_ref=f"googlebooks:{matched_title}" if matched_title else "googlebooks",
             mapping=best_signal if best_signal == "isbn" else "tokens",
-            signal=best_signal, score=round(best_score, 3))
+            signal=best_signal, score=round(best_score, 3),
+            library_ref=_library_ref_for_resolution(
+                ref, library_resolution(run_dir, ref["id"], resolve_result)))
         out["stored_as"] = entry["stored_as"]
     return out
 
@@ -338,6 +346,14 @@ def _reference_from_run(run_dir: str, ref_id: str) -> dict:
     return matches[0]
 
 
+def _resolve_result_from_run(run_dir: str, ref_id: str) -> dict | None:
+    repo = RunRepository.open_readonly(run_dir)
+    try:
+        return repo.resolve_payload_map().get(ref_id)
+    finally:
+        repo.close()
+
+
 # --------------------------------------------------------------------------- #
 #  CLI                                                                         #
 # --------------------------------------------------------------------------- #
@@ -356,11 +372,13 @@ def main():
     args = ap.parse_args()
 
     ref = _reference_from_run(args.run, args.ref_id)
+    resolve_result = _resolve_result_from_run(args.run, args.ref_id)
     passages = list(args.passage)
 
     result = provision_preview(ref, args.run, passages,
                                api_key=args.key,
-                               country=args.country, store=not args.no_store)
+                               country=args.country, store=not args.no_store,
+                               resolve_result=resolve_result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     sys.exit(0 if result["status"] == "stored" else 1)
 

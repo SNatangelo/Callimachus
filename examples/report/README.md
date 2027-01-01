@@ -1,18 +1,16 @@
 # Public example report
 
-`index.html` is a publication copy of the historical Attention Is All You
-Need test report. The standalone redactor removed nonessential copied source
-text and the original report seal while retaining claim and verdict evidence.
-The adjacent `index.html.redaction.json` records the original and public file
-hashes, the fields removed, and the sources affected. The original sealed
-report is available in the repository revision preceding this replacement.
+`index.html` is a public copy of a Callimachus 3.0.0 test run on *Attention Is
+All You Need*. It covers 54 cited claims, 40 bibliography entries, and 68
+claim–source associations.
 
-The historical run parsed Dropout's page range `1929–1958` as the publication
-year. The public copy corrects five parsed/display fields to 2014, the year
-written at the end of its bibliography entry. These five fields and their
-previous values are listed in the manifest. Historical resolver match fields
-remain as recorded by the old run; this copy does not claim that the run was
-reexecuted or resealed.
+The redactor removed manuscript and source text that the verdicts do not need,
+request payloads, the wording of intermediate model attempts, and the original
+report seal. The claims, the final verdicts, and the passages quoted for them
+are unchanged. The adjacent
+`index.html.redaction.json` records the hash of the original report, the hash
+of this copy, the fields removed, and the sources affected. The original sealed
+report is not in this repository.
 
-This file demonstrates the report interface. Its retained quotations and
-attribution still need review before wider republication.
+The file shows how a report looks and works. It does not measure accuracy.
+Its quotations and attribution still need review before wider republication.

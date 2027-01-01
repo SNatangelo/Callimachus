@@ -4,7 +4,7 @@
 
 The base pipeline requires:
 
-- Python 3.9 or later;
+- Python 3.10 or later;
 - outbound network access for resolvers and source retrieval;
 - at least one configured LLM backend for Verify;
 - local space for `runs/<id>/run.sqlite` and normalized source text.
@@ -42,11 +42,13 @@ then RapidOCR with PDFium. RAG requires the `bm25s` version pinned in
 `requirements-rag.txt`. If it is missing or has the wrong version, Verify stops
 instead of silently changing context strategy.
 
-The guided Fetch extra installs PySide6 and the Playwright control library.
-Google Chrome remains a separate, external prerequisite: Callimachus never
-bundles or downloads a browser. When an interactive Fetch pauses, the driver
-offers the guided workflow. If its Python components are absent, it asks for a
-second explicit confirmation before installing `requirements-gui.txt`.
+The optional desktop interface installs with `requirements-gui.txt` and uses
+PySide6. Browser capture uses the Callimachus Chrome extension and a separate
+native messaging console host. Install Google Chrome separately. In Guided
+Fetch, **Open in Chrome** opens the selected source and
+**Install extension** registers the host, requests installation of the extension
+and opens its Chrome Web Store listing. If automatic installation is unavailable
+or cancelled, choose **Add to Chrome** in the listing.
 
 Launch the full desktop application with:
 
@@ -85,10 +87,10 @@ historical run and its verdicts remain unchanged.
 
 ## Minimum configuration
 
-For source launches, copy the template and edit the local copy. Compiled desktop
-2.0 uses `settings.conf`, bundled `settings.defaults` and native OS credential
+For source launches, copy the template and edit the local copy. The compiled desktop
+app uses `settings.conf`, bundled `settings.defaults` and native OS credential
 vaults instead; configure it through the Jury chooser and Settings. See
-[Desktop packages](../user/en/09-desktop-packages.md#settings-and-credentials-in-20), including
+[Desktop packages](../user/en/09-desktop-packages.md#settings-and-credentials), including
 the instructions for previously configured credentials. The dotenv commands
 below apply to source use:
 

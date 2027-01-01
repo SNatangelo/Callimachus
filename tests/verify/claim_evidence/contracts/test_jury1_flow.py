@@ -6,17 +6,22 @@ import json
 import pytest
 
 from core.verify.claim_evidence.contracts.jury1_flow import (
+    JURY1_EXPLANATION_OUTPUT_SCHEMA,
     JURY1_FLOW_PROMPT_SPEC,
     JURY1_FLOW_SYSTEM_PROMPT,
     build_jury1_flow_payload,
     build_jury1_flow_prompt,
+    jury1_largest_payload_bytes,
     parse_contrary_gate_response,
     parse_explanation_evidence_response,
     parse_full_support_gate_response,
+    parse_overclaim_gate_response,
     parse_support_gate_response,
     parse_topic_gate_response,
 )
 from core.verify.claim_evidence.contracts.schema import ContractError
+from core.verify.claim_evidence.domain.jury1_decisions import SOURCE_NON_DECIDABLE_REASONS
+from core.verify.claim_evidence.domain.jury1_flow import JURY1_FLOW_STAGES
 
 
 SOURCE_HASH = "a" * 64
@@ -121,6 +126,7 @@ def test_payload_requires_nonempty_exact_claim_inputs(field):
     "parser,value",
     [
         (parse_support_gate_response, {"source_supports_any": True}),
+        (parse_overclaim_gate_response, {"answer": False}),
         (parse_full_support_gate_response, {"source_supports_fully": False}),
         (parse_contrary_gate_response, {"paper_demonstrates_opposite": True}),
         (parse_topic_gate_response, {"same_specific_subject": False}),
@@ -176,6 +182,78 @@ def test_post_verdict_explanation_schema_is_exact():
     missing.pop("unsupported_content")
     with pytest.raises(ContractError):
         parse_explanation_evidence_response(missing)
+
+
+def test_largest_payload_of_a_cycle_is_the_longest_one_it_can_send():
+    values = dict(
+        cited_source_mode="full_text", source_hash="a" * 64,
+        source_spans=[{"span_id": "S1", "text": "\u03b2-cells \U0001d6fd."}],
+        claim="Claim.", claim_context="Claim.", citation_marker="[1]")
+    outcomes = ("supports", "overclaim", "partial", "contradicts", "related", "off_topic")
+    calls = [(stage, None) for stage in JURY1_FLOW_STAGES if stage != "explanation_evidence"]
+    calls += [("explanation_evidence", outcome) for outcome in outcomes]
+    sizes = [len(build_jury1_flow_prompt(
+        task_id=stage, determined_outcome=outcome, **values)[1].encode())
+        for stage, outcome in calls]
+    assert {jury1_largest_payload_bytes(build_jury1_flow_payload(
+        task_id=stage, determined_outcome=outcome, **values))
+        for stage, outcome in calls} == {max(sizes)}
+
+
+def _accepts(value):
+    """Whether the parser keeps the verdict, with or without its descriptive labels."""
+    try:
+        parse_explanation_evidence_response(value)
+    except ContractError:
+        return False
+    return True
+
+
+def test_explanation_output_schema_and_parser_accept_the_same_answers():
+    schema = JURY1_EXPLANATION_OUTPUT_SCHEMA
+    fields = schema["properties"]
+    # The example of the task prompt is the shape the model is asked for.
+    text = JURY1_FLOW_PROMPT_SPEC.task_prompt("explanation_evidence")
+    example, _end = json.JSONDecoder().raw_decode(text, text.index('{"reason"'))
+    labels = {"citation_role", "discrepancies"}
+    assert list(fields) == list(example)
+    assert schema["required"] == [name for name in example if name not in labels]
+    assert schema["additionalProperties"] is False
+    base = {**example, "evidence_span_ids": []}
+    assert _accepts(example) and _accepts({**base, "supported_content": None})
+    assert not _accepts({**example, "extra": None})
+
+    empty = {**base, "supported_content": None}
+    for name, rule in fields.items():
+        assert _accepts({key: item for key, item in example.items() if key != name}) == (
+            name in labels), name
+        if name in labels:
+            continue
+        assert _accepts({**empty, name: None}) == ("null" in rule["type"]), name
+        assert not _accepts({**empty, name: 1}), name
+        if rule["type"] == "array":
+            assert not _accepts({**empty, name: "S1"}), name
+            choices = rule["items"].get("enum") or [f"S{n}" for n in range(9)]
+            assert _accepts({**empty, name: choices[:rule["maxItems"]]}), name
+            assert not _accepts({**empty, name: choices[:rule["maxItems"] + 1]}), name
+            assert not _accepts({**empty, name: [None]}), name
+        enum = rule.get("enum") or rule.get("items", {}).get("enum")
+        if enum is None:
+            continue
+        for item in enum:
+            assert _accepts({**empty, name: [item] if rule["type"] == "array" else item})
+        assert not _accepts(
+            {**empty, name: ["other"] if rule["type"] == "array" else "other"}), name
+
+    # The schema must not refuse a verdict the parser keeps for its labels alone.
+    assert fields["citation_role"] == {"type": ["string", "null"]}
+    assert fields["discrepancies"] == {"type": "array", "items": {"type": "string"}}
+    for role, found in (("other", []), (None, ["other"]), (None, ["scope"] * 9)):
+        kept = parse_explanation_evidence_response(
+            {**example, "citation_role": role, "discrepancies": found})
+        assert kept.diagnostics_status == "invalid" and kept.reason == example["reason"]
+    # Nothing the parser knows is missing from the schema.
+    assert set(fields["non_decidable_reason"]["enum"]) == {*SOURCE_NON_DECIDABLE_REASONS, None}
 
 
 def test_explanation_evidence_accepts_six_distinct_spans():

@@ -1,0 +1,425 @@
+{
+ "cand": {
+  "checked_at": "2026-12-16T18:38:19.679156+00:00",
+  "evidence_payload": {
+   "abstract": "Artificial intelligence is beginning to be applied in the medical setting and has potential to improve workflows and errors, impacting patients and clinicians alike. The use of artificial intelligence, and the deep-learning subtype in particular, has been enabled by the use of labeled big data, along with markedly enhanced computing power and cloud storage, across all sectors. In medicine, this is beginning to have an impact at three levels: for clinicians, predominantly via rapid, accurate image interpretation; for health systems, by improving workflow and the potential for reducing medical errors; and for patients, by enabling them to process their own data to promote health. The current limitations, including bias, privacy and security, and lack of transparency, along with the future directions of these applications will be discussed in this article. Over time, marked improvements in accuracy, productivity, and workflow will likely be actualized, but whether that will be used to improve the patient–doctor relationship or facilitate its erosion remains to be seen.",
+   "auxiliary_fulltext_links": [
+    {
+     "content_type": "doi",
+     "discovered_via": "openalex",
+     "identity_context": {
+      "canonical_host": false,
+      "identifiers": {
+       "doi": "10.1038/s41591-018-0300-7",
+       "openalex_id": "https://openalex.org/W2908201961"
+      },
+      "provider": "openalex",
+      "provider_record_id": "https://openalex.org/W2908201961",
+      "title": "High-performance medicine: the convergence of human and artificial intelligence"
+     },
+     "url": "https://doi.org/10.1038/s41591-018-0300-7"
+    },
+    {
+     "content_type": "html",
+     "content_version": "published",
+     "discovered_via": "openalex",
+     "identity_context": {
+      "canonical_host": true,
+      "identifiers": {
+       "doi": "10.1038/s41591-018-0300-7",
+       "openalex_id": "https://openalex.org/W2908201961"
+      },
+      "provider": "openalex",
+      "provider_record_id": "https://openalex.org/W2908201961",
+      "title": "High-performance medicine: the convergence of human and artificial intelligence"
+     },
+     "url": "https://pubmed.ncbi.nlm.nih.gov/30617339"
+    }
+   ],
+   "fulltext_exists": true,
+   "fulltext_links": [
+    {
+     "content_type": "text/html",
+     "discovered_via": "crossref",
+     "identity_context": {
+      "authors": [
+       "Topol"
+      ],
+      "canonical_host": false,
+      "identifiers": {
+       "doi": "10.1038/s41591-018-0300-7"
+      },
+      "provider": "crossref",
+      "source_confidence": 0.85,
+      "title": "High-performance medicine: the convergence of human and artificial intelligence",
+      "year": 2019
+     },
+     "intended_application": "text-mining",
+     "url": "http://www.nature.com/articles/s41591-018-0300-7"
+    },
+    {
+     "content_type": "application/pdf",
+     "discovered_via": "crossref",
+     "identity_context": {
+      "authors": [
+       "Topol"
+      ],
+      "canonical_host": false,
+      "identifiers": {
+       "doi": "10.1038/s41591-018-0300-7"
+      },
+      "provider": "crossref",
+      "source_confidence": 0.85,
+      "title": "High-performance medicine: the convergence of human and artificial intelligence",
+      "year": 2019
+     },
+     "intended_application": "text-mining",
+     "url": "http://www.nature.com/articles/s41591-018-0300-7.pdf"
+    },
+    {
+     "content_type": "doi",
+     "discovered_via": "crossref",
+     "identity_context": {
+      "authors": [
+       "Topol"
+      ],
+      "canonical_host": false,
+      "identifiers": {
+       "doi": "10.1038/s41591-018-0300-7"
+      },
+      "provider": "crossref",
+      "source_confidence": 0.85,
+      "title": "High-performance medicine: the convergence of human and artificial intelligence",
+      "year": 2019
+     },
+     "url": "https://doi.org/10.1038/s41591-018-0300-7"
+    }
+   ],
+   "matched_title": "High-performance medicine: the convergence of human and artificial intelligence",
+   "oa_status": "unknown",
+   "via": "crossref",
+   "work_type": "journal-article"
+  },
+  "identifiers": {},
+  "identity": {
+   "class_": "global",
+   "is_strong": true,
+   "scheme": "doi",
+   "value": "10.1038/s41591-018-0300-7"
+  },
+  "identity_state": "resolved_strong_declared",
+  "match_basis": {
+   "key": "doi:10.1038/s41591-018-0300-7",
+   "scheme": "doi"
+  },
+  "matched_author_records": [
+   {
+    "family": "Topol",
+    "given": "Eric J.",
+    "name": "Eric J. Topol",
+    "orcid": "https://orcid.org/0000-0002-1478-4729"
+   }
+  ],
+  "matched_authors": [
+   {
+    "family": null,
+    "given": null,
+    "literal": null,
+    "name": "Topol",
+    "orcid": null,
+    "particle": null,
+    "suffix": null
+   }
+  ],
+  "matched_issue": "1",
+  "matched_journal_abbrev": "Nat Med",
+  "matched_page": "44-56",
+  "matched_publisher": "Springer Science and Business Media LLC",
+  "matched_title": "High-performance medicine: the convergence of human and artificial intelligence",
+  "matched_url": "https://doi.org/10.1038/s41591-018-0300-7",
+  "matched_venue": "Nature Medicine",
+  "matched_volume": "25",
+  "matched_year": 2019,
+  "metadata": {
+   "authors": [
+    {
+     "family": "Topol",
+     "given": "Eric J.",
+     "literal": null,
+     "name": "Eric J. Topol",
+     "orcid": "https://orcid.org/0000-0002-1478-4729",
+     "particle": null,
+     "suffix": null
+    }
+   ],
+   "doi": "10.1038/s41591-018-0300-7",
+   "editors": [],
+   "entry_type": "journal-article",
+   "first_author": {
+    "family": "Topol",
+    "given": "Eric J.",
+    "literal": null,
+    "name": "Eric J. Topol",
+    "orcid": "https://orcid.org/0000-0002-1478-4729",
+    "particle": null,
+    "suffix": null
+   },
+   "first_author_surname": "topol",
+   "issue": "1",
+   "journal": "Nature Medicine",
+   "journal_abbrev": "Nat Med",
+   "pages": "44-56",
+   "publication_date": "2019-01",
+   "publisher": "Springer Science and Business Media LLC",
+   "raw_entry": "Topol EJ. High-performance medicine: the convergence of human and artificial intelligence. Nat Med. 2019;25(1):44-56. doi:10.1038/s41591-018-0300-7",
+   "source_kind": "article_like",
+   "title": "High-performance medicine: the convergence of human and artificial intelligence",
+   "url": "https://doi.org/10.1038/s41591-018-0300-7",
+   "volume": "25",
+   "year": 2019
+  },
+  "resolution_basis": "doi",
+  "resolved_identifier": null,
+  "retracted": false,
+  "retraction_checked_via": null,
+  "retraction_status": null,
+  "selected_metadata_receipt": {
+   "author_projection": {
+    "order_preserved": true,
+    "projection_lossless": true,
+    "records": [
+     {
+      "family": "Topol",
+      "given": "Eric J.",
+      "name": "Eric J. Topol",
+      "orcid": "https://orcid.org/0000-0002-1478-4729"
+     }
+    ],
+    "retained_source_indexes": [
+     0
+    ],
+    "source_array_present": true,
+    "source_field": "author",
+    "source_item_count": 1
+   },
+   "provider": "crossref",
+   "record_identity": {
+    "scheme": "doi",
+    "value": "10.1038/s41591-018-0300-7"
+   },
+   "selected_identifiers": [
+    {
+     "scheme": "doi",
+     "value": "10.1038/s41591-018-0300-7"
+    }
+   ],
+   "selected_title": "High-performance medicine: the convergence of human and artificial intelligence",
+   "venue_variants": [
+    {
+     "metadata_field": "matched_venue",
+     "source_field": "container-title[0]",
+     "value": "Nature Medicine"
+    },
+    {
+     "metadata_field": "matched_journal_abbrev",
+     "source_field": "short-container-title[0]",
+     "value": "Nat Med"
+    }
+   ],
+   "version": 1
+  },
+  "status": "resolved",
+  "via": "crossref",
+  "work_id": "work-93ad68d876ff66cab652"
+ },
+ "ref": {
+  "authors": [
+   "Topol EJ"
+  ],
+  "ay_suffix": "",
+  "ay_surname": "topol",
+  "ay_year": 2019,
+  "bibliographic_parse": {
+   "conflicts": [],
+   "fields": {
+    "authors": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 8,
+       "raw_value": "Topol EJ",
+       "start": 0
+      }
+     ],
+     "value": [
+      "Topol EJ"
+     ]
+    },
+    "doi": {
+     "rule": "common-extractor:unique-literal-value",
+     "spans": [
+      {
+       "end": 147,
+       "raw_value": "10.1038/s41591-018-0300-7",
+       "start": 122
+      }
+     ],
+     "value": "10.1038/s41591-018-0300-7"
+    },
+    "first_author": {
+     "rule": "nlm-journal:surname-before-initials",
+     "spans": [
+      {
+       "end": 5,
+       "raw_value": "Topol",
+       "start": 0
+      }
+     ],
+     "value": "Topol"
+    },
+    "issue": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 109,
+       "raw_value": "1",
+       "start": 108
+      }
+     ],
+     "value": "1"
+    },
+    "journal": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 98,
+       "raw_value": "Nat Med",
+       "start": 91
+      }
+     ],
+     "value": "Nat Med"
+    },
+    "pages": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 116,
+       "raw_value": "44-56",
+       "start": 111
+      }
+     ],
+     "value": "44-56"
+    },
+    "title": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 89,
+       "raw_value": "High-performance medicine: the convergence of human and artificial intelligence",
+       "start": 10
+      }
+     ],
+     "value": "High-performance medicine: the convergence of human and artificial intelligence"
+    },
+    "volume": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 107,
+       "raw_value": "25",
+       "start": 105
+      }
+     ],
+     "value": "25"
+    },
+    "year": {
+     "rule": "nlm-journal",
+     "spans": [
+      {
+       "end": 104,
+       "raw_value": "2019",
+       "start": 100
+      }
+     ],
+     "value": 2019
+    }
+   },
+   "reader": "nlm-journal",
+   "status": "parsed",
+   "version": "1"
+  },
+  "cited_coordinates": [
+   {
+    "extractor_version": "cited-coordinates/v2",
+    "kind": "container",
+    "normalized_value": "Nat Med",
+    "raw_value": "Nat Med",
+    "rule_id": "volume_issue_locator",
+    "spans": [
+     {
+      "raw_end": 98,
+      "raw_start": 91
+     }
+    ]
+   },
+   {
+    "extractor_version": "cited-coordinates/v2",
+    "kind": "volume",
+    "normalized_value": "25",
+    "raw_value": "25",
+    "rule_id": "volume_issue_locator",
+    "spans": [
+     {
+      "raw_end": 107,
+      "raw_start": 105
+     }
+    ]
+   },
+   {
+    "extractor_version": "cited-coordinates/v2",
+    "kind": "issue",
+    "normalized_value": "1",
+    "raw_value": "1",
+    "rule_id": "volume_issue_locator",
+    "spans": [
+     {
+      "raw_end": 109,
+      "raw_start": 108
+     }
+    ]
+   },
+   {
+    "extractor_version": "cited-coordinates/v2",
+    "kind": "article_page_range",
+    "normalized_value": "44-56",
+    "raw_value": "44-56",
+    "rule_id": "volume_issue_locator",
+    "spans": [
+     {
+      "raw_end": 116,
+      "raw_start": 111
+     }
+    ]
+   }
+  ],
+  "doi": "10.1038/s41591-018-0300-7",
+  "first_author": "Topol",
+  "id": "ref-f614f6e927",
+  "indexability": "high",
+  "isbn": null,
+  "issue": "1",
+  "journal": "Nat Med",
+  "pages": "44-56",
+  "pmid": null,
+  "raw_entry": "Topol EJ. High-performance medicine: the convergence of human and artificial intelligence. Nat Med. 2019;25(1):44-56. doi:10.1038/s41591-018-0300-7",
+  "ref_id": "ref-f614f6e927",
+  "ref_number": 1,
+  "source_kind": "article_like",
+  "source_type": "article",
+  "source_type_confidence": "high",
+  "title": "High-performance medicine: the convergence of human and artificial intelligence",
+  "url": null,
+  "volume": "25",
+  "year": 2019
+ }
+}

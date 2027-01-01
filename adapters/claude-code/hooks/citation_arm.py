@@ -7,11 +7,12 @@ citation_arm.py — Claude Code UserPromptSubmit hook: arm the verification requ
 the USER's words (which the agent cannot reword), so the Stop hook can later force — or
 itself launch — a real run.
 
-Wire it in .claude/settings.json:
+Wire it in USER-level ~/.claude/settings.json, by the absolute path of an installation the
+agent cannot write (see settings.example.json):
 
   { "hooks": { "UserPromptSubmit": [ { "hooks": [
       { "type": "command",
-        "command": "python3 adapters/claude-code/hooks/citation_arm.py" } ] } ] } }
+        "command": "/usr/bin/python3 -E -s /opt/citation-verifier/adapters/claude-code/hooks/citation_arm.py" } ] } ] } }
 
 On each user prompt:
   - if it is a citation-verification request (tight regex: an action verb near a
@@ -133,7 +134,7 @@ def main():
     # Injected context (UserPromptSubmit stdout is added to the model's context).
     print("[citation-verifier] This is a citation-verification task. It MUST be done by the "
           "deterministic runner — run `"
-          f"{_run_command('--input', '<manuscript>', '--autonomous')}`. Do NOT "
+          f"{_run_command('--agent-identity', 'claude-code', '--autonomous', '--input', '<manuscript>')}`. Do NOT "
           "verify by reading the sources yourself, and present results with "
           f"`{_run_command('present')}` (never paste the report). The turn cannot end until a "
           "signed run exists"

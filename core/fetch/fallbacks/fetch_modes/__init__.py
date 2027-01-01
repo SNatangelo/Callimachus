@@ -40,11 +40,10 @@ def _aliases(module) -> tuple[str, ...]:
     return tuple(a for a in aliases if a)
 
 
-def mode_choices() -> tuple[str, ...]:
+def _mode_choices(loaded_modes: list[tuple[str, object | None]]) -> tuple[str, ...]:
     names = ["off"]
     seen = {"off"}
-    for module_name in discover_module_names():
-        mod = load_module(module_name)
+    for _module_name, mod in loaded_modes:
         if mod is None:
             continue
         for value in (_mode_name(mod),) + _aliases(mod):
@@ -54,18 +53,34 @@ def mode_choices() -> tuple[str, ...]:
     return tuple(names)
 
 
-def configured_mode_name(environ: dict[str, str] | None = None) -> str:
+def mode_choices() -> tuple[str, ...]:
+    return _mode_choices(_loaded_modes())
+
+
+def _requested_mode(environ: dict[str, str] | None) -> str:
     env = environ or os.environ
-    value = (env.get(ENV_CHALLENGE_MODE) or DEFAULT_CHALLENGE_MODE).strip().lower()
+    return (env.get(ENV_CHALLENGE_MODE) or DEFAULT_CHALLENGE_MODE).strip().lower()
+
+
+def configured_mode_name(environ: dict[str, str] | None = None) -> str:
+    value = _requested_mode(environ)
     return value if value in mode_choices() else DEFAULT_CHALLENGE_MODE
 
 
+def _loaded_modes() -> list[tuple[str, object | None]]:
+    """Discover and attempt to import each mode once for the current call."""
+    return [
+        (module_name, load_module(module_name))
+        for module_name in discover_module_names()
+    ]
+
+
 def selected_module(environ: dict[str, str] | None = None):
-    selected = configured_mode_name(environ)
+    selected = _requested_mode(environ)
+    loaded_modes = _loaded_modes()
     if selected == DEFAULT_CHALLENGE_MODE:
         return None
-    for module_name in discover_module_names():
-        mod = load_module(module_name)
+    for _module_name, mod in loaded_modes:
         if mod is None:
             continue
         names = {_mode_name(mod), *_aliases(mod)}
@@ -75,15 +90,15 @@ def selected_module(environ: dict[str, str] | None = None):
 
 
 def status_rows(environ: dict[str, str] | None = None) -> list[dict]:
-    env = environ or os.environ
-    selected = configured_mode_name(env)
+    requested = _requested_mode(environ)
+    loaded_modes = _loaded_modes()
+    selected = requested if requested in _mode_choices(loaded_modes) else DEFAULT_CHALLENGE_MODE
     rows = [{
         "name": "off",
         "selected": selected == "off",
         "loadable": True,
     }]
-    for module_name in discover_module_names():
-        mod = load_module(module_name)
+    for module_name, mod in loaded_modes:
         if mod is None:
             rows.append({"name": module_name, "selected": False, "loadable": False})
             continue

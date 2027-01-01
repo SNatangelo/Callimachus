@@ -63,6 +63,19 @@ def _failure(stage: str, error: BaseException) -> None:
         pass
 
 
+def current_run_dir() -> str | None:
+    """Return the run directory bound to this thread, if any."""
+    return getattr(_LOCAL, "run_dir", None)
+
+
+def current_ref_ids() -> tuple[str, ...]:
+    """The references the request about to be sent is for, if known."""
+    ref_ids = set((getattr(_LOCAL, "operation", None) or {}).get("ref_ids") or ())
+    if getattr(_LOCAL, "ref_id", None):
+        ref_ids.add(_LOCAL.ref_id)
+    return tuple(sorted(ref_ids))
+
+
 @contextlib.contextmanager
 def bind_run(
     run_dir: str, *, ref_id: str | None = None,
@@ -78,6 +91,7 @@ def bind_run(
         getattr(_LOCAL, "repo", None), getattr(_LOCAL, "ref_id", None),
         getattr(_LOCAL, "manuscript_input_sha256", None),
     )
+    previous_run_dir = getattr(_LOCAL, "run_dir", None)
     repo = None
     try:
         from core.infra.db import RunRepository
@@ -89,9 +103,11 @@ def bind_run(
         )
     _LOCAL.repo, _LOCAL.ref_id = repo, ref_id
     _LOCAL.manuscript_input_sha256 = manuscript_input_sha256
+    _LOCAL.run_dir = run_dir
     try:
         yield
     finally:
+        _LOCAL.run_dir = previous_run_dir
         if repo is not None:
             try:
                 repo.close()
@@ -156,6 +172,23 @@ def append_ref_mapping(operation_id: str | None, ref_id: str | None) -> None:
             repo.append_resolve_transport_ref_mapping(operation_id, ref_id)
         except Exception as error:
             _failure("mapping", error)
+
+
+def append_ref_mapping_once(
+    lock, mapped_ref_ids: set[str], operation_id: str | None, ref_id: str | None,
+) -> None:
+    """Persist one late reference mapping per operation entry.
+
+    The provider lock protects the in-memory claim only. Storage telemetry runs
+    after releasing it so repository I/O cannot block unrelated lookups.
+    """
+    if not operation_id or not ref_id:
+        return
+    with lock:
+        if ref_id in mapped_ref_ids:
+            return
+        mapped_ref_ids.add(ref_id)
+    append_ref_mapping(operation_id, ref_id)
 
 
 def record_institutional_search(query: str, provenance: dict, candidates: list[dict]) -> None:

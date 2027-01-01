@@ -5,15 +5,6 @@
 """Infrastructure, configuration, and autonomous-runner tests."""
 from tests._bootstrap import *  # noqa: F401,F403
 
-import hashlib
-import sqlite3
-from unittest import mock
-from tests import test_run_report as _test_run_report
-
-
-
-
-
 
 def _current_fetch_task(repo):
     """Create the complete Fetch snapshot required by the current task contract."""
@@ -36,19 +27,3 @@ def _current_fetch_task(repo):
         },
         "instructions": "Retrieve an auditable source.",
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import urllib.parse
 
+from core.shared.url_text import parse_url
+
 NAME = "browser_like"
 
 # Domains that serve a cookie-wall before showing content.
@@ -21,13 +23,13 @@ _COOKIE_CONSENT: dict[str, str] = {
 def _same_origin(url: str, referer: str | None) -> bool:
     if not referer:
         return False
-    u = urllib.parse.urlparse(url)
-    r = urllib.parse.urlparse(referer)
+    u = parse_url(url)
+    r = parse_url(referer)
     return bool(u.scheme and u.netloc and u.scheme == r.scheme and u.netloc == r.netloc)
 
 
 def _consent_cookie(url: str) -> str | None:
-    host = (urllib.parse.urlparse(url).netloc or "").lower()
+    host = (parse_url(url).netloc or "").lower()
     # Exact match first, then suffix match (e.g. ".acm.org" matches any ACM host).
     if host in _COOKIE_CONSENT:
         return _COOKIE_CONSENT[host]

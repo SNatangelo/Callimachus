@@ -13,16 +13,29 @@ from __future__ import annotations
 import heapq
 import os
 import re
-import sqlite3
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import quote
 
+from core.app.desktop_progress import (
+    phase_progress as _phase_progress,
+    progress_counts as _progress_counts,
+    source_counts as _source_counts,
+    report_verification_counts as _verification_counts,
+)
+from core.app.desktop_verification_records import (
+    accepted_jury1_outcomes as _accepted_jury1_outcomes,
+    attach_source_verification_records as _attach_source_verification_records,
+    verification_pair_views as _verification_pair_views,
+    verification_pair_views_with_rows as _verification_pair_views_with_rows,
+)
 from core.app.guided_fetch import build_source_inventory
+from core.app.source_next_steps import source_next_steps, source_texts_read
 from core.fetch.storage import content_store
 from core.infra.db import RunRepository
-from core.report.verification_projection import project_verification_pairs
+from core.infra.db.verify.partly_read import partly_read_pairs
+from core.infra.db.verify.secondhand_storage import awaiting_an_answer
 
 
 def _identity_review_only(pending_tasks: list[Any]) -> bool:
@@ -30,6 +43,36 @@ def _identity_review_only(pending_tasks: list[Any]) -> bool:
         task.task_kind == "source_identity_attestation"
         for task in pending_tasks
     )
+
+
+def _report_location(run_dir: str) -> dict[str, Any]:
+    from core.report.publication import current
+    from core.infra.integrity.authority import AuthorityError
+    from core.infra.integrity.gate import IntegrityGateError
+
+    root = Path(run_dir)
+    try:
+        return current(str(root))
+    except (AuthorityError, IntegrityGateError, OSError, ValueError) as exc:
+        # Keep run metadata usable offline without treating an unsigned
+        # live pointer as the current authority-selected publication.
+        return {"directory": None, "publication": None, "authority_bound": False,
+                "pending": False, "selection_error": str(exc)}
+
+
+def _report_html_path(run_dir: str, publication: Mapping[str, Any]) -> Path | None:
+    directory = publication.get("directory")
+    if not directory:
+        return None
+    report = Path(directory) / "report.html"
+    if report.is_file():
+        return report
+    # A root preview is not part of a revision manifest or a signed baseline.
+    if publication.get("publication") is None and not publication.get("authority_bound"):
+        preview = Path(run_dir) / "report.preview.html"
+        if preview.is_file():
+            return preview
+    return None
 
 
 def load_run_brief(run_dir: str) -> dict[str, Any]:
@@ -44,7 +87,8 @@ def load_run_brief(run_dir: str) -> dict[str, Any]:
     try:
         run = repo.get_run()
         settings = repo.list_run_settings()
-        pending = repo.list_pending_tasks()
+        pending = awaiting_an_answer(repo.list_pending_tasks())
+        correction_work = repo.source_correction_work()
         action_required = bool(pending)
         identity_review_only = _identity_review_only(pending)
         crash_recoverable = repo.detect_interrupted_run(stale_after_seconds=120)
@@ -52,12 +96,11 @@ def load_run_brief(run_dir: str) -> dict[str, Any]:
         repo.close()
 
     child = Path(absolute_run_dir)
-    report_path = child / "report.md"
-    journal_path = child / "report.journal.md"
-    report_html_path = child / "report.html"
-    if not report_html_path.is_file():
-        preview_path = child / "report.preview.html"
-        report_html_path = preview_path if preview_path.is_file() else None
+    publication = _report_location(absolute_run_dir)
+    report_root = Path(publication["directory"]) if publication["directory"] else None
+    report_path = report_root / "report.md" if report_root else None
+    journal_path = report_root / "report.journal.md" if report_root else None
+    report_html_path = _report_html_path(absolute_run_dir, publication)
     input_label = os.path.basename(run.input_path) or run.input_path
     return {
         "available": True,
@@ -73,8 +116,11 @@ def load_run_brief(run_dir: str) -> dict[str, Any]:
         "action_required": action_required,
         "identity_review_only": identity_review_only,
         "crash_recoverable": crash_recoverable,
-        "report_present": report_path.is_file(),
-        "report_journal_present": journal_path.is_file(),
+        "report_present": report_path is not None and report_path.is_file(),
+        "report_journal_present": journal_path is not None and journal_path.is_file(),
+        "report_publication_pending": publication["pending"] or any(row["state"] in {"pending", "scheduled"} for row in correction_work),
+        "report_authority_bound": publication["authority_bound"],
+        "report_selection_error": publication.get("selection_error"),
         "report_html_present": report_html_path is not None,
         "report_html_path": (
             str(report_html_path) if report_html_path is not None else None
@@ -206,9 +252,11 @@ def load_run_snapshot(
     try:
         run = repo.get_run()
         settings = repo.list_run_settings()
-        pending = repo.list_pending_tasks()
-        pair_states = repo.verification_pair_state_payloads()
-        pairs = _verification_pair_views(repo, pair_states)
+        pending = awaiting_an_answer(repo.list_pending_tasks())
+        correction_work = repo.source_correction_work()
+        current_ref_ids = [row["ref_id"] for row in inventory["references"]]
+        pair_states = repo.current_verification_pair_states(ref_ids=current_ref_ids)
+        pairs, verification_rows = _verification_pair_views_with_rows(repo, pair_states)
         progress_counts = _progress_counts(repo, inventory["references"], pairs)
         snapshot = {
             "run_dir": absolute_run_dir,
@@ -221,8 +269,9 @@ def load_run_snapshot(
             "parse_review_pending": sum(
                 task.slot == "parse_review" for task in pending
             ),
+            "parse_review_ref_ids": _parse_review_ref_ids(pending),
+            "fetch_pending_ref_ids": _fetch_pending_ref_ids(pending),
             "fetch_paused": bool(settings.get("fetch_paused")),
-            "institutional_access": settings.get("institutional_access") or {},
             "references_only": bool(settings.get("references_only")),
             "run_status": run.status,
             "input": {"label": os.path.basename(run.input_path) or run.input_path,
@@ -230,8 +279,16 @@ def load_run_snapshot(
             "accuracy": run.accuracy,
             "source_inventory": inventory["references"],
             "verification_pairs": pairs,
+            "verification_rows": verification_rows,
             "progress_counts": progress_counts,
+            "source_correction_pending": sum(row["state"] in {"pending", "scheduled"} for row in correction_work),
+            "source_correction_unresolved": len(repo.effective_parse_payload().get("source_correction_unresolved", ())) if correction_work else 0,
         }
+        if run.status == "completed" and run.phase == "done":
+            publication = _report_location(absolute_run_dir)
+            report_html_path = _report_html_path(absolute_run_dir, publication)
+            snapshot["report_html_present"] = report_html_path is not None
+            snapshot["report_html_path"] = str(report_html_path) if report_html_path else None
         snapshot["phase_progress"] = _phase_progress(snapshot)
         return snapshot
     finally:
@@ -245,7 +302,8 @@ def load_run_overview(run_dir: str) -> dict[str, Any]:
     try:
         run = repo.get_run()
         settings = repo.list_run_settings()
-        pending = repo.list_pending_tasks()
+        pending = awaiting_an_answer(repo.list_pending_tasks())
+        correction_work = repo.source_correction_work()
         progress_counts = repo.run_progress_counts()
         overview = {
             "run_dir": absolute_run_dir,
@@ -258,8 +316,9 @@ def load_run_overview(run_dir: str) -> dict[str, Any]:
             "parse_review_pending": sum(
                 task.slot == "parse_review" for task in pending
             ),
+            "parse_review_ref_ids": _parse_review_ref_ids(pending),
+            "fetch_pending_ref_ids": _fetch_pending_ref_ids(pending),
             "fetch_paused": bool(settings.get("fetch_paused")),
-            "institutional_access": settings.get("institutional_access") or {},
             "references_only": bool(settings.get("references_only")),
             "run_status": run.status,
             "input": {
@@ -268,15 +327,38 @@ def load_run_overview(run_dir: str) -> dict[str, Any]:
             },
             "accuracy": run.accuracy,
             "progress_counts": progress_counts,
+            "source_correction_pending": sum(row["state"] in {"pending", "scheduled"} for row in correction_work),
+            "source_correction_unresolved": len(repo.effective_parse_payload().get("source_correction_unresolved", ())) if correction_work else 0,
             "updated_at": run.updated_at or run.created_at,
             "verification_activity_revision": repo._conn.execute(
                 "SELECT COALESCE(MAX(rowid), 0) FROM llm_dispatch_events"
             ).fetchone()[0],
         }
+        if run.status == "completed" and run.phase == "done":
+            publication = _report_location(absolute_run_dir)
+            report_html_path = _report_html_path(absolute_run_dir, publication)
+            overview["report_html_present"] = report_html_path is not None
+            overview["report_html_path"] = str(report_html_path) if report_html_path else None
         overview["phase_progress"] = _phase_progress(overview)
         return overview
     finally:
         repo.close()
+
+
+def _parse_review_ref_ids(tasks) -> list[str]:
+    """Return refs named by pending Parse-review tasks (claim-only tasks excluded)."""
+    return sorted({
+        task.ref_id for task in tasks
+        if task.slot == "parse_review" and task.ref_id
+    })
+
+
+def _fetch_pending_ref_ids(tasks) -> list[str]:
+    """Return refs named by pending manual Fetch tasks."""
+    return sorted({
+        task.ref_id for task in tasks
+        if task.slot == "fetch" and getattr(task, "ref_id", None)
+    })
 
 
 def load_source_page(
@@ -293,14 +375,18 @@ def load_source_page(
     ref_ids = [row["ref_id"] for row in references]
     repo = RunRepository.open_readonly(os.path.abspath(run_dir))
     try:
-        pair_states = repo.verification_pair_state_payloads(ref_ids=ref_ids)
+        pair_states = repo.current_verification_pair_states(ref_ids=ref_ids)
         pairs = _verification_pair_views(repo, pair_states, ref_ids=ref_ids)
-        total = repo.count_references()
+        total = repo.count_effective_references()
+        parse_review_ref_ids = _parse_review_ref_ids(
+            repo.list_pending_tasks(slot="parse_review", ref_ids=ref_ids)
+        )
     finally:
         repo.close()
     return {
         "total": total,
         "phase": inventory["run"].get("phase"),
+        "parse_review_ref_ids": parse_review_ref_ids,
         "source_inventory": references,
         "verification_pairs": pairs,
     }
@@ -322,7 +408,7 @@ def load_source_detail(run_dir: str, ref_id: str) -> dict[str, Any] | None:
     repo = RunRepository.open_readonly(absolute_run_dir)
     try:
         ref_ids = [ref_id]
-        pair_states = repo.verification_pair_state_payloads(ref_ids=ref_ids)
+        pair_states = repo.current_verification_pair_states(ref_ids=ref_ids)
         projection_payloads = (
             repo.verification_pair_projection_payloads(ref_ids=ref_ids)
             if any(state.get("status") != "open" for state in pair_states)
@@ -333,11 +419,12 @@ def load_source_detail(run_dir: str, ref_id: str) -> dict[str, Any] | None:
             projection_payloads=projection_payloads,
         )
         if projection_payloads is not None:
-            _attach_source_verification_records(pairs, pair_states, projection_payloads)
+            _attach_source_verification_records(
+                pairs, pair_states, projection_payloads, partly_read=partly_read_pairs(repo))
         else:
             for pair in pairs:
                 pair["jury1_record"] = None
-                pair["jury2_record"] = {"result": "pending", "reason": None}
+                pair["jury2_record"] = {"result": "pending", "reason": None, "passages": []}
         claim_labels = {}
         for pair in pairs:
             claim_id = pair.get("claim_id")
@@ -350,6 +437,21 @@ def load_source_detail(run_dir: str, ref_id: str) -> dict[str, Any] | None:
             claim = claim_labels[claim_id]
             pair["claim_text"] = claim.get("sentence")
             pair["citation_marker"] = claim.get("marker_raw")
+            pair["current_text_availability"] = (
+                (reference.get("fetch") or {}).get("current_text_availability")
+                or "unknown"
+            )
+            pair["verification_basis"] = (
+                (pair.get("jury1_record") or {}).get("verification_basis")
+            )
+        next_steps_of_source = source_next_steps(repo, reference, pairs, projection_payloads)
+        parse_review = [
+            {"kind": task.task_payload.get("review_kind")}
+            for task in repo.list_pending_tasks(
+                slot="parse_review", ref_ids=ref_ids,
+            )
+            if task.ref_id == ref_id
+        ]
     finally:
         repo.close()
 
@@ -358,7 +460,283 @@ def load_source_detail(run_dir: str, ref_id: str) -> dict[str, Any] | None:
         "resolved": reference.get("resolve"),
         "fetch": reference.get("fetch"),
         "verification_pairs": pairs,
+        "parse_review": parse_review,
+        "next_steps": next_steps_of_source,
+        "texts_read": source_texts_read(ref_id, projection_payloads),
     }
+
+
+def load_claim_results(run_dir: str) -> dict[str, Any]:
+    """Return claim-centric results with each citation pair and scope separate."""
+    from core.app.source_corrections.contracts import (
+        report_citations,
+        report_unresolved_corrections,
+    )
+    from core.report.claim_badge_inputs import with_missing_entry_citations
+    from core.report.io import _current_text_availability_by_ref
+    from core.report.rollup import is_orphan_citation
+
+    absolute_run_dir = os.path.abspath(run_dir)
+    inventory = build_source_inventory(
+        absolute_run_dir, include_fetch_attempts=False,
+    )
+    source_by_ref = {
+        row["ref_id"]: row
+        for row in inventory.get("references", ())
+        if isinstance(row, dict) and isinstance(row.get("ref_id"), str)
+    }
+
+    repo = RunRepository.open_readonly(absolute_run_dir)
+    try:
+        claims = [
+            {**asdict(item), "id": item.claim_id}
+            for item in repo.list_claims()
+        ]
+        effective_parse = repo.effective_parse_payload()
+        unresolved_corrections = report_unresolved_corrections(effective_parse)
+        citations = [
+            citation for citation in with_missing_entry_citations(
+                effective_parse.get("claims", []),
+                report_citations(effective_parse, unresolved_corrections),
+                effective_parse.get("references", []),
+            )
+            if not citation.get("source_correction_status")
+        ]
+        effective_references = effective_parse.get("references", [])
+        effective_references_by_id = {
+            row["id"]: row
+            for row in effective_references
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        resolve_map = repo.resolve_payload_map()
+        fetch_attempts_by_ref = {
+            row["id"]: repo.list_fetch_attempts(row["id"])
+            for row in effective_references
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        effective_text_availability_by_ref = _current_text_availability_by_ref(
+            absolute_run_dir,
+            effective_references,
+            resolve_map,
+            repo.source_manifest_payload(),
+            fetch_attempts_by_ref,
+            repo.list_integrity_unit_completions("fetch_auto"),
+            repo.get_run().phase,
+        )
+        states = repo.current_verification_pair_states()
+        terminal_refs = sorted({
+            str(state["ref_id"])
+            for state in states
+            if state.get("status") != "open"
+            and isinstance(state.get("ref_id"), str)
+        })
+        payloads = (
+            repo.verification_pair_projection_payloads(ref_ids=terminal_refs)
+            if terminal_refs
+            else {
+                "pair_states": states,
+                "candidates": [],
+                "candidate_events": [],
+                "logical_requests": [],
+            }
+        )
+        pairs = _verification_pair_views(
+            repo, states, projection_payloads=payloads,
+        )
+        _attach_source_verification_records(
+            pairs, states, payloads, partly_read=partly_read_pairs(repo))
+    finally:
+        repo.close()
+
+    pairs_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for pair in pairs:
+        ref_id = pair.get("ref_id")
+        source = source_by_ref.get(ref_id) or {}
+        effective_reference = effective_references_by_id.get(ref_id) or {}
+        parsed = source.get("parsed") if isinstance(source, dict) else {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        pair["current_text_availability"] = effective_text_availability_by_ref.get(
+            ref_id, "unknown",
+        )
+        jury1_record = pair.get("jury1_record")
+        pair["verification_basis"] = (
+            jury1_record.get("verification_basis")
+            if isinstance(jury1_record, dict) else None
+        )
+        pair["source_title"] = (
+            effective_reference.get("title")
+            or effective_reference.get("raw_entry")
+            or parsed.get("title")
+            or parsed.get("raw_entry")
+        )
+        pairs_by_key.setdefault(
+            (str(pair.get("claim_id") or ""), str(pair.get("ref_id") or "")),
+            [],
+        ).append(pair)
+
+    citations_by_claim: dict[str, list[dict[str, Any]]] = {}
+    for citation in citations:
+        claim_id = citation.get("claim_id")
+        if isinstance(claim_id, str):
+            citations_by_claim.setdefault(claim_id, []).append(citation)
+
+    unresolved_by_claim: dict[str, list[dict[str, Any]]] = {}
+    for occurrence in unresolved_corrections:
+        claim_id = occurrence.get("claim_id")
+        if isinstance(claim_id, str):
+            unresolved_by_claim.setdefault(claim_id, []).append(occurrence)
+
+    claim_results = []
+    for claim in claims:
+        claim_id = str(claim.get("id") or "")
+        claim_citations = citations_by_claim.get(claim_id, [])
+        claim_unresolved = unresolved_by_claim.get(claim_id, [])
+        ref_ids = list(dict.fromkeys(
+            citation["ref_id"] for citation in claim_citations
+            if isinstance(citation.get("ref_id"), str)
+        ))
+        pair_results = []
+        for ref_id in ref_ids:
+            scoped = pairs_by_key.get((claim_id, ref_id), [])
+            if scoped:
+                pair_results.extend(scoped)
+                continue
+            source = source_by_ref.get(ref_id) or {}
+            effective_reference = effective_references_by_id.get(ref_id) or {}
+            parsed = source.get("parsed") if isinstance(source, dict) else {}
+            if not isinstance(parsed, dict):
+                parsed = {}
+            pair_results.append({
+                "claim_id": claim_id,
+                "ref_id": ref_id,
+                "scope": None,
+                "status": None,
+                "terminal_outcome": None,
+                "terminal_cause": None,
+                "winner_call_id": None,
+                "in_progress": False,
+                "jury1_outcome": None,
+                "jury1_record": None,
+                "jury2_record": {"result": "pending", "reason": None, "passages": []},
+                "current_text_availability": effective_text_availability_by_ref.get(
+                    ref_id, "unknown",
+                ),
+                "verification_basis": None,
+                "source_title": (
+                    effective_reference.get("title")
+                    or effective_reference.get("raw_entry")
+                    or parsed.get("title") or parsed.get("raw_entry")
+                ),
+            })
+        claim_results.append({
+            "claim": claim,
+            "citations": claim_citations,
+            "source_correction_unresolved": claim_unresolved,
+            "pair_results": pair_results,
+        })
+
+    return {
+        "claims": claim_results,
+        "orphan_citations": sum(map(is_orphan_citation, citations)),
+    }
+
+
+def _session_seconds(rows) -> int | None:
+    """Total recorded session time; ``None`` when no session or an unreadable one."""
+    total = 0.0
+    seen = False
+    for row in rows:
+        try:
+            started = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+            # An unfinished session is bounded by its last recorded heartbeat.
+            ended = datetime.fromisoformat(str(row[1] or row[2]).replace("Z", "+00:00"))
+            if (started.tzinfo is None) != (ended.tzinfo is None):
+                return None  # naive and aware times cannot be compared: unrecorded
+            elapsed = (ended - started).total_seconds()
+        except (ValueError, TypeError, IndexError):
+            return None
+        total += max(0.0, elapsed)
+        seen = True
+    return int(total) if seen else None
+
+
+def _jury_models(config: Any) -> tuple[list[str], list[str]]:
+    """Distinct models of the frozen lanes eligible for Jury 1 and Jury 2.
+
+    Jury 2 models are listed only while its recorded level is on; malformed
+    provider or lane entries are skipped rather than raising.
+    """
+    jury1: list[str] = []
+    jury2: list[str] = []
+    if not isinstance(config, Mapping):
+        return jury1, jury2
+    providers = config.get("providers")
+    jury2_on = config.get("jury2_level") in {"low", "medium", "high"}
+    for provider in providers if isinstance(providers, (list, tuple)) else ():
+        lanes = provider.get("lanes") if isinstance(provider, Mapping) else None
+        for lane in lanes if isinstance(lanes, (list, tuple)) else ():
+            if not isinstance(lane, Mapping):
+                continue
+            model = lane.get("model")
+            if not isinstance(model, str) or not model:
+                continue
+            if lane.get("jury1_eligible") is True and model not in jury1:
+                jury1.append(model)
+            if jury2_on and lane.get("jury2_eligible") is True and model not in jury2:
+                jury2.append(model)
+    return jury1, jury2
+
+
+def _ai_summary_strip(run_dir: str) -> dict[str, Any] | None:
+    """Frozen AI-summary choice and whether the current report has a summary."""
+    from core.report.ai_summary.config import SummaryConfigError, load_run_summary_config
+    from core.report.ai_summary import SummaryGenerationError, report_to_open
+
+    try:
+        config = load_run_summary_config(run_dir)
+        if not config.get("enabled"):
+            return {"state": "not_set", "model": None}
+        report = _report_html_path(run_dir, _report_location(run_dir))
+        ready = report is not None and report_to_open(run_dir, str(report)).summary == "ready"
+    except (SummaryConfigError, SummaryGenerationError, OSError):
+        return None
+    return {"state": "ready" if ready else None, "model": config.get("model")}
+
+
+def load_run_history_strip(run_dir: str) -> dict[str, Any]:
+    """Read-only values for the History detail strip; unrecorded values are ``None``/empty.
+
+    Duration sums ``run_sessions`` (existing table). Jury models come from the
+    frozen ``verify_claim_evidence_config`` run setting. The AI-summary choice is
+    the frozen per-run ``ai-summary-config.json``; ``ready`` means the
+    current report has its summary. Running/Failed are not recorded and stay unset.
+    """
+    repo = RunRepository.open_readonly(os.path.abspath(run_dir))
+    try:
+        sessions = repo._conn.execute(
+            "SELECT started_at, ended_at, heartbeat_at FROM run_sessions ORDER BY started_at"
+        ).fetchall()
+        config = repo.list_run_settings().get("verify_claim_evidence_config")
+    finally:
+        repo.close()
+    jury1, jury2 = _jury_models(config)
+    return {
+        "duration_seconds": _session_seconds(sessions),
+        "started_at": sessions[0][0] if sessions else None,
+        "ended_at": sessions[-1][1] if sessions else None,
+        "jury1_models": jury1,
+        "jury2_models": jury2,
+        "ai_summary": _ai_summary_strip(os.path.abspath(run_dir)),
+    }
+
+
+def _isolated_history_strip(run_dir: str) -> dict[str, Any] | None:
+    """The strip, or ``None`` (shown as ``—``) so it never marks the run unavailable."""
+    try:
+        return load_run_history_strip(run_dir)
+    except Exception:
+        return None
 
 
 def load_run_summary(run_dir: str) -> dict[str, Any]:
@@ -367,15 +745,12 @@ def load_run_summary(run_dir: str) -> dict[str, Any]:
     try:
         snapshot = load_run_snapshot(str(child))
         counts = _source_counts(snapshot["source_inventory"])
-        verification_counts = _verification_counts(
-            snapshot["verification_pairs"]
-        )
-        report_path = child / "report.md"
-        journal_path = child / "report.journal.md"
-        report_html_path = child / "report.html"
-        if not report_html_path.is_file():
-            preview_path = child / "report.preview.html"
-            report_html_path = preview_path if preview_path.is_file() else None
+        verification_counts = _verification_counts(snapshot["run_dir"], snapshot["verification_rows"])
+        publication = _report_location(str(child))
+        report_root = Path(publication["directory"]) if publication["directory"] else None
+        report_path = report_root / "report.md" if report_root else None
+        journal_path = report_root / "report.journal.md" if report_root else None
+        report_html_path = _report_html_path(str(child), publication)
         repo = RunRepository.open_readonly(str(child))
         try:
             audit_present = bool(repo.list_phase_events())
@@ -399,12 +774,16 @@ def load_run_summary(run_dir: str) -> dict[str, Any]:
             ),
             "source_counts": counts,
             "verification_counts": verification_counts,
+            "strip": _isolated_history_strip(str(child)),
             "action_required": snapshot["action_required"],
             "parse_review_pending": snapshot["parse_review_pending"],
             "crash_recoverable": crash_recoverable,
             "audit_present": audit_present,
-            "report_present": report_path.is_file(),
-            "report_journal_present": journal_path.is_file(),
+            "report_present": report_path is not None and report_path.is_file(),
+            "report_journal_present": journal_path is not None and journal_path.is_file(),
+            "report_publication_pending": publication["pending"] or bool(snapshot.get("source_correction_pending")),
+            "report_authority_bound": publication["authority_bound"],
+            "report_selection_error": publication.get("selection_error"),
             "report_html_present": report_html_path is not None,
             "report_html_path": (
                 str(report_html_path) if report_html_path is not None else None
@@ -455,112 +834,22 @@ def discover_run_summaries(runs_root: str) -> list[dict[str, Any]]:
 def load_cache_inventory(
     run_dir: str | None = None, environ: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Return reusable parsed texts only, never user-library originals.
-
-    The content-store module intentionally exposes no public list API.  This
-    narrow read-only query therefore validates the v4 schema before selecting
-    the parsed-text rows required by the desktop cache tab.
-    """
-    root = Path(content_store.storage_root(run_dir, environ)).resolve()
-    path = root / content_store.DB_FILENAME
-    empty = {
-        "storage_root": str(root), "available": False, "items": [],
-        "totals": {"works": 0, "parsed_texts": 0, "file_present": 0,
-                   "reusable": 0,
-                   "by_tier": {tier: 0 for tier in content_store.TIERS}},
-    }
-    if not path.is_file():
-        return empty
-    try:
-        conn = _open_valid_content_store(path)
-    except (OSError, sqlite3.DatabaseError, ValueError):
-        return empty
-    try:
-        rows = conn.execute(
-            """
-            SELECT w.work_id,w.title,w.year,w.doi,w.pmid,w.isbn,w.normalized_raw_entry,
-                   p.parsed_text_id,p.tier,p.stored_relpath,p.char_count,
-                   p.active,p.missing,p.updated_at
-            FROM parsed_texts p JOIN works w ON w.work_id=p.work_id
-            WHERE p.active=1
-            ORDER BY w.updated_at DESC,w.work_id,p.updated_at DESC,p.parsed_text_id
-            """
-        ).fetchall()
-    finally:
-        conn.close()
-
-    items, totals = _cache_items_from_rows(root, rows)
-    empty["available"] = True
-    empty["items"] = items
-    empty["totals"] = totals
-    return empty
+    """List bibliographic works independently of evidence availability."""
+    from core.app.library.catalog import inventory
+    return inventory(run_dir, environ=environ)
 
 
 def load_cache_page(
     run_dir: str | None = None, environ: dict[str, str] | None = None,
     *, offset: int, limit: int, query: str = "", tier: str = "",
 ) -> dict[str, Any]:
-    """Load one bounded reusable-text page grouped by citation work."""
+    """Load one bounded page of the bibliographic catalogue."""
     _validate_desktop_page_bounds(offset, limit)
-    query = str(query or "").strip()
-    tier = str(tier or "").strip().lower()
-    if tier not in {"", "fulltext", "abstract", "none"}:
-        raise ValueError("cache page tier is invalid")
-    root = Path(content_store.storage_root(run_dir, environ)).resolve()
-    path = root / content_store.DB_FILENAME
-    empty = {"rows": [], "total": 0, "has_more": False, "offset": offset}
-    if not path.is_file():
-        return empty
-    try:
-        conn = _open_valid_content_store(path)
-    except (OSError, sqlite3.DatabaseError, ValueError):
-        return empty
-    try:
-        where_sql, params = _cache_page_filters(query, tier)
-        total = int(conn.execute(
-            f"""
-            SELECT COUNT(*) FROM (
-                SELECT p.work_id
-                FROM parsed_texts p JOIN works w ON w.work_id=p.work_id
-                WHERE {where_sql}
-                GROUP BY p.work_id,w.updated_at
-            )
-            """,
-            params,
-        ).fetchone()[0])
-        work_ids = [row[0] for row in conn.execute(
-            f"""
-            SELECT p.work_id
-            FROM parsed_texts p JOIN works w ON w.work_id=p.work_id
-            WHERE {where_sql}
-            GROUP BY p.work_id,w.updated_at
-            ORDER BY w.updated_at DESC,p.work_id
-            LIMIT ? OFFSET ?
-            """,
-            (*params, limit, offset),
-        )]
-        if not work_ids:
-            rows = []
-        else:
-            placeholders = ",".join("?" for _ in work_ids)
-            rows = conn.execute(
-                f"""
-                SELECT w.work_id,w.title,w.year,w.doi,w.pmid,w.isbn,w.normalized_raw_entry,
-                       p.parsed_text_id,p.tier,p.stored_relpath,p.char_count,
-                       p.active,p.missing,p.updated_at
-                FROM parsed_texts p JOIN works w ON w.work_id=p.work_id
-                WHERE p.active=1 AND p.work_id IN ({placeholders})
-                ORDER BY w.updated_at DESC,w.work_id,p.updated_at DESC,p.parsed_text_id
-                """,
-                work_ids,
-            ).fetchall()
-    finally:
-        conn.close()
-    items, _totals = _cache_items_from_rows(root, rows)
-    return {
-        "rows": items, "total": total,
-        "has_more": offset + len(items) < total, "offset": offset,
-    }
+    from core.app.library.catalog import inventory
+    result = inventory(run_dir, environ=environ, query=query, tier=tier,
+                       offset=offset, limit=limit)
+    return {"rows": result["items"], "total": result["total"],
+            "offset": offset, "has_more": offset + len(result["items"]) < result["total"]}
 
 
 def _cache_query_doi(query: str) -> str:
@@ -579,427 +868,6 @@ def cache_row_matches_query(row: Mapping[str, Any], query: str) -> bool:
         return True
     doi = _cache_query_doi(query)
     return bool(doi and doi == _cache_query_doi(str(row.get("doi") or "")))
-
-
-def _cache_page_filters(query: str, tier: str) -> tuple[str, tuple[str, ...]]:
-    conditions = ["p.active=1"]
-    params: list[str] = []
-    if query:
-        pattern = f"%{query}%"
-        search_condition = """(
-                LOWER(COALESCE(w.title,'')) LIKE LOWER(?)
-                OR LOWER(COALESCE(w.normalized_raw_entry,'')) LIKE LOWER(?)
-                OR LOWER(COALESCE(w.doi,'')) LIKE LOWER(?)
-                OR LOWER(COALESCE(w.pmid,'')) LIKE LOWER(?)
-                OR LOWER(COALESCE(w.isbn,'')) LIKE LOWER(?)
-                OR CAST(COALESCE(w.year,'') AS TEXT) LIKE ?
-                OR EXISTS (
-                    SELECT 1 FROM parsed_texts search_p
-                    WHERE search_p.work_id=w.work_id AND search_p.active=1
-                    AND (LOWER(search_p.tier) LIKE LOWER(?)
-                         OR CAST(search_p.char_count AS TEXT) LIKE ?
-                         OR LOWER(COALESCE(search_p.updated_at,'')) LIKE LOWER(?))
-                )
-            )"""
-        params.extend((pattern, pattern, pattern, pattern, pattern, pattern,
-                       pattern, pattern, pattern))
-        doi = _cache_query_doi(query)
-        if doi:
-            search_condition = f"({search_condition} OR LOWER(COALESCE(w.doi,''))=?)"
-            params.append(doi)
-        conditions.append(search_condition)
-    if tier in {"fulltext", "abstract"}:
-        conditions.append(
-            "EXISTS (SELECT 1 FROM parsed_texts tier_p WHERE tier_p.work_id=w.work_id "
-            "AND tier_p.active=1 AND tier_p.missing=0 AND tier_p.tier=?)"
-        )
-        params.append(tier)
-        if tier == "abstract":
-            conditions.append(
-                "NOT EXISTS (SELECT 1 FROM parsed_texts full_p "
-                "WHERE full_p.work_id=w.work_id AND full_p.active=1 "
-                "AND full_p.missing=0 AND full_p.tier='fulltext')"
-            )
-    elif tier == "none":
-        conditions.append(
-            "NOT EXISTS (SELECT 1 FROM parsed_texts usable_p "
-            "WHERE usable_p.work_id=w.work_id AND usable_p.active=1 "
-            "AND usable_p.missing=0)"
-        )
-    return " AND ".join(conditions), tuple(params)
-
-
-def _cache_items_from_rows(
-    root: Path, rows: list[sqlite3.Row],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-
-    works: dict[str, dict[str, Any]] = {}
-    totals = {
-        "works": 0, "parsed_texts": 0, "file_present": 0, "reusable": 0,
-        "by_tier": {tier: 0 for tier in content_store.TIERS},
-    }
-    from core.app.guided_fetch import source_display_title
-
-    for row in rows:
-        file_present = _parsed_file_present(root, row["stored_relpath"])
-        reusable = bool(row["active"]) and not bool(row["missing"]) and file_present
-        content = {
-            "parsed_text_id": row["parsed_text_id"], "tier": row["tier"],
-            "char_count": row["char_count"], "updated_at": row["updated_at"],
-            "file_present": file_present, "reusable": reusable,
-        }
-        work = works.setdefault(row["work_id"], {
-            "work_id": row["work_id"],
-            "title": source_display_title(
-                {"title": row["title"], "raw_entry": row["normalized_raw_entry"]},
-                ref_id=row["work_id"],
-            ),
-            "year": row["year"],
-            "doi": row["doi"], "pmid": row["pmid"], "isbn": row["isbn"],
-            "contents": [], "availability": "none",
-        })
-        work["contents"].append(content)
-        totals["parsed_texts"] += 1
-        totals["file_present"] += int(file_present)
-        totals["reusable"] += int(reusable)
-        if reusable:
-            totals["by_tier"][row["tier"]] += 1
-            if content_store.TIER_RANK[row["tier"]] > content_store.TIER_RANK.get(work["availability"], 0):
-                work["availability"] = row["tier"]
-    totals["works"] = len(works)
-    return list(works.values()), totals
-
-
-def _accepted_jury1_outcomes(verification_raw: dict[str, Any]) -> dict[tuple[Any, Any, Any], str]:
-    """Project only candidates accepted by Jury2 from validated ledger facts."""
-    rows = project_verification_pairs(
-        verification_raw.get("pair_states") or (),
-        verification_raw.get("candidates") or (),
-        verification_raw.get("candidate_events") or (),
-    )
-    return {
-        (row["claim_id"], row["ref_id"], row["scope"]): row["semantic_outcome"]
-        for row in rows
-        if row.get("resolution") == "jury2_accepted"
-        and row.get("jury2_passed") is True
-        and isinstance(row.get("representative_candidate_id"), str)
-        and row["representative_candidate_id"]
-    }
-
-
-def _verification_pair_views(
-    repo: RunRepository,
-    pair_states: list[dict[str, Any]],
-    *,
-    ref_ids: list[str] | None = None,
-    projection_payloads: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Project pair lifecycle facts without inferring verdicts from attempts."""
-    active_pairs: set[tuple[str, str, str]] = set()
-    if any(state.get("status") == "open" for state in pair_states) and (
-        ref_ids is None or ref_ids
-    ):
-        scope_filter = ""
-        parameters: list[str] = []
-        if ref_ids is not None:
-            scope_filter = " AND request.ref_id IN (" + ",".join("?" for _ in ref_ids) + ")"
-            parameters = ref_ids
-        active_pairs = {
-            (row["claim_id"], row["ref_id"], row["scope"])
-            for row in repo._conn.execute(
-                "SELECT DISTINCT request.claim_id, request.ref_id, request.scope "
-                "FROM llm_logical_requests request "
-                "JOIN llm_dispatch_leases lease USING (logical_request_id) "
-                "WHERE lease.status='live' "
-                "AND EXISTS (SELECT 1 FROM llm_dispatch_events event "
-                "WHERE event.dispatch_attempt_id=lease.dispatch_attempt_id "
-                "AND event.event_type='started') "
-                "AND NOT EXISTS (SELECT 1 FROM llm_dispatch_events event "
-                "WHERE event.dispatch_attempt_id=lease.dispatch_attempt_id "
-                "AND event.event_type IN ('completed','failed','abandoned'))"
-                + scope_filter,
-                parameters,
-            )
-        }
-    jury1_outcomes = {}
-    if any(
-        state.get("status") == "accepted"
-        and state.get("terminal_cause") == "jury2_accepted"
-        and state.get("winner_call_id")
-        for state in pair_states
-    ):
-        verification_raw = projection_payloads
-        if verification_raw is None:
-            verification_raw = (
-                repo.verification_raw_payloads()
-                if ref_ids is None
-                else repo.verification_pair_projection_payloads(ref_ids=ref_ids)
-            )
-        jury1_outcomes = _accepted_jury1_outcomes(verification_raw)
-    pairs = []
-    for state in pair_states:
-        pair = {
-            key: state.get(key)
-            for key in (
-                "claim_id", "ref_id", "scope", "status",
-                "terminal_outcome", "terminal_cause", "winner_call_id",
-                "opened_at", "terminal_at", "active_elapsed_ms",
-            )
-        }
-        pair["jury1_outcome"] = jury1_outcomes.get(
-            (pair["claim_id"], pair["ref_id"], pair["scope"])
-        )
-        pair["in_progress"] = pair["status"] == "open" and (
-            pair["claim_id"], pair["ref_id"], pair["scope"]
-        ) in active_pairs
-        pairs.append(pair)
-    return pairs
-
-
-def _attach_source_verification_records(
-    pairs: list[dict[str, Any]],
-    pair_states: list[dict[str, Any]],
-    projection_payloads: dict[str, Any],
-) -> None:
-    """Attach validated selected-candidate facts to one source's detail DTO."""
-    candidates = {
-        str(candidate.get("candidate_id")): candidate
-        for candidate in projection_payloads.get("candidates") or ()
-        if isinstance(candidate, dict) and candidate.get("candidate_id")
-    }
-    events_by_candidate: dict[str, list[dict[str, Any]]] = {}
-    for event in projection_payloads.get("candidate_events") or ():
-        if isinstance(event, dict):
-            events_by_candidate.setdefault(
-                str(event.get("candidate_id") or ""), []
-            ).append(event)
-    projected = project_verification_pairs(
-        projection_payloads.get("pair_states") or pair_states,
-        projection_payloads.get("candidates") or (),
-        projection_payloads.get("candidate_events") or (),
-    )
-    projected_by_pair = {
-        (row.get("claim_id"), row.get("ref_id"), row.get("scope") or ""): row
-        for row in projected
-    }
-    states_by_pair = {
-        (state.get("claim_id"), state.get("ref_id"), state.get("scope") or ""): state
-        for state in pair_states
-    }
-    for pair in pairs:
-        key = (pair.get("claim_id"), pair.get("ref_id"), pair.get("scope") or "")
-        state = states_by_pair.get(key, {})
-        projection = projected_by_pair.get(key, {})
-        winner_call_id = state.get("winner_call_id")
-        selected_id = projection.get("representative_candidate_id")
-        candidate = (
-            candidates.get(str(selected_id))
-            if selected_id and selected_id == winner_call_id
-            else None
-        )
-        jury1_record = None
-        jury2_event = None
-        if candidate is not None:
-            evidence = candidate.get("evidence") or ()
-            grounded = candidate.get("grounded") or ()
-            jury1_record = {
-                "outcome": candidate.get("outcome"),
-                "explanation": candidate.get("explanation"),
-                "evidence": [
-                    {
-                        "quotation": quotation,
-                        "source_text": source_span.get("text"),
-                        "raw_start": source_span.get("raw_start"),
-                        "raw_end": source_span.get("raw_end"),
-                    }
-                    for quotation, source_span in zip(evidence, grounded)
-                    if isinstance(source_span, dict)
-                ],
-            }
-            jury2_event = next((
-                event for event in events_by_candidate.get(str(selected_id), ())
-                if event.get("event_type") in {"jury2_yes", "jury2_no"}
-            ), None)
-
-        event_payload = (
-            jury2_event.get("payload")
-            if isinstance(jury2_event, dict)
-            and isinstance(jury2_event.get("payload"), dict)
-            else {}
-        )
-        strict_jury2_acceptance = bool(
-            state.get("status") == "accepted"
-            and state.get("terminal_cause") == "jury2_accepted"
-            and winner_call_id
-            and winner_call_id == selected_id
-            and projection.get("resolution") == "jury2_accepted"
-            and projection.get("jury2_passed") is True
-            and event_payload.get("answer") is True
-            and jury2_event.get("event_type") == "jury2_yes"
-        )
-        if strict_jury2_acceptance:
-            jury2_result = "accepted"
-        elif (
-            (
-                projection.get("jury2_passed") is False
-                or state.get("terminal_cause") in {
-                    "jury2_rejected", "jury2_rejected_nonbinding", "majority_fallback",
-                }
-            )
-            and event_payload.get("answer") is not True
-        ):
-            jury2_result = "rejected"
-        elif (
-            state.get("terminal_cause") in {
-                "jury2_off", "jury2_not_eligible", "jury1_guard", "jury1_technical",
-                "bibliographic_identity_not_corroborated",
-                "structural_claim_contamination", "source_integrity_unavailable",
-                "source_identity_target_unavailable", "source_identity_check_unavailable",
-            }
-            and jury2_event is None
-        ):
-            jury2_result = "not_evaluated"
-        else:
-            jury2_result = "pending"
-        pair["jury1_record"] = jury1_record
-        pair["jury2_record"] = {
-            "result": jury2_result,
-            "reason": event_payload.get("reason"),
-        }
-
-
-def _source_counts(references: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {"resolved": 0, "fulltext": 0, "abstract": 0, "none": 0}
-    for reference in references:
-        counts["resolved"] += int(reference.get("resolve") is not None)
-        tier = (reference.get("fetch") or {}).get("tier")
-        counts[tier if tier in {"fulltext", "abstract"} else "none"] += 1
-    return counts
-
-
-def _verification_counts(pairs: list[dict[str, Any]]) -> dict[str, Any]:
-    outcomes: dict[str, int] = {}
-    open_count = 0
-    for pair in pairs:
-        if pair.get("status") == "open":
-            open_count += 1
-            continue
-        outcome = str(pair.get("terminal_outcome") or "unavailable")
-        outcomes[outcome] = outcomes.get(outcome, 0) + 1
-    return {"total": len(pairs), "open": open_count, "outcomes": outcomes}
-
-
-def _progress_counts(
-    repo: RunRepository,
-    references: list[dict[str, Any]],
-    pairs: list[dict[str, Any]],
-) -> dict[str, int]:
-    """Return progress denominators and durable completed units for one run."""
-    reference_ids = {
-        row.get("ref_id")
-        for row in references
-        if isinstance(row.get("ref_id"), str) and row["ref_id"]
-    }
-    citation_pairs = {
-        (citation.claim_id, citation.ref_id)
-        for citation in repo.list_citations()
-        if isinstance(citation.claim_id, str) and citation.claim_id
-        and isinstance(citation.ref_id, str) and citation.ref_id
-    }
-    return {
-        "sources_total": len(references),
-        "resolve_completed": sum(
-            1 for row in references if row.get("resolve") is not None
-        ),
-        "fetch_completed": len(_completed_fetch_reference_ids(
-            repo.list_integrity_unit_completions("fetch_auto"), reference_ids,
-        )),
-        "citation_pairs_total": len(citation_pairs),
-        "verify_total": len(pairs),
-        "verify_completed": sum(
-            1 for pair in pairs if pair.get("status") != "open"
-        ),
-    }
-
-
-def _completed_fetch_reference_ids(
-    rows: list[dict[str, Any]], reference_ids: set[str],
-) -> set[str]:
-    """Project identity-valid automatic Fetch conclusions without double counts.
-
-    The ledger permits a subsequent cycle for a reference using ``ref_id#N``.
-    Every terminal conclusion counts, including a documented no-source result;
-    only its durable identity, not a best available source, establishes progress.
-    """
-    completed: set[str] = set()
-    completion_counts: dict[str, int] = {}
-    for row in rows:
-        payload = row.get("payload")
-        ref_id = payload.get("ref_id") if isinstance(payload, dict) else None
-        unit_id = row.get("unit_id")
-        if not isinstance(ref_id, str) or not ref_id or not isinstance(unit_id, str):
-            continue
-        prior_count = completion_counts.get(ref_id, 0)
-        expected_unit_id = ref_id if prior_count == 0 else f"{ref_id}#{prior_count + 1}"
-        if unit_id != expected_unit_id:
-            continue
-        completion_counts[ref_id] = prior_count + 1
-        if ref_id in reference_ids:
-            completed.add(ref_id)
-    return completed
-
-
-def _phase_progress(snapshot: dict[str, Any]) -> int:
-    """Project conservative, durable phase progress (never an ETA)."""
-    if snapshot.get("run_status") == "completed" and snapshot.get("phase") == "done":
-        return 100
-    phase = str(snapshot.get("phase") or "").casefold()
-    counts = _snapshot_progress_counts(snapshot)
-    if phase == "parse":
-        return 0
-    if phase == "resolve":
-        return _phase_fraction(8, 22, counts["resolve_completed"], counts["sources_total"])
-    if phase == "fetch":
-        return _phase_fraction(30, 45, counts["fetch_completed"], counts["sources_total"])
-    if phase in {"gaps", "style", "verify", "web_research"}:
-        return _phase_fraction(75, 21, counts["verify_completed"], counts["verify_total"])
-    if phase == "report":
-        return 96
-    return 0
-
-
-def _snapshot_progress_counts(snapshot: dict[str, Any]) -> dict[str, int]:
-    """Use snapshot counts, with a safe legacy fallback for direct callers."""
-    raw = snapshot.get("progress_counts")
-    if isinstance(raw, dict):
-        return {
-            key: _nonnegative_int(raw.get(key))
-            for key in (
-                "sources_total", "resolve_completed", "fetch_completed",
-                "citation_pairs_total", "verify_total", "verify_completed",
-            )
-        }
-    references = snapshot.get("source_inventory") or []
-    pairs = snapshot.get("verification_pairs") or []
-    return {
-        "sources_total": len(references),
-        "resolve_completed": sum(1 for row in references if row.get("resolve") is not None),
-        "fetch_completed": 0,
-        "citation_pairs_total": 0,
-        "verify_total": len(pairs),
-        "verify_completed": sum(1 for pair in pairs if pair.get("status") != "open"),
-    }
-
-
-def _nonnegative_int(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
-def _phase_fraction(floor: int, span: int, completed: int, total: int) -> int:
-    if total <= 0:
-        return floor
-    bounded_completed = min(max(completed, 0), total)
-    return min(floor + span, floor + round(span * bounded_completed / total))
 
 
 def _run_timestamp(run_dir: str) -> str | None:
@@ -1027,36 +895,3 @@ def _summary_order(summary: dict[str, Any]) -> tuple[int, float, str]:
     except (TypeError, ValueError):
         timestamp = float("-inf")
     return (int(value is not None), timestamp, summary["run_dir"])
-
-
-def _open_valid_content_store(path: Path) -> sqlite3.Connection:
-    uri = f"file:{quote(str(path.resolve()), safe='/:')}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON")
-    version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    if version is None or version[0] != str(content_store.SCHEMA_VERSION):
-        conn.close()
-        raise ValueError("content store schema is unavailable")
-    required = {
-        "works": {"work_id", "title", "year", "doi", "pmid", "isbn"},
-        "parsed_texts": {
-            "parsed_text_id", "work_id", "tier", "stored_relpath", "char_count",
-            "active", "missing", "updated_at",
-        },
-    }
-    for table, columns in required.items():
-        actual = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-        if not columns <= actual:
-            conn.close()
-            raise ValueError("content store schema is unavailable")
-    return conn
-
-
-def _parsed_file_present(root: Path, relpath: str) -> bool:
-    try:
-        path = (root / relpath).resolve()
-        parsed_root = (root / content_store.PARSED_CACHE_SUBDIR).resolve()
-        return os.path.commonpath((str(path), str(parsed_root))) == str(parsed_root) and path.is_file()
-    except (OSError, ValueError):
-        return False

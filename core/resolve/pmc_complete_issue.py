@@ -12,14 +12,17 @@ import io
 import json
 import re
 import threading
+import urllib.parse
 from datetime import datetime, timezone
 
 try:
     from .journal_authority import _text_key
-    from .matching import _author_names_equivalent
+    from .matching.authors import _author_names_equivalent
+    from .providers._issue_common import coordinate as _coordinate
 except ImportError:  # direct execution
     from resolve.journal_authority import _text_key
-    from resolve.matching import _author_names_equivalent
+    from resolve.matching.authors import _author_names_equivalent
+    from resolve.providers._issue_common import coordinate as _coordinate
 
 
 NAME = "pmc_complete_issue"
@@ -67,15 +70,6 @@ def reset_cache() -> None:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _coordinate(ref: dict, kind: str) -> str | None:
-    for item in ref.get("cited_coordinates") or ():
-        if isinstance(item, dict) and item.get("kind") == kind:
-            value = item.get("normalized_value") or item.get("raw_value")
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return None
 
 
 def _empty_inventory(ref: dict) -> dict:
@@ -343,12 +337,15 @@ def complete_issue_inventory(ref: dict) -> dict:
 
         term = f'{out["issn"]}[journal] AND {volume}[volume]'
         term += f" AND {issue}[issue]"
-        query_url = _resolve_module()._ncbi_url(ESEARCH_URL, {
+        query = {
             "db": "pmc", "retmode": "json", "retmax": str(MAX_MEMBERS),
             "retstart": "0", "term": term,
-        })
-        out["query_url"] = query_url
-        status, search_body = _resolve_module()._get(query_url)
+        }
+        # The report shows this address: never the one sent, which also carries
+        # the reader's contact email and API key.
+        out["query_url"] = ESEARCH_URL + urllib.parse.urlencode(query)
+        status, search_body = _resolve_module()._get(
+            _resolve_module()._ncbi_url(ESEARCH_URL, query))
         if not 200 <= int(status) < 300:
             raise RuntimeError(f"PMC issue search returned HTTP {status}")
         out["query_sha256"] = _sha256(search_body)

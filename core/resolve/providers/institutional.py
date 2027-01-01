@@ -41,11 +41,13 @@ carries ``identity_basis="web_search"`` so the fetch stage stores the text as
 from __future__ import annotations
 
 import functools
-import html
 import json
 import os
 import re
 import urllib.parse
+
+from core.search.keys import web_search_configured
+from ..word_lists import word_list
 
 NAME = "institutional_search"
 RESOLVE_NAME = "institutional_search"
@@ -57,21 +59,9 @@ OPTIONAL_STAGE = False
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config", "institutional_sources.json")
 
-ENV_SEARCH_URL = "CITATION_VERIFIER_SEARCH_URL"
-_DEFAULT_SEARCH_URL = "https://html.duckduckgo.com/html/?q={q}"
-
 # Words that never carry organisational identity (skipped when deriving an acronym
 # or matching significant name words for coherence).
-_NAME_STOPWORDS = frozenset({
-    "of", "and", "the", "for", "on", "in", "to", "a", "an", "de", "del", "della",
-    "di", "la", "le", "les", "des", "du", "el", "und", "der", "die", "das",
-})
-
-_RESULT_A = re.compile(
-    r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
-
+_NAME_STOPWORDS = frozenset(word_list("venue_words", "small_words_in_institution_names"))
 
 @functools.lru_cache(maxsize=1)
 def _config() -> dict:
@@ -192,86 +182,43 @@ def supports(ref: dict) -> bool:
 #  Web search + result discrimination                                         #
 # --------------------------------------------------------------------------- #
 
-def _clean(fragment: str) -> str:
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment or ""))).strip()
+def _search(query: str, cfg: dict, search_fn=None) -> list[dict] | None:
+    return _search_with_provenance(query, cfg, search_fn=search_fn)[0]
 
 
-def _real_url(href: str) -> str:
-    if not href:
-        return ""
-    if href.startswith("//"):
-        href = "https:" + href
-    parsed = urllib.parse.urlparse(href)
-    if "duckduckgo.com" in parsed.netloc and parsed.path.endswith("/l/"):
-        qs = urllib.parse.parse_qs(parsed.query)
-        if qs.get("uddg"):
-            return qs["uddg"][0]
-    return href
-
-
-def _search(query: str, cfg: dict, get_fn=None) -> list[dict] | None:
-    return _search_with_provenance(query, cfg, get_fn=get_fn)[0]
-
-
-def _search_with_provenance(query: str, cfg: dict, get_fn=None) -> tuple[list[dict] | None, dict]:
-    """Run one web search.
+def _search_with_provenance(
+    query: str, cfg: dict, search_fn=None, backends: list[str] | None = None,
+) -> tuple[list[dict] | None, dict]:
+    """Run one web search through the SearXNG/Tavily/Mojeek router.
 
     Returns the results as ``[{"url","title"}]``, an empty list when the engine
-    answered but knows of nothing, or ``None`` when it refused to answer at all.
-    That last distinction matters: DuckDuckGo soft-blocks an automated client with
-    an anti-bot interstitial served as **HTTP 202** carrying no results, and an
+    answered but knows of nothing, or ``None`` when no backend answered (no key
+    configured, rejected key, rate limit, network). That distinction matters: an
     engine that would not talk to us is not evidence that the report is absent.
     Never raises.
 
-    Without ``get_fn`` the query goes through ``core.search``, which tries the
-    configured backends in order (an API first, HTML scraping only as a tail) and
-    preserves exactly this list/None distinction. ``get_fn`` stays as the single
-    injected seam: tests drive the legacy HTML path through it without touching
-    the network or needing any API key.
+    ``search_fn(query, max_results=...)`` is the single injected seam. It has the
+    signature of :func:`core.search.router.search_with_provenance`, so tests drive
+    the discriminator without the network or any API key. ``backends`` narrows the
+    default router to one round of ``search_rounds``.
     """
     if not query:
         return [], {"outcome": "answered", "selected_backend": None, "attempts": []}
-    if get_fn is None:
+    if search_fn is None:
+        from core.resolve import transport_telemetry
         from core.search import router as _search_router
-        return _search_router.search_with_provenance(query, max_results=cfg.get("max_results", 6))
-    template = os.environ.get(ENV_SEARCH_URL) or _DEFAULT_SEARCH_URL
-    url = template.format(q=urllib.parse.quote(query))
-    def status_or_none(value):
-        try:
-            code = int(value)
-        except (TypeError, ValueError):
-            return None
-        return code if 100 <= code <= 599 else None
+        # The bound run lets keyed backends (Tavily) record credential use.
+        search_fn = functools.partial(
+            _search_router.search_with_provenance,
+            run_dir=transport_telemetry.current_run_dir(),
+            **({} if backends is None else {"backends": backends}),
+        )
     try:
-        status, body = get_fn(url, accept="text/html,*/*")
+        return search_fn(query, max_results=cfg.get("max_results", 6))
     except Exception:
         return None, {"outcome": "refused", "selected_backend": None, "attempts": [{
-            "backend": "legacy_html", "outcome": "refused", "transport_outcome": "network_error",
+            "backend": "search", "outcome": "refused", "transport_outcome": "network_error",
         }]}
-    if not 200 <= int(status or 0) < 300 or int(status or 0) == 202:
-        observed_status = status_or_none(status)
-        return None, {"outcome": "refused", "selected_backend": None, "attempts": [{
-            "backend": "legacy_html", "outcome": "refused", "transport_outcome": "http_error", "http_status": observed_status,
-        }]}
-    if not body:
-        # A 2xx with nothing in it is still an answer, not a refusal.
-        return [], {"outcome": "answered", "selected_backend": "legacy_html", "attempts": [{
-            "backend": "legacy_html", "outcome": "answered", "transport_outcome": "response", "http_status": int(status),
-        }]}
-    text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else str(body)
-    out: list[dict] = []
-    seen: set[str] = set()
-    for href, title_frag in _RESULT_A.findall(text):
-        real = _real_url(href)
-        if not real or real in seen:
-            continue
-        seen.add(real)
-        out.append({"url": real, "title": _clean(title_frag)})
-        if len(out) >= cfg.get("max_results", 6):
-            break
-    return out, {"outcome": "answered", "selected_backend": "legacy_html", "attempts": [{
-        "backend": "legacy_html", "outcome": "answered", "transport_outcome": "response", "http_status": int(status),
-    }]}
 
 
 def _host_labels(url: str) -> list[str]:
@@ -288,7 +235,14 @@ def _is_authoritative(url: str, cfg: dict) -> bool:
     tld_labels = {t.lstrip(".").lower() for t in cfg.get("authoritative_tlds", [])}
     if tld_labels & set(labels):
         return True
-    host = ".".join(labels)
+    return _on_listed_domain(url, cfg)
+
+
+def _on_listed_domain(url: str, cfg: dict) -> bool:
+    """The host is, or is under, one of the configured authoritative domains."""
+    host = ".".join(_host_labels(url))
+    if not host:
+        return False
     for pattern in cfg.get("authoritative_domain_patterns", []):
         pat = str(pattern).strip().lower().lstrip(".")
         if host == pat or host.endswith("." + pat):
@@ -301,8 +255,8 @@ def _coherence_tier(tokens: list[str], result: dict) -> str | None:
       "host"  — an identity token is a host label (who.int for a WHO cite): strong,
                 pins the document to the institution's own domain;
       "title" — a token recurs only in the result title: weak corroboration, used
-                only when no host-coherent result exists (many bodies sit on a
-                shared domain, e.g. europa.eu, where the acronym is not a label)."""
+                only when no host-coherent result exists and only on a listed
+                authoritative domain (many bodies sit on a shared domain, e.g. europa.eu, where the acronym is not a label)."""
     if not tokens:
         return None
     labels = set(_host_labels(result.get("url", "")))
@@ -408,7 +362,12 @@ def _choose(ref: dict, results: list[dict], cfg: dict) -> dict | None:
         tier = _coherence_tier(tokens, result)
         if tier == "host" and host_match is None:
             host_match = result
-        elif tier == "title" and title_match is None:
+        elif tier == "title" and title_match is None and _on_listed_domain(
+            result.get("url", ""), cfg,
+        ):
+            # A title-only match is weak: admit it only on a listed shared
+            # institutional domain (europa.eu), never on any .gov/.edu host
+            # that merely names the cited body (cdc.gov for a WHO report).
             title_match = result
     return host_match or title_match
 
@@ -427,7 +386,7 @@ def _build_query(ref: dict, cfg: dict) -> str:
     return " ".join(parts).strip()
 
 
-def discover(ref: dict, get_fn=None) -> dict | None:
+def discover(ref: dict, search_fn=None) -> dict | None:
     from core.resolve import service as resolve_mod
 
     cfg = _config()
@@ -439,21 +398,33 @@ def discover(ref: dict, get_fn=None) -> dict | None:
                 "reason": "no usable title for institutional web lookup"}
 
     query = _build_query(ref, cfg)
-    results, provenance = _search_with_provenance(query, cfg, get_fn=get_fn)
     from core.resolve import transport_telemetry
-    transport_telemetry.record_institutional_search(query, provenance, results or [])
+    from core.search import router as _search_router
+    # Without a SearXNG address this is one round, the keyed services.
+    results: list[dict] | None = None
+    chosen = None
+    for backends in [None] if search_fn is not None else _search_router.search_rounds() or [None]:
+        results, provenance = _search_with_provenance(
+            query, cfg, search_fn=search_fn, backends=backends)
+        transport_telemetry.record_institutional_search(query, provenance, results or [])
+        chosen = _choose(ref, results, cfg) if results else None
+        if chosen is not None:
+            break
     if results is None:
-        # The engine refused (anti-bot interstitial, rate limit, network). That is
+        # No backend answered (no key, rejected key, rate limit, network). That is
         # a statement about us, not about the report — report it as retryable so it
         # never masquerades as "this report does not exist".
-        return {"status": "unresolved", "via": NAME,
-                "reason": "web search engine did not answer (blocked or rate-limited)"}
+        reason = (
+            "web search not performed: no Tavily or Mojeek key is configured"
+            if not web_search_configured()
+            else "web search did not answer (key rejected, rate-limited, or network failure)"
+        )
+        return {"status": "unresolved", "via": NAME, "reason": reason}
     if not results:
         return {"status": "unverified", "via": NAME,
                 "reason": "no web results for institutional report",
                 "resolution_basis": "institutional_web", "existence_confidence": "low"}
 
-    chosen = _choose(ref, results, cfg)
     if chosen is None:
         return {"status": "unverified", "via": NAME,
                 "reason": "no authoritative, institution-coherent web result",

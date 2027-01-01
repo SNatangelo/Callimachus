@@ -20,6 +20,7 @@ import pytest
 
 from core.app import platform_support, runtime_paths
 from core.app.commands import desktop
+from core.fetch.extraction import source_pdf_manifest
 from core.gui import launcher
 import run as entrypoint
 
@@ -79,8 +80,10 @@ def test_macos_desktop_floor(version, supported):
     ],
 )
 def test_linux_startup_guard_checks_actual_glibc_floor(monkeypatch, reported, supported):
+    from core.infra.platforms.support import linux
+
     monkeypatch.setattr(platform_support.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(platform_support, "_linux_glibc_version", lambda: reported)
+    monkeypatch.setattr(linux, "glibc_version", lambda: reported)
 
     error = platform_support.startup_compatibility_error()
 
@@ -91,14 +94,46 @@ def test_linux_startup_guard_checks_actual_glibc_floor(monkeypatch, reported, su
 
 
 def test_msix_package_identity_uses_its_native_minimum_version_gate(monkeypatch):
+    from core.infra.platforms.support import windows
+
     monkeypatch.setattr(platform_support.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(platform_support, "_windows_has_package_identity", lambda: True)
+    monkeypatch.setattr(windows, "has_package_identity", lambda: True)
     monkeypatch.setattr(
-        platform_support, "_windows_version",
+        windows, "version",
         lambda: pytest.fail("MSIX minimum version is enforced by its package manifest"),
     )
 
     assert platform_support.startup_compatibility_error() is None
+
+
+@pytest.mark.parametrize(
+    ("system", "reported", "expected_error"),
+    [
+        ("Windows", None, "Windows version could not be determined"),
+        ("Windows", (10, 0, 17762), "detected Windows 10.0 build 17762"),
+        ("Windows", (10, 0, 17763), None),
+        ("Darwin", None, "macOS version could not be determined"),
+        ("Darwin", "14.3", "detected macOS 14.3"),
+        ("Darwin", "14.4", None),
+        ("unrecognized", None, "this platform could not be identified"),
+    ],
+)
+def test_startup_guard_uses_native_detection_and_fails_closed(
+    monkeypatch, system, reported, expected_error,
+):
+    from core.infra.platforms.support import macos, windows
+
+    monkeypatch.setattr(platform_support.platform, "system", lambda: system)
+    monkeypatch.setattr(windows, "has_package_identity", lambda: False)
+    monkeypatch.setattr(windows, "version", lambda: reported)
+    monkeypatch.setattr(macos, "product_version", lambda: reported)
+
+    error = platform_support.startup_compatibility_error()
+
+    if expected_error is None:
+        assert error is None
+    else:
+        assert expected_error in error
 
 
 @pytest.mark.parametrize(
@@ -166,7 +201,7 @@ def _run_linux_launcher(
         pytest.skip("The POSIX launcher is qualified on native Linux/macOS builders")
     launcher = tmp_path / "Callimachus Bundle" / "Callimachus"
     launcher.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / "packaging" / "linux-launcher.sh", launcher)
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "packaging" / "linux" / "launcher.sh", launcher)
     internal = launcher.with_name("Callimachus.bin")
     internal.write_text(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CALLIMACHUS_TEST_ARGS\"\n"
@@ -253,7 +288,7 @@ def test_linux_launcher_with_empty_path_uses_system_getconf_and_preserves_child_
 
     launcher = tmp_path / "Callimachus Bundle" / "Callimachus"
     launcher.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / "packaging" / "linux-launcher.sh", launcher)
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "packaging" / "linux" / "launcher.sh", launcher)
     internal = launcher.with_name("Callimachus.bin")
     internal.write_text(
         "#!/bin/sh\nprintf '%s\\n' \"${PATH-<unset>}\" > \"$CALLIMACHUS_TEST_OUTPUT\"\n"
@@ -344,11 +379,217 @@ def test_runtime_paths_use_platform_data_root_for_frozen_app(monkeypatch, tmp_pa
     ]
 
 
+@pytest.mark.parametrize(
+    ("system", "variables", "expected"),
+    [
+        ("Windows", {"LOCALAPPDATA": "local", "APPDATA": "roaming"}, "local/Callimachus"),
+        ("Windows", {"APPDATA": "roaming"}, "roaming/Callimachus"),
+        ("Windows", {}, "HOME/AppData/Local/Callimachus"),
+        ("Darwin", {}, "HOME/Library/Application Support/Callimachus"),
+        ("Linux", {"XDG_DATA_HOME": "  xdg-data  "}, "xdg-data/Callimachus"),
+        ("Linux", {}, "HOME/.local/share/Callimachus"),
+    ],
+)
+def test_frozen_user_data_root_uses_selected_platform_default(
+    monkeypatch, tmp_path, system, variables, expected,
+):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    home = tmp_path / "HOME"
+    home.mkdir()
+    _set_frozen(monkeypatch, bundle)
+    monkeypatch.setattr(runtime_paths.platform, "system", lambda: system)
+    monkeypatch.setattr(runtime_paths.Path, "home", lambda: home)
+    monkeypatch.delenv("CALLIMACHUS_DATA_DIR", raising=False)
+    for name in ("LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    expected_path = Path(expected.replace("HOME", str(home)))
+    assert runtime_paths.user_data_root() == expected_path.resolve()
+
+    override = tmp_path / "explicit profile"
+    monkeypatch.setenv("CALLIMACHUS_DATA_DIR", str(override))
+    assert runtime_paths.user_data_root() == override.resolve()
+
+
+@pytest.mark.parametrize(
+    ("identity", "family", "expected"),
+    [
+        # Under identity the root leaves %LOCALAPPDATA%: MSIX would redirect
+        # it to the long physical LocalCache path, which breaks containment
+        # checks. Identity without a readable family keeps the unpackaged root.
+        (True, "Callimachus.Store_v6q936cew8pxt", "profile/Callimachus"),
+        (True, None, "local/Callimachus"),
+        (False, "Callimachus.Store_v6q936cew8pxt", "local/Callimachus"),
+    ],
+)
+def test_msix_data_root_moves_to_the_user_profile(
+    monkeypatch, tmp_path, identity, family, expected,
+):
+    from core.infra.platforms.support import windows as support_windows
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    _set_frozen(monkeypatch, bundle)
+    monkeypatch.setattr(runtime_paths.platform, "system", lambda: "Windows")
+    monkeypatch.delenv("CALLIMACHUS_DATA_DIR", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    monkeypatch.setattr(support_windows, "has_package_identity", lambda: identity)
+    monkeypatch.setattr(support_windows, "package_family_name", lambda: family)
+
+    assert runtime_paths.user_data_root() == (tmp_path / expected).resolve()
+
+    if identity and family:
+        home = tmp_path / "HOME"
+        monkeypatch.delenv("USERPROFILE")
+        monkeypatch.setattr(runtime_paths.Path, "home", lambda: home)
+        assert runtime_paths.user_data_root() == (home / "Callimachus").resolve()
+
+
+_FAMILY = "Callimachus.Store_v6q936cew8pxt"
+
+
+def _package_view(monkeypatch, tmp_path, *, identity=True, family=_FAMILY):
+    from core.infra.platforms.support import windows as support_windows
+
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(support_windows, "has_package_identity", lambda: identity)
+    monkeypatch.setattr(support_windows, "package_family_name", lambda: family)
+    return local, local / "Packages" / _FAMILY / "LocalCache" / "Local"
+
+
+@pytest.mark.parametrize(
+    ("identity", "family", "translated"),
+    [(True, _FAMILY, True), (False, _FAMILY, False), (True, None, False)],
+)
+def test_physical_path_translates_only_existing_packaged_files(
+    monkeypatch, tmp_path, identity, family, translated,
+):
+    from core.infra.platforms.paths.windows import physical_path
+
+    local, physical = _package_view(monkeypatch, tmp_path, identity=identity, family=family)
+    report = Path("Callimachus") / "runs" / "r1" / "report.html"
+    (physical / report).parent.mkdir(parents=True)
+    (physical / report).write_text("report", encoding="utf-8")
+
+    expected = physical / report if translated else local / report
+    assert physical_path(local / report) == expected
+    # A missing counterpart is never guessed: the path stays unchanged.
+    missing = local / "Callimachus" / "runs" / "r2" / "report.html"
+    assert physical_path(missing) == missing
+
+
+def test_physical_path_leaves_package_and_foreign_paths_unchanged(monkeypatch, tmp_path):
+    from core.infra.platforms.paths.windows import physical_path
+
+    local, physical = _package_view(monkeypatch, tmp_path)
+    package_file = local / "Packages" / _FAMILY / "TempState" / "x.reg"
+    (physical / package_file.relative_to(local)).parent.mkdir(parents=True)
+    (physical / package_file.relative_to(local)).write_text("x", encoding="utf-8")
+    foreign = tmp_path / "elsewhere" / "Callimachus"
+    (physical / "Callimachus").mkdir(parents=True)
+
+    assert physical_path(package_file) == package_file
+    assert physical_path(foreign) == foreign
+    assert physical_path(local) == local
+
+
+def test_windows_opener_hands_the_physical_file_to_the_shell_and_edge(
+    monkeypatch, tmp_path,
+):
+    from core.infra.platforms.local_files import windows as windows_local_files
+
+    local, physical = _package_view(monkeypatch, tmp_path)
+    report = physical / "Callimachus" / "report.html"
+    report.parent.mkdir(parents=True)
+    report.write_text("report", encoding="utf-8")
+    edge = tmp_path / "msedge.exe"
+    edge.write_bytes(b"edge")
+    started, launched = [], []
+
+    def no_association(path):
+        started.append(path)
+        raise OSError("no association")
+
+    monkeypatch.setattr(windows_local_files.os, "startfile", no_association, raising=False)
+    monkeypatch.setattr(windows_local_files, "_edge_candidates", lambda: (edge,))
+    monkeypatch.setattr(windows_local_files.subprocess, "Popen", launched.append)
+
+    assert windows_local_files.open_path(local / "Callimachus" / "report.html") is True
+    assert started == [str(report)]
+    assert launched == [[str(edge), report.resolve().as_uri()]]
+
+
+@pytest.mark.parametrize("system", ["Windows", "Darwin", "Linux"])
+def test_show_startup_error_uses_selected_native_notification(monkeypatch, system, capsys):
+    events = []
+    monkeypatch.setattr(runtime_paths.platform, "system", lambda: system)
+    monkeypatch.setattr(
+        runtime_paths, "record_startup_diagnostic",
+        lambda message: events.append(("diagnostic", message)),
+    )
+    if system == "Windows":
+        calls = []
+        monkeypatch.setitem(
+            sys.modules, "ctypes",
+            SimpleNamespace(windll=SimpleNamespace(user32=SimpleNamespace(
+                MessageBoxW=lambda *args: events.append(("native", calls.append(args))) or 0,
+            ))),
+        )
+        runtime_paths.show_startup_error('A "quoted" error', title='A "title"')
+        assert calls == [(None, 'A "quoted" error', 'A "title"', 0x10 | 0x40000)]
+    else:
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs))
+            events.append(("native", command))
+            return subprocess.CompletedProcess(command, 0 if system == "Darwin" or len(calls) == 2 else 1)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        runtime_paths.show_startup_error('A "quoted" error', title='A "title"')
+        if system == "Darwin":
+            assert len(calls) == 1
+            assert calls[0][0] == [
+                "osascript", "-e",
+                'display alert "A \\\"title\\\"" message "A \\\"quoted\\\" error" as critical',
+            ]
+            assert calls[0][1]["timeout"] == 10
+        else:
+            assert [call[0][0] for call in calls] == ["zenity", "kdialog"]
+        assert all(call[1]["stdin"] is subprocess.DEVNULL for call in calls)
+    assert events[0] == ("diagnostic", 'A "quoted" error')
+    assert events[1][0] == "native"
+    assert "" == capsys.readouterr().err
+
+
+def test_show_startup_error_falls_back_to_stderr_after_linux_notifications_fail(
+    monkeypatch, capsys,
+):
+    calls = []
+    monkeypatch.setattr(runtime_paths.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtime_paths, "record_startup_diagnostic", lambda _message: None)
+
+    def run(command, **kwargs):
+        calls.append(command)
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runtime_paths.show_startup_error("Unable to start", title="Callimachus")
+
+    assert [command[0] for command in calls] == ["zenity", "kdialog"]
+    assert capsys.readouterr().err == "Callimachus: Unable to start\n"
+
+
 def test_source_runtime_paths_stay_in_the_selected_worktree(monkeypatch, tmp_path):
     monkeypatch.delattr(runtime_paths.sys, "frozen", raising=False)
-    monkeypatch.delenv("CALLIMACHUS_DATA_DIR", raising=False)
     worktree = tmp_path / "worktree"
     worktree.mkdir()
+    monkeypatch.setenv("CALLIMACHUS_DATA_DIR", str(tmp_path / "explicit-profile"))
 
     assert runtime_paths.user_data_root(source_root=worktree) == worktree
     assert runtime_paths.environment_file(source_root=worktree) == worktree / ".env"
@@ -552,6 +793,7 @@ def test_desktop_child_commands_use_executable_argv_and_user_data(monkeypatch, t
         SimpleNamespace(
             _load_language_preference=lambda: None,
             _load_settings_environment_preferences=lambda: {},
+            read_llm_role_preferences=lambda: None,
             run_desktop=lambda **kwargs: captured.update(kwargs) or 0,
         ),
     )
@@ -598,6 +840,7 @@ def test_guided_fetch_probe_uses_internal_frozen_subcommand(monkeypatch, tmp_pat
     assert launcher._probe_qapplication_startup(runner=runner) is None
     assert seen[0][0] == [sys.executable, "--qt-probe"]
     assert seen[0][1]["timeout"] == launcher._QT_STARTUP_PROBE_TIMEOUT_SECONDS
+    assert launcher._QT_STARTUP_PROBE_TIMEOUT_SECONDS >= 20  # frozen cold start
 
     called = []
     installed, reason = launcher.install_guided_dependencies(
@@ -650,9 +893,35 @@ def test_library_import_probe_round_trips_pdf_and_docx(tmp_path):
     assert not list(state.glob(".callimachus-library-smoke-*"))
 
 
+def _ship_pdf_manifest(bundle: Path, tmp_path: Path, damage: str | None) -> None:
+    """The manifest and parser data as a build from a copy of the sources would."""
+    source = Path(entrypoint.__file__).resolve().parent / "core"
+    core = tmp_path / "checkout" / "core"
+    for folder in ("parse", "fetch/extraction", "shared"):
+        shutil.copytree(
+            source / folder, core / folder, ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    shipped = [path.relative_to(core) for path in (core / "parse").rglob("*.json")]
+    if damage == "unshipped-json":
+        (core / "parse" / "config" / "untracked.json").write_text("{}", encoding="utf-8")
+    for relative in shipped:
+        (bundle / "core" / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(core / relative, bundle / "core" / relative)
+    (bundle / source_pdf_manifest.MANIFEST_NAME).write_text(
+        "{" if damage == "malformed"
+        else json.dumps(source_pdf_manifest.build_manifest(core)),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("damage", "status"), [(None, 0), ("malformed", 2), ("unshipped-json", 2)],
+)
 def test_frozen_package_self_test_checks_assets_qt_ocr_and_writable_data(
-    monkeypatch, request, tmp_path
+    monkeypatch, request, tmp_path, damage, status,
 ):
+    from core.app.settings import credentials
+
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     for relative in entrypoint._PACKAGE_SELF_TEST_RESOURCES:
@@ -672,12 +941,14 @@ def test_frozen_package_self_test_checks_assets_qt_ocr_and_writable_data(
             )
         else:
             path.write_text("resource", encoding="utf-8")
+    _ship_pdf_manifest(bundle, tmp_path, damage)
     state = tmp_path / "user-data"
     _preload_pipeline_without_settings(monkeypatch, request)
     _set_frozen(monkeypatch, bundle)
     monkeypatch.setattr(runtime_paths, "user_data_root", lambda **_kwargs: state)
     monkeypatch.setattr(entrypoint, "user_data_root", lambda **_kwargs: state)
     monkeypatch.setattr(entrypoint, "_probe_ocr_import", lambda: None)
+    monkeypatch.setattr(credentials, "_trusted_backend", lambda: object())
     monkeypatch.setattr(launcher, "_probe_qapplication_startup", lambda: None)
     library_probe_calls = []
     history_probe_calls = []
@@ -692,8 +963,12 @@ def test_frozen_package_self_test_checks_assets_qt_ocr_and_writable_data(
         entrypoint, "_probe_desktop_gui", lambda parent: gui_probe_calls.append(parent),
     )
     monkeypatch.setattr(entrypoint.sys, "stdout", None)
+    monkeypatch.setattr(entrypoint.sys, "stderr", None)
 
-    assert entrypoint._package_self_test() == 0
+    assert entrypoint._package_self_test() == status
+    if status:
+        diagnostic = (state / "logs" / "startup.log").read_text(encoding="utf-8")
+        assert diagnostic.rstrip().endswith("Packaged self-test failed: PDF extraction manifest.")
     assert library_probe_calls == [state]
     assert history_probe_calls == [state]
     assert gui_probe_calls == [state]
@@ -704,6 +979,8 @@ def test_frozen_package_self_test_checks_assets_qt_ocr_and_writable_data(
 
 
 def test_frozen_package_self_test_reports_missing_runtime_parts(monkeypatch, request, tmp_path):
+    from core.app.settings import credentials
+
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     state = tmp_path / "user-data"
@@ -726,10 +1003,15 @@ def test_frozen_package_self_test_reports_missing_runtime_parts(monkeypatch, req
     )
     monkeypatch.setattr(launcher, "_probe_qapplication_startup", lambda: "probe failed")
     monkeypatch.setattr(entrypoint.sys, "stderr", None)
+    monkeypatch.setattr(credentials.platform, "system", lambda: "Linux")
     original_import = entrypoint.importlib.import_module
 
     def missing_desktop(name, *args, **kwargs):
-        if name == entrypoint._COMMANDS["app"]:
+        if name in {
+            entrypoint._COMMANDS["app"],
+            "lingua",
+            "core.infra.platforms.credentials.linux",
+        }:
             raise ModuleNotFoundError(name)
         return original_import(name, *args, **kwargs)
 
@@ -737,9 +1019,12 @@ def test_frozen_package_self_test_reports_missing_runtime_parts(monkeypatch, req
 
     assert entrypoint._package_self_test() == 2
     diagnostic = (state / "logs" / "startup.log").read_text(encoding="utf-8")
+    assert "PDF extraction manifest" in diagnostic
     assert "Qt startup probe" in diagnostic
     assert "OCR runtime import" in diagnostic
     assert "desktop entry point" in diagnostic
+    assert "title-language runtime" in diagnostic
+    assert "operating system credential backend initialization" in diagnostic
     assert "Library PDF/DOCX round-trip" in diagnostic
     assert "Historical report export" in diagnostic
     assert "GUI shell/settings initialization" in diagnostic
@@ -848,6 +1133,15 @@ def fenced_settings(*args, **kwargs):
     return settings_class(*args, **kwargs)
 fenced_settings.Status = settings_class.Status
 fenced_settings.Format = settings_class.Format
+from core.app.browser_capture import service as capture_service
+def fenced_user_data_root(*args, **kwargs):
+    # A source checkout's root is the checkout itself; use the frozen per-user
+    # root the probe must redirect into its disposable state.
+    root = runtime_paths._per_user_data_dir()
+    if not root.resolve().is_relative_to(state.resolve()):
+        violations.append(True)
+        raise AssertionError(f"capture state outside the probe state: {root}")
+    return root
 original_import = builtins.__import__
 def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
     if failure == "missing-shell" and name == "core.gui.shell" and "scroll" in fromlist:
@@ -857,6 +1151,7 @@ with mock.patch.object(credentials, "_trusted_backend", forbidden), \
      mock.patch.object(runtime_paths, "load_environment_file", forbidden), \
      mock.patch.object(socket.socket, "connect", forbidden), \
      mock.patch.object(QtCore, "QSettings", fenced_settings), \
+     mock.patch.object(capture_service, "user_data_root", fenced_user_data_root), \
      mock.patch.object(builtins, "__import__", checked_import), \
      ExitStack() as stack:
     if failure in {"broken-settings", "qt-callback", "dialog-timeout"}:
@@ -917,3 +1212,15 @@ print("isolated GUI probe completed")
     assert "isolated GUI probe completed" in result.stdout
     assert "Traceback" not in result.stderr
     assert list(state.iterdir()) == []
+
+
+def test_new_run_dir_caps_a_long_manuscript_stem(tmp_path):
+    manuscript = "A very long manuscript title " * 6 + ".docx"
+    first = desktop._new_run_dir(tmp_path, manuscript)
+    stem = first.name[16:]
+    assert first.name[15] == "-"
+    assert stem == "A-very-long-manuscript-title-A-very-long"
+    assert len(stem) <= 40
+    first.mkdir()
+    second = desktop._new_run_dir(tmp_path, manuscript)
+    assert second.name == first.name + "-2"

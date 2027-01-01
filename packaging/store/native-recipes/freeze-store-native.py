@@ -30,10 +30,17 @@ build_desktop.EXTERNAL_WINDOWS_RUNTIME=runtime
 upstream_arguments=build_desktop.build_arguments
 def build_arguments():
     arguments=list(upstream_arguments())
-    console_index=arguments.index('--hide-console')
-    if console_index+1>=len(arguments) or arguments[console_index+1]!='hide-early':
+    # Upstream has selected --windowed on Windows since 2.0.2; older trees used
+    # --hide-console hide-early, which this driver still converts. Anything
+    # else (no GUI flag, both forms, console aliases) stops the Store freeze.
+    if '--hide-console' in arguments:
+        console_index=arguments.index('--hide-console')
+        if console_index+1>=len(arguments) or arguments[console_index+1]!='hide-early':
+            raise RuntimeError('Unexpected upstream Windows console arguments')
+        arguments[console_index:console_index+2]=['--windowed']
+    if (arguments.count('--windowed')!=1 or '--hide-console' in arguments
+            or any(flag in arguments for flag in ('--console','--nowindowed','-c','--noconsole','-w'))):
         raise RuntimeError('Unexpected upstream Windows console arguments')
-    arguments[console_index:console_index+2]=['--windowed']
     # Explicit genuine CRT inputs keep dependency discovery from selecting
     # a newer host System32 runtime before it visits the Qt package.
     for leaf in sorted(runtime):

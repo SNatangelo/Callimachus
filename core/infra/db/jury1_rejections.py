@@ -15,7 +15,6 @@ STATE_CAUSES = frozenset({
     "evidence_cardinality_invalid",
     "grounding_invalid",
     "provenance_invalid",
-    "stage_disagreement",
 })
 GROUNDING_CAUSES = frozenset({
     "grounding/empty_quotation",
@@ -42,7 +41,8 @@ def validate_input(
 ) -> None:
     require_text("Jury1 rejection event id", event_id)
     if request is None or request["stage"] not in {
-        "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+        "support_gate", "overclaim_gate", "full_support_gate",
+        "contrary_gate", "topic_gate",
         "explanation_evidence",
     }:
         raise ValueError("Jury1 rejection request stage is invalid")

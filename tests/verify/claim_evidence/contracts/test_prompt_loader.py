@@ -17,9 +17,9 @@ from core.verify.claim_evidence.contracts.prompt_loader import (
 )
 
 
-def test_v10_english_prompt_packages_are_positive_editable_and_hashed():
-    assert JURY1_FLOW_PROMPT_SPEC.version == 15
-    assert JURY2_PROMPT_SPEC.version == 12
+def test_english_prompt_packages_are_positive_editable_and_hashed():
+    assert JURY1_FLOW_PROMPT_SPEC.version == 22
+    assert JURY2_PROMPT_SPEC.version == 14
     assert JURY1_FLOW_PROMPT_SPEC.system_prompt == JURY1_FLOW_SYSTEM_PROMPT
     assert JURY2_PROMPT_SPEC.system_prompt == JURY2_SYSTEM_PROMPT
     assert "json" in JURY2_SYSTEM_PROMPT.lower()
@@ -50,7 +50,6 @@ def test_jury1_v10_defines_independent_verdict_gates_before_explanation():
 
 def test_jury1_v14_gates_apply_marker_local_role_ownership():
     system = JURY1_FLOW_SYSTEM_PROMPT
-    support = JURY1_FLOW_PROMPT_SPEC.task_prompt("support_gate")
     full_support = JURY1_FLOW_PROMPT_SPEC.task_prompt("full_support_gate")
 
     assert "citation marker assigns this source a local scholarly role" in system
@@ -60,13 +59,21 @@ def test_jury1_v14_gates_apply_marker_local_role_ownership():
     assert "source_spans always identify the one cited source" in system
     assert "multi-reference marker may establish its own listed item" in system
     assert "Our model outperforms COMPARATOR [X]" in system
-    assert "local scholarly role assigned to it within the exact claim" in support
-    assert "Author-owned choices and results" in support
-    assert "multi-reference marker" in support
-    assert "one named choice or example supplies usable support" in support
     assert "local scholarly role assigned to this citation marker" in full_support
     assert "other listed items belong to the other sources" in full_support
     assert "manuscript's use, settings, measurements, and comparison result" in full_support
+
+
+def test_jury1_v22_separates_exceeding_the_source_from_being_incomplete():
+    support = JURY1_FLOW_PROMPT_SPEC.task_prompt("support_gate")
+    overclaim = JURY1_FLOW_PROMPT_SPEC.task_prompt("overclaim_gate")
+    explanation = JURY1_FLOW_PROMPT_SPEC.task_prompt("explanation_evidence")
+
+    assert "one listed item is enough" in support
+    assert "even if narrower, weaker or less certain" in support
+    assert "is a question of completeness, which is assessed separately" in overclaim
+    assert '{"answer": true} if the claim goes beyond the source' in overclaim
+    assert "For overclaim, follow every instruction given for partial." in explanation
 
 
 def test_jury1_v15_explanation_requests_up_to_six_evidence_spans():
@@ -74,6 +81,14 @@ def test_jury1_v15_explanation_requests_up_to_six_evidence_spans():
 
     assert explanation.count("one to six") == 3
     assert "one to four" not in explanation
+
+
+def test_jury1_v18_explanation_selects_the_minimal_set_of_directly_bearing_spans():
+    explanation = JURY1_FLOW_PROMPT_SPEC.task_prompt("explanation_evidence")
+
+    assert "Select the minimal set of source spans needed for the verdict" in explanation
+    assert "directly bear on the specific entity, quantity, mechanism or result that the claim attributes to this source" in explanation
+    assert "you must not add background, setup or context spans" in explanation
 
 
 def test_jury1_topic_gate_defines_related_and_off_topic_by_field_adjacency():
@@ -88,6 +103,14 @@ def test_jury1_topic_gate_defines_related_and_off_topic_by_field_adjacency():
     assert "For a related outcome" in explanation
     assert "For an off_topic outcome" in explanation
     assert "name the citation-linked claim field and the source field" in explanation
+
+
+def test_jury1_prompt_explains_the_marker_tokens_of_the_claim():
+    assert (
+        "[THIS SOURCE] marks where this source is cited alone, "
+        "[THIS SOURCE + other references] where it is cited together with other "
+        "references, and [other reference] a citation of some other work"
+    ) in JURY1_FLOW_SYSTEM_PROMPT
 
 
 def test_generic_prompt_loader_joins_editable_english_paragraphs_deterministically(tmp_path):

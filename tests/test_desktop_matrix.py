@@ -24,20 +24,20 @@ def names(files: set[str] | None) -> list[str]:
 
 def test_windows_installer_pr_does_not_build_linux_or_macos():
     assert names({
-        "packaging/windows-installer.nsi",
+        "packaging/windows/installer.nsi",
         "docs/maintainers/packaging/desktop-build.md",
     }) == ["windows-x64"]
 
 
 def test_linux_or_macos_specific_pr_builds_only_affected_platforms():
-    assert names({"packaging/collect_ubuntu_sources.py"}) == ["linux-x64"]
-    assert names({"packaging/build_macos.py"}) == ["macos-arm64", "macos-x64"]
+    assert names({"packaging/linux/collect_ubuntu_sources.py"}) == ["linux-x64"]
+    assert names({"packaging/macos/prepare_runtime.sh"}) == ["macos-arm64", "macos-x64"]
 
 
 def test_mixed_platform_pr_builds_union_in_stable_order():
     assert names({
-        "packaging/windows-installer.nsi",
-        "packaging/collect_ubuntu_sources.py",
+        "packaging/windows/installer.nsi",
+        "packaging/linux/collect_ubuntu_sources.py",
     }) == ["windows-x64", "linux-x64"]
 
 
@@ -45,7 +45,7 @@ def test_shared_changes_and_release_events_keep_full_matrix():
     full = ["windows-x64", "linux-x64", "macos-arm64", "macos-x64"]
     assert names({"packaging/build_desktop.py"}) == full
     assert names({
-        "packaging/windows-installer.nsi", "packaging/build_desktop.py",
+        "packaging/windows/installer.nsi", "packaging/build_desktop.py",
     }) == full
     assert names(None) == full
 
@@ -56,12 +56,12 @@ def test_pull_request_file_lookup_uses_github_api(monkeypatch):
     def urlopen(request, timeout):
         seen.append((request.full_url, request.get_header("Authorization"), timeout))
         return io.BytesIO(json.dumps([
-            {"filename": "packaging/windows-installer.nsi"},
+            {"filename": "packaging/windows/installer.nsi"},
         ]).encode("utf-8"))
 
     monkeypatch.setattr(MATRIX.urllib.request, "urlopen", urlopen)
     assert MATRIX.pull_request_files("owner/repo", "123", "test-token") == {
-        "packaging/windows-installer.nsi",
+        "packaging/windows/installer.nsi",
     }
     assert seen == [(
         "https://api.github.com/repos/owner/repo/pulls/123/files?per_page=100&page=1",
@@ -75,13 +75,13 @@ def test_synchronize_uses_latest_commit_files(monkeypatch):
     def urlopen(request, timeout):
         seen.append((request.full_url, request.get_header("Authorization"), timeout))
         return io.BytesIO(json.dumps({"files": [
-            {"filename": "packaging/windows-installer.nsi"},
+            {"filename": "packaging/windows/installer.nsi"},
             {"filename": "packaging/build_desktop.py"},
         ]}).encode("utf-8"))
 
     monkeypatch.setattr(MATRIX.urllib.request, "urlopen", urlopen)
     assert MATRIX.commit_files("owner/repo", "abc123", "test-token") == {
-        "packaging/windows-installer.nsi", "packaging/build_desktop.py",
+        "packaging/windows/installer.nsi", "packaging/build_desktop.py",
     }
     assert seen == [(
         "https://api.github.com/repos/owner/repo/commits/abc123",
@@ -98,7 +98,7 @@ def test_synchronize_outputs_full_matrix_for_shared_change(monkeypatch, tmp_path
     monkeypatch.setenv("GH_TOKEN", "test-token")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr(MATRIX, "commit_files", lambda *_args: {
-        "packaging/windows-installer.nsi", "packaging/build_desktop.py",
+        "packaging/windows/installer.nsi", "packaging/build_desktop.py",
     })
 
     MATRIX.main()

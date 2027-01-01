@@ -96,7 +96,10 @@ def _metadata_link_items(resolve_result: dict) -> list[dict]:
                 if len(contexts) > 1:
                     current["identity_contexts"] = contexts
                     titles = {_title_key(ctx.get("title")) for ctx in contexts if ctx.get("title")}
-                    current["identity_context_conflict"] = len(titles) > 1
+                    current["identity_context_conflict"] = bool(
+                        current.get("identity_context_conflict") or row.get("identity_context_conflict")
+                        or len(titles) > 1 or _sources._identity_context_identifiers_conflict(contexts)
+                    )
             provenance = list(current.get("provenance") or [])
             for provider in (
                 current.get("discovered_via"),
@@ -330,7 +333,10 @@ def _normalize_doi(doi: str | None) -> str | None:
 def _looks_pdf_url(url: str | None) -> bool:
     if not url:
         return False
-    parsed = urllib.parse.urlparse(url)
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
     path = (parsed.path or "").lower()
     if path.endswith(".pdf"):
         return True
@@ -345,7 +351,10 @@ def _looks_pdf_url(url: str | None) -> bool:
 def _is_doi_url(url: str | None) -> bool:
     if not url:
         return False
-    host = (urllib.parse.urlparse(url).netloc or "").lower()
+    try:
+        host = (urllib.parse.urlparse(url).netloc or "").lower()
+    except ValueError:
+        return False
     return host in {"doi.org", "dx.doi.org"}
 
 
@@ -362,7 +371,10 @@ def _origin_for_method(method: str, resolve_result: dict) -> str:
 def _host(url: str | None) -> str:
     if not url:
         return ""
-    host = (urllib.parse.urlparse(url).netloc or "").strip().lower()
+    try:
+        host = (urllib.parse.urlparse(url).netloc or "").strip().lower()
+    except ValueError:
+        return ""
     if host.startswith("www."):
         host = host[4:]
     return host.split(":", 1)[0]

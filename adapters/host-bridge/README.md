@@ -2,7 +2,7 @@
 
 ## Overview
 
-The CitationVerifier tool includes a generic `host` LLM backend (`core/backends/host.py`) that routes LLM calls to an external command. This allows you to integrate any agent CLI without modifying the core CitationVerifier code.
+The CitationVerifier tool includes a generic `host` LLM backend (`core/verify/backends/host.py`) that routes LLM calls to an external command. This allows you to integrate any agent CLI without modifying the core CitationVerifier code.
 
 ## The Host Backend Contract
 
@@ -89,7 +89,7 @@ python run.py --input paper.docx --autonomous
 
 - **Generic Escape Hatch**: These bridges are the way to plug ANY future agent CLI without modifying `core/`. If a new agent CLI emerges, simply create a new bridge script following the same pattern.
 
-- **Dedicated Backends**: The CitationVerifier also includes dedicated backends (`core/backends/claude_cli.py`, `core/backends/gemini_cli.py`, etc.) that can auto-select models within their respective hosts. These are usually simpler to use if available for your CLI. The `host` bridge is the generic fallback for custom or emerging CLIs.
+- **Dedicated Backends**: The CitationVerifier also includes dedicated backends (`core/verify/backends/claude_cli.py`, `core/verify/backends/gemini_cli.py`, etc.) that can auto-select models within their respective hosts. These are usually simpler to use if available for your CLI. The `host` bridge is the generic fallback for custom or emerging CLIs.
 
 - **Model Selection**: The default model in each bridge is optimized for cost and speed. Override `DEFAULT_MODEL` per script or use `CITATION_VERIFIER_MODEL` environment variable to change the model globally for all LLM calls.
 

@@ -13,9 +13,11 @@ import subprocess
 import tempfile
 
 from core.infra._local_executables import cli_argv, cli_environment, find_cli
+from core.infra.cli_accounts import AccountRouteError, account_environment, codex_account_type
+from core.shared.child_window import child_window_flags
 from core.verify.backends._chat_transport import llm_timeout
 from core.verify.backends._registry import BackendSpec, register
-from core.verify.backends.errors import ConfigError, cli_failure_error, cli_timeout_error
+from core.verify.backends.errors import AuthError, ConfigError, cli_failure_error, cli_timeout_error
 
 
 def _resolve_cli() -> str:
@@ -27,6 +29,21 @@ def _resolve_cli() -> str:
 
 def _available() -> bool:
     return find_cli("codex") is not None
+
+
+def _require_native_account(path: str, child_env: dict[str, str]) -> None:
+    """Refuse API-key/custom-provider Codex state before a Verify request."""
+    try:
+        account_type = codex_account_type(path, child_env, os.getcwd())
+    except AccountRouteError:
+        raise ConfigError("Codex CLI account mode could not be verified safely.", backend="codex_cli") from None
+    if account_type == "chatgpt":
+        return
+    if account_type == "none":
+        raise AuthError("Codex CLI is not signed in with a native ChatGPT account.", backend="codex_cli")
+    if account_type in {"apiKey", "api_key", "external"}:
+        raise ConfigError("Codex CLI is using an API or external provider; sign in with the native ChatGPT account.", backend="codex_cli")
+    raise ConfigError("Codex CLI account mode could not be verified.", backend="codex_cli")
 
 
 def _call_codex_cli(system: str, user: str, model: str | None, max_tokens: int = 1500) -> str:
@@ -41,17 +58,20 @@ def _call_codex_cli(system: str, user: str, model: str | None, max_tokens: int =
         # --output-last-message.
         cmd = [
             _resolve_cli(), "exec", "--skip-git-repo-check",
-            "--sandbox", "read-only", "--output-last-message", out_path,
+            "--ignore-user-config", "--sandbox", "read-only",
+            "--output-last-message", out_path,
         ]
         if model:
             cmd += ["--model", model]
         cmd += ["-"]
         timeout = llm_timeout()
         try:
-            child_env = cli_environment("codex")
+            child_env = account_environment("codex_cli", cli_environment("codex"))
+            _require_native_account(cmd[0], child_env)
             p = subprocess.run(cli_argv(cmd, child_env), input=prompt, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=timeout,
-                               env=child_env)
+                               env=child_env,
+                               creationflags=child_window_flags())
         except subprocess.TimeoutExpired:
             raise cli_timeout_error("codex_cli", timeout)
         if p.returncode != 0:

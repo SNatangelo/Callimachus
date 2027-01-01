@@ -6,6 +6,7 @@ import os
 
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends._chat_transport import (
+    chat_completion_text,
     credential_value,
     get_json_post,
     llm_timeout,
@@ -51,12 +52,7 @@ def _call_openrouter_api(system: str, user: str, model: str,
         headers,
         timeout=llm_timeout(),
     )
-    msg = ((((data.get("choices") or [{}])[0]).get("message") or {}).get("content"))
-    if isinstance(msg, str):
-        return msg.strip()
-    if isinstance(msg, list):
-        return "\n".join(str(m) for m in msg if m).strip()
-    return ""
+    return chat_completion_text(data, "openrouter")
 
 
 register(BackendSpec(

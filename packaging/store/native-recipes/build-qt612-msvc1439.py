@@ -195,7 +195,7 @@ def validate_qwe_block(path: Path, vs: Path, sdk: Path) -> None:
         raise RuntimeError("GN environment has unexpected SDK")
 
 
-PYSIDE_PACKAGER_ORIGINAL_SHA256 = "eb13f479dbc209963321fd02d48dd3986e1f7bbfc17237de20a380a220be8ae9"
+PYSIDE_PACKAGER_ORIGINAL_SHA256 = "6fdab5a7af11cc333465e9331b7bddcdd8aded15ac3a86a406d41c081b5d6392"
 PYSIDE_DESIGNER_OLD = "        if not is_pypy:\n            copydir(\"{install_dir}/plugins/designer\","
 PYSIDE_DESIGNER_NEW = r"""        subset = OPTION['MODULE_SUBSET']
         modules = [part.strip().casefold().removeprefix('qt') for part in subset.split(',')] if isinstance(subset, str) else []
@@ -203,7 +203,7 @@ PYSIDE_DESIGNER_NEW = r"""        subset = OPTION['MODULE_SUBSET']
         designer_plugin = Path(_vars['install_dir']) / 'plugins' / 'designer'
         if not is_pypy and (designer_plugin.is_dir() or not explicit_subset_without_designer):
             copydir("{install_dir}/plugins/designer","""
-PYSIDE_PACKAGER_PATCHED_SHA256 = "18f3387d31d41b1c6dbb18cf8cfd74b0c10676c93bf5b76464675b687b71225b"
+PYSIDE_PACKAGER_PATCHED_SHA256 = "3132108a8b55da77a79988555f397700e00920683d677921d813b1a9326e1df9"
 
 def patch_pyside_packager(path: Path) -> str:
     """Skip only a missing Designer plugin excluded by an explicit module subset."""
@@ -249,7 +249,7 @@ def stage_command(args: argparse.Namespace) -> list[str]:
     cmake, build, prefix = str(args.cmake), args.build, args.prefix
     vc_bin = args.vs.resolve() / "VC" / "Tools" / "MSVC" / VC_VERSION / "bin" / "Hostx64" / "x64"
     compiler, linker = str(vc_bin / "cl.exe"), str(vc_bin / "link.exe")
-    if args.stage != "build-pyside":
+    if args.stage not in {"build-pyside", "wheel-pyside"}:
         cache = build / args.stage.split("-")[1] / "CMakeCache.txt"
         if args.stage not in {"configure-qt", "configure-pdf"} and not cache.is_file():
             raise RuntimeError("Build or install requires a verified CMake cache")
@@ -272,12 +272,21 @@ def stage_command(args: argparse.Namespace) -> list[str]:
         return [cmake, "-S", str(args.pdf), "-B", str(build / "pdf"), "-G", "Ninja",
             f"-DCMAKE_PREFIX_PATH={prefix}", "-DCMAKE_BUILD_TYPE=Release",
             "-DFEATURE_qtwebengine_build=OFF", "-DFEATURE_qtpdf_build=ON", *common]
-    if (args.pyside / "build").exists():
-        raise RuntimeError("PySide build directory already exists; use a fresh verified source tree")
-    return [str(args.python), "setup.py", "build", "--build-type=all", "--ignore-git",
+    pyside_options = ["--build-type=all", "--ignore-git",
         "--skip-docs", "--limited-api=yes", "--parallel=2", "--shorter-paths",
         f"--qtpaths={prefix / 'bin' / 'qtpaths6.exe'}", f"--cmake={cmake}",
         "--module-subset=Core,Gui,Network,Svg,Widgets,Test,Pdf,PdfWidgets"]
+    if args.stage == "wheel-pyside":
+        if not (args.pyside / "build").is_dir():
+            raise RuntimeError("PySide wheels require the verified build-pyside output")
+        dist = build / "pyside-wheels"
+        if dist.exists() and any(dist.iterdir()):
+            raise RuntimeError("PySide wheel directory is not empty; refusing to mix wheel outputs")
+        return [str(args.python), "setup.py", "bdist_wheel", "--reuse-build", *pyside_options,
+            f"--dist-dir={dist}"]
+    if (args.pyside / "build").exists():
+        raise RuntimeError("PySide build directory already exists; use a fresh verified source tree")
+    return [str(args.python), "setup.py", "build", *pyside_options]
 
 
 PATH_ARGUMENTS = ("vs", "sdk", "cmake", "ninja", "python", "perl", "clang", "qt", "pdf", "pyside", "build", "prefix")
@@ -291,7 +300,7 @@ def normalize_paths(args: argparse.Namespace) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("configure-qt", "build-qt", "install-qt", "configure-pdf", "build-pdf", "install-pdf", "build-pyside"))
+    parser.add_argument("stage", choices=("configure-qt", "build-qt", "install-qt", "configure-pdf", "build-pdf", "install-pdf", "build-pyside", "wheel-pyside"))
     for name in PATH_ARGUMENTS:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
@@ -308,9 +317,12 @@ def main() -> int:
         block = args.build / "pdf/src/pdf/Release/AMD64/environment.x64"
         if block.exists():
             validate_qwe_block(block, args.vs, args.sdk)
-    if args.stage == "build-pyside":
+    if args.stage in {"build-pyside", "wheel-pyside"}:
         patch_pyside_packager(args.pyside / "build_scripts/platforms/windows_desktop.py")
-    cwd = args.pyside if args.stage == "build-pyside" else args.build
+        # Every input is already local: make any download by setup.py fail.
+        env.pop("NO_PROXY", None)
+        env.update({"PIP_NO_INDEX": "1", "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9"})
+    cwd = args.pyside if args.stage in {"build-pyside", "wheel-pyside"} else args.build
     result = subprocess.run(stage_command(args), cwd=cwd, env=env, check=False).returncode
     if args.stage == "build-pdf" and result == 0:
         validate_qwe_block(block, args.vs, args.sdk)

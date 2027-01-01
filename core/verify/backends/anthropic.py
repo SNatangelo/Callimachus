@@ -11,9 +11,11 @@ import os
 
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends._chat_transport import (
+    incomplete_reply_error,
     credential_value,
     get_json_post,
     llm_timeout,
+    prompt_cache_breaks_value,
     reasoning_mode,
 )
 
@@ -21,6 +23,10 @@ _DEFAULT_ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ENV_ANTHROPIC_KEY = "ANTHROPIC_API_KEY"
 ENV_ANTHROPIC_TOKEN = "ANTHROPIC_AUTH_TOKEN"
 ENV_ANTHROPIC_BASE = "ANTHROPIC_BASE_URL"
+# stop_reason values meaning the reply was cut or withheld, not completed.
+_INCOMPLETE_STOP_REASONS = frozenset(
+    {"max_tokens", "refusal", "model_context_window_exceeded"}
+)
 
 
 def _resolve_anthropic_key() -> str | None:
@@ -31,6 +37,23 @@ def _resolve_anthropic_key() -> str | None:
 
 def _available() -> bool:
     return bool(_resolve_anthropic_key())
+
+
+def _user_content(user: str) -> str | list[dict]:
+    """The plain message, or the same text in blocks that mark its repeated parts.
+
+    Writing to the cache costs more than plain input, so nothing is marked
+    unless the caller says that the part is sent again.
+    """
+    breaks = prompt_cache_breaks_value()
+    if not breaks:
+        return user
+    blocks: list[dict] = [
+        {"type": "text", "text": user[start:end],
+         "cache_control": {"type": "ephemeral"}}
+        for start, end in zip((0, *breaks), breaks)
+    ]
+    return [*blocks, {"type": "text", "text": user[breaks[-1]:]}]
 
 
 def _call_api(system: str, user: str, model: str, max_tokens: int = 1500) -> str:
@@ -47,7 +70,7 @@ def _call_api(system: str, user: str, model: str, max_tokens: int = 1500) -> str
         "temperature": 0,
         "system": [{"type": "text", "text": system,
                     "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": user}],
+        "messages": [{"role": "user", "content": _user_content(user)}],
     }
     mode = reasoning_mode()
     if mode == "on":
@@ -67,6 +90,9 @@ def _call_api(system: str, user: str, model: str, max_tokens: int = 1500) -> str
         },
         timeout=llm_timeout(),
     )
+    stop_reason = data.get("stop_reason")
+    if stop_reason in _INCOMPLETE_STOP_REASONS:
+        raise incomplete_reply_error("anthropic", stop_reason)
     return "".join(
         block.get("text", "")
         for block in data.get("content", [])

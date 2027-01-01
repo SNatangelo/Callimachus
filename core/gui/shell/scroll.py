@@ -7,9 +7,14 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
     from shiboken6 import isValid
     owner = page.window()
 
+    # Its methods take the page from self: PySide never frees a Qt class whose
+    # methods refer to a window that also holds an object of that class.
     class EdgeScrollbar(QtCore.QObject):
-        def __init__(self):
+        def __init__(self, page, owner, scrolls, compact_when):
             super().__init__(page)
+            self.page = page
+            self.owner = owner
+            self.compact_when = compact_when
             self._disposed = False
             page.destroyed.connect(self.dispose)
             if owner is not page:
@@ -39,7 +44,7 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
         def _live(self):
             if self._disposed:
                 return False
-            if not all(isValid(item) for item in (self, page, owner, self.bar, self.timer)):
+            if not all(isValid(item) for item in (self, self.page, self.owner, self.bar, self.timer)):
                 self.dispose()
                 return False
             return True
@@ -49,12 +54,31 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
                 return
             self.scrolls.append(scroll)
             self.policies[scroll] = scroll.verticalScrollBarPolicy()
+            scroll.setProperty("edgeScrollbarManaged", True)
             scroll.installEventFilter(self)
             scroll.viewport().installEventFilter(self)
             source = scroll.verticalScrollBar()
             source.rangeChanged.connect(lambda *_args, active_scroll=scroll:
                                         self.range_changed(active_scroll))
             source.valueChanged.connect(self.source_value)
+            self.schedule()
+
+        def remove_scroll(self, scroll):
+            # Hands the scroll's own bar back, with the policy it had when added.
+            if not self._live() or all(item is not scroll for item in self.scrolls):
+                return
+            self.scrolls = [item for item in self.scrolls if item is not scroll]
+            policy = self.policies.pop(scroll, None)
+            if isValid(scroll):
+                scroll.setProperty("edgeScrollbarManaged", False)
+                scroll.removeEventFilter(self)
+                scroll.viewport().removeEventFilter(self)
+                suppressed = QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+                if (policy is not None and policy != suppressed
+                        and scroll.verticalScrollBarPolicy() == suppressed):
+                    scroll.setVerticalScrollBarPolicy(policy)
+            if self.active is scroll:
+                self.active = None
             self.schedule()
 
         def schedule(self, *_args):
@@ -100,8 +124,8 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
             self.scrolls = [scroll for scroll in self.scrolls if isValid(scroll)]
             self.policies = {scroll: policy for scroll, policy in self.policies.items() if isValid(scroll)}
             compact = (
-                bool(compact_when()) if compact_when is not None
-                else page.width() < 640 or page.height() < 480
+                bool(self.compact_when()) if self.compact_when is not None
+                else self.page.width() < 640 or self.page.height() < 480
             )
             if compact:
                 if self.compact is not True:
@@ -122,33 +146,36 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
                             scroll.setVerticalScrollBarPolicy(policy)
             self.compact = compact
             self.active = next((scroll for scroll in reversed(self.scrolls)
-                                if scroll.isVisibleTo(page)), None)
-            if not compact or self.active is None or not page.isVisible():
+                                if scroll.isVisibleTo(self.page)), None)
+            if not compact or self.active is None or not self.page.isVisible():
                 self.bar.hide()
                 return
             source = self.active.verticalScrollBar()
             self.copy_state()
             self.bar.setAccessibleName(self.active.verticalScrollBar().accessibleName())
-            top = self.active.mapTo(page, QtCore.QPoint()).y()
-            bottom = min(page.height(), top + self.active.height())
+            top = self.active.mapTo(self.page, QtCore.QPoint()).y()
+            bottom = min(self.page.height(), top + self.active.height())
             width = self.bar.sizeHint().width()
-            self.bar.setGeometry(page.width() - width, max(0, top),
+            self.bar.setGeometry(self.page.width() - width, max(0, top),
                                  width, max(0, bottom - max(0, top)))
             self.bar.setVisible(source.maximum() > source.minimum())
             if self.bar.isVisible():
                 self.bar.raise_()
+                outline = getattr(self.page, "_atlas_window_outline", None)
+                if outline is not None:
+                    outline.raise_()
 
         def eventFilter(self, watched, event):
             if not self._live():
                 return False
             kind = event.type()
-            if (compact_when is not None
+            if (self.compact_when is not None
                     and kind in (QtCore.QEvent.Type.Resize, QtCore.QEvent.Type.Move)
-                    and watched is page):
+                    and watched is self.page):
                 self.sync()
-            elif (compact_when is not None
+            elif (self.compact_when is not None
                   and kind in (QtCore.QEvent.Type.Show, QtCore.QEvent.Type.Hide)
-                  and bool(compact_when()) != self.compact):
+                  and bool(self.compact_when()) != self.compact):
                 self.sync()
             elif kind in (QtCore.QEvent.Type.Resize, QtCore.QEvent.Type.Move,
                           QtCore.QEvent.Type.Show, QtCore.QEvent.Type.Hide,
@@ -156,4 +183,4 @@ def install_edge_scrollbar(page, scrolls, QtCore, QtWidgets, *, compact_when=Non
                 self.schedule()
             return False
 
-    return EdgeScrollbar()
+    return EdgeScrollbar(page, owner, scrolls, compact_when)

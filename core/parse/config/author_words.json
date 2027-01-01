@@ -1,0 +1,63 @@
+{
+  "_comment": "Words that tell a person from an organisation, or that stand beside a name without being part of it.",
+  "_comment_not_surnames": "Capitalised words that open a title or a sentence, never a surname.",
+  "not_surnames": [
+    "The", "Of", "On", "In", "For", "With", "And", "From", "Is", "Are", "Via", "Towards", "Toward",
+    "Using", "Your", "All", "What", "How", "Why", "When", "Not", "Does", "Our", "Its", "Into", "Beyond",
+    "Without", "Through"
+  ],
+  "_comment_institution_words": "A name holding one of these is an institution, not a person.",
+  "institution_words": [
+    "Organization", "Organisation", "Programme", "Program", "Association", "Institute", "Institution",
+    "Nations", "Council", "Agency", "Committee", "Foundation", "Society", "Department", "Ministry",
+    "Consortium", "Group", "Commission", "Office", "Bureau", "Board", "Centre", "Center", "Union",
+    "Federation", "Authority", "Service", "Administration", "Corporation", "Team", "Collaboration",
+    "Project", "Lab", "Labs", "Laboratory", "Research", "Initiative", "Network", "Alliance", "Inc",
+    "Ltd", "LLC", "Corp", "GmbH", "Company", "University", "College", "Academy", "Bank", "Hospital",
+    "Clinic", "Parliament", "Museum", "Investigators", "Google", "Microsoft", "Amazon", "Hugging"
+  ],
+  "_comment_collective_author_heads": "With institution_words, the word that makes a name a collective author: it ends the name, or 'of', 'on', 'for' follows it.",
+  "collective_author_heads": ["Panel", "Centers", "Centres", "Academies", "Fund", "Force", "Trust", "Forum", "Services"],
+  "_comment_collective_author_links": "Small words inside the name of a collective author.",
+  "collective_author_links": ["of", "on", "for", "and", "the", "against", "in", "to"],
+  "_comment_not_the_start_of_a_title": "A sentence opening so is about the edition, not the title.",
+  "not_the_start_of_a_title": ["Translated", "Edited", "Revised", "Reprint", "Reprinted"],
+  "_comment_not_initials_in_bylines": "Capitals that look like the initials of a person.",
+  "not_initials_in_bylines": ["AI", "ML", "UK", "US", "USA", "EU", "UN"],
+  "_comment_not_initials_of_a_single_author": "The same, when the entry names one author only: 'Google LLC', 'Geneva WHO'.",
+  "not_initials_of_a_single_author": [
+    "LLP", "LLC", "LTD", "PLC", "INC", "HQ", "WHO", "NHS", "FDA", "CDC", "NIH", "IBM", "ISO", "ACM", "DC", "NY"
+  ],
+  "_comment_honorifics_and_signals": "Before a name but no part of it: 'Dr. Lekha Nath', 'See Jack M. Balkin'.",
+  "honorifics_and_signals": ["Dr", "Prof", "Mr", "Mrs", "Ms", "Sir", "See", "Compare"],
+  "_comment_not_initials_in_quoted_entries": "The same, for entries with the title between quotes.",
+  "not_initials_in_quoted_entries": ["UK", "US", "USA", "EU", "UN", "HQ", "LLP", "LLC", "LTD", "PLC"],
+  "_comment_last_word_of_a_group": "A group that signs as an author ends with one of these.",
+  "last_word_of_a_group": ["Group", "Consortium", "Collaboration", "Investigators", "Committee", "Team", "Network"],
+  "_comment_last_word_of_a_group_in_astronomy": "The same, in the short entries of astronomy journals.",
+  "last_word_of_a_group_in_astronomy": ["Collaboration", "Consortium", "Team"],
+  "_comment_last_word_of_a_group_label": "The same, for a group printed before the authors.",
+  "last_word_of_a_group_label": ["collaboration", "consortium", "group", "team", "committee", "panel", "network"],
+  "_comment_group_after_a_surname": "'the Smith group (2019)' cites the work of Smith.",
+  "group_after_a_surname": ["group", "team", "lab", "laboratory", "collaboration", "consortium"],
+  "_comment_organisation_words_in_nlm_entries": "A name holding one of these is an organisation, in PubMed-style entries.",
+  "organisation_words_in_nlm_entries": [
+    "Research", "Association", "Society", "Institute", "Foundation", "Group", "Organisation",
+    "Organization", "Council", "Committee", "Collaboration", "Consortium", "Agency", "University",
+    "Network", "Force", "Department", "Ministry", "Centre", "Center", "Commission", "Trust", "Fund",
+    "Alliance", "Authority", "Board", "Academy", "College", "Hospital", "Service", "Services",
+    "Programme", "Program", "Project", "Study", "Initiative"
+  ],
+  "_comment_organisation_words_in_legal_entries": "The same, in legal entries.",
+  "organisation_words_in_legal_entries": [
+    "administration", "agency", "association", "bank", "centre", "center", "commission", "committee",
+    "council", "department", "foundation", "government", "institute", "ministry", "office",
+    "organisation", "organization", "university"
+  ],
+  "_comment_scientific_nouns_not_surnames": "'Vitamin D' and 'Factor X' look like a surname with an initial.",
+  "scientific_nouns_not_surnames": [
+    "Vitamin", "Hepatitis", "Influenza", "Factor", "Phase", "Group", "Type", "Class", "Stage", "Grade",
+    "Chromosome", "Protein", "Complex", "Cytochrome", "Coenzyme", "Immunoglobulin", "Figure", "Table",
+    "Part", "Model"
+  ]
+}

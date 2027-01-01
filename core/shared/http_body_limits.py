@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import http.client
+import time
+
 HTTP_METADATA_BODY_LIMIT = 32 * 1024 * 1024
 HTTP_DOCUMENT_BODY_LIMIT = 256 * 1024 * 1024
 HTTP_READ_CHUNK_SIZE = 64 * 1024
@@ -121,12 +124,31 @@ def response_body_limit(
     return HTTP_DOCUMENT_BODY_LIMIT
 
 
-def read_limited_body(response, *, limit_bytes: int, headers=None) -> bytes:
+def total_read_deadline(
+    started: float, timeout: float, limit_bytes: int, document_transfer_seconds: float
+) -> float:
+    """Total body-read deadline: documents get a longer budget than API bodies.
+
+    The per-operation socket ``timeout`` bounds one connect or receive, not a
+    whole transfer, so a large legitimate PDF/HTML download (full-document body
+    limit) gets ``document_transfer_seconds`` while metadata bodies keep
+    ``timeout``. Either way the deadline is hard (drip defence fails closed).
+    """
+    if limit_bytes >= HTTP_DOCUMENT_BODY_LIMIT:
+        return started + max(float(timeout), float(document_transfer_seconds))
+    return started + float(timeout)
+
+
+def read_limited_body(
+    response, *, limit_bytes: int, headers=None, deadline: float | None = None
+) -> bytes:
     """Read at most ``limit_bytes + 1`` bytes, rejecting oversized responses.
 
     A trustworthy Content-Length is checked before reading. Streaming and
     chunked responses are consumed in bounded pieces and fail as soon as the
-    first byte beyond the limit arrives.
+    first byte beyond the limit arrives. ``deadline`` is a ``time.monotonic()``
+    instant bounding the whole read: socket timeouts only bound one operation,
+    so a server that keeps trickling bytes would otherwise hold the worker.
     """
     limit_bytes = max(0, int(limit_bytes))
     if headers is None:
@@ -143,9 +165,19 @@ def read_limited_body(response, *, limit_bytes: int, headers=None) -> bytes:
     if not callable(read):
         raise TypeError("HTTP response has no readable body")
 
+    if deadline is not None:
+        # read1 returns after one socket receive, so the deadline is checked
+        # between trickled packets instead of after a full chunk.
+        # Resolved on the instance: urllib's HTTPError proxies the file API
+        # per instance, so a class-level lookup would miss error bodies.
+        read1 = getattr(response, "read1", None)
+        if callable(read1):
+            read = read1
     chunks: list[bytes] = []
     total = 0
     while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("HTTP response body exceeded the total read deadline")
         size = min(HTTP_READ_CHUNK_SIZE, limit_bytes - total + 1)
         chunk = read(size)
         if not chunk:
@@ -156,4 +188,11 @@ def read_limited_body(response, *, limit_bytes: int, headers=None) -> bytes:
         if total > limit_bytes:
             raise HTTPBodyLimitError(limit_bytes, observed_bytes=total)
         chunks.append(chunk)
+    # A connection closed before the declared length is a truncated transfer.
+    # ``http.client`` raises IncompleteRead for a cut chunked body but returns
+    # the short data for a cut Content-Length body, which would otherwise be
+    # kept as the complete document.  Chunked framing overrides Content-Length.
+    chunked = "chunked" in str(_header(headers, "Transfer-Encoding") or "").lower()
+    if declared_bytes is not None and not chunked and total < declared_bytes:
+        raise http.client.IncompleteRead(b"".join(chunks), declared_bytes - total)
     return b"".join(chunks)

@@ -16,31 +16,10 @@ from core.infra.db import RunRepository
 
 
 @pytest.fixture(autouse=True)
-def no_saved_language_preference(monkeypatch):
+def no_saved_gui_preferences(monkeypatch):
     monkeypatch.setattr("core.gui.desktop._load_language_preference", lambda: None)
     monkeypatch.setattr("core.gui.desktop._load_settings_environment_preferences", lambda: [])
-
-
-@pytest.mark.parametrize("updates", [
-    {"CALLIMACHUS_INSTITUTIONAL_PROFILE": "../other-profile"},
-    {"CALLIMACHUS_INSTITUTIONAL_LOGIN_URL": "https://user:password@login.example.edu/"},
-    {"CALLIMACHUS_INSTITUTIONAL_LOGIN_URL": "https://login.example.edu/callback?access_token=secret"},
-])
-def test_settings_saver_rejects_unsafe_institutional_values_before_writing(tmp_path, monkeypatch, updates):
-    root = tmp_path / "project"
-    root.mkdir()
-    original = "CALLIMACHUS_INSTITUTIONAL_PROFILE=campus\n"
-    env_path = root / ".env"
-    env_path.write_text(original, encoding="utf-8")
-    monkeypatch.setattr(desktop, "_root", lambda: root)
-    monkeypatch.setattr(desktop, "process_environment_without_dotenv", lambda: {})
-    monkeypatch.setattr(desktop, "load_environment_file", lambda _path: None)
-    captured = {}
-    monkeypatch.setattr("core.gui.desktop.run_desktop", lambda **kwargs: captured.update(kwargs) or 0)
-    assert desktop.main(["--runs-root", str(root / "runs")]) == 0
-    with pytest.raises(ValueError):
-        captured["settings_saver"](updates)
-    assert env_path.read_text(encoding="utf-8") == original
+    monkeypatch.setattr("core.gui.desktop.read_llm_role_preferences", lambda: None)
 
 
 def test_model_check_callbacks_use_saved_env_and_only_transient_check_updates(
@@ -55,6 +34,7 @@ def test_model_check_callbacks_use_saved_env_and_only_transient_check_updates(
     monkeypatch.setattr(desktop, "process_environment_without_dotenv", lambda: {})
     captured = {}
     calls = []
+    startup_calls = []
     monkeypatch.setattr(
         "core.gui.desktop.run_desktop",
         lambda **kwargs: captured.update(kwargs) or 0,
@@ -64,46 +44,39 @@ def test_model_check_callbacks_use_saved_env_and_only_transient_check_updates(
         lambda env: calls.append(("preflight", env)) or {"providers": []},
     )
     monkeypatch.setattr(
-        desktop, "institutional_access_config",
-        lambda env: {
-            "enabled": env.get("CALLIMACHUS_INSTITUTIONAL_FETCH") == "1",
-            "profile": env.get("CALLIMACHUS_INSTITUTIONAL_PROFILE", "guided_fetch"),
-            "institution": env.get("CALLIMACHUS_INSTITUTION", ""),
-            "login_url": env.get("CALLIMACHUS_INSTITUTIONAL_LOGIN_URL", ""),
-        },
-    )
-    monkeypatch.setattr(
         desktop, "check_provider",
         lambda provider, env: calls.append((provider, env)) or {"ok": True},
     )
     monkeypatch.setattr(
-        desktop, "catalog_verify_preview",
-        lambda env, catalogs, selected, **kwargs: calls.append(
-            ("preview", env, catalogs, selected, kwargs)
-        ) or {"available": True, "overlay": {}},
+        desktop, "check_verify_startup",
+        lambda env: startup_calls.append(dict(env)) or {"ok": True},
+    )
+    remembered = "claude_cli:haiku"
+    monkeypatch.setattr(
+        "core.gui.desktop.read_llm_role_preferences",
+        lambda: {"jury1": {remembered}, "jury2": set()},
     )
 
     assert desktop.main(["--runs-root", str(root / "runs")]) == 0
+    assert captured.get("jury_readiness_callback") is None
+    assert captured["jury_startup_callback"]({"OLLAMA_MODEL": "run-model"}) == {"ok": True}
+    assert len(startup_calls) == 1
+    assert startup_calls[0]["OPENAI_API_KEY"] == "saved-key"
+    assert startup_calls[0]["OPENAI_MODEL"] == "saved-model"
+    assert startup_calls[0]["OLLAMA_MODEL"] == "run-model"
     assert captured["llm_preflight_loader"]() == {"providers": []}
-    assert captured["institutional_access_config_loader"]() == {
-        "enabled": False,
-        "profile": "guided_fetch",
-        "institution": "",
-        "login_url": "",
-    }
-    assert captured["institutional_settings_saver"] is captured["settings_saver"]
     assert captured["provider_check_callback"](
         "openai", {"OPENAI_API_KEY": "staged-key"},
     ) == {"ok": True}
-    catalogs = {"openai": {"ok": True, "models": ["checked-model"]}}
-    selected = {"jury1": ["openai:checked-model"], "jury2": []}
-    assert captured["verify_catalog_preview_loader"](
-        catalogs, selected, "off",
-    )["available"] is True
-    assert calls[0][1]["OPENAI_API_KEY"] == "saved-key"
-    assert calls[1][1]["OPENAI_API_KEY"] == "staged-key"
-    assert calls[2][1]["OPENAI_API_KEY"] == "saved-key"
-    assert calls[2][2:] == (catalogs, selected, {"jury2_level": "off"})
+    selected = {"jury1": ["openai:saved-model", remembered], "jury2": []}
+    preview = captured["verify_catalog_preview_loader"]({}, selected, "off")
+    assert preview["available"] is True
+    assert set(preview["jury1"]) == set(selected["jury1"])
+    assert preview["overlay"]["OPENAI_MODEL"] == "saved-model"
+    assert preview["overlay"]["CLAUDE_CLI_MODEL"] == "haiku"
+    assert [(name, values["OPENAI_API_KEY"]) for name, values in calls] == [
+        ("preflight", "saved-key"), ("openai", "staged-key"),
+    ]
     assert env_path.read_text(encoding="utf-8") == original
 
 
@@ -292,25 +265,24 @@ def test_gui_command_uses_versioned_engine_defaults_and_source_service_callbacks
     assert desktop.main(["--runs-root", str(root / "runs")]) == 0
     defaults = captured["run_environment_defaults"]
     assert defaults == {
-        "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "auto",
-        "CITATION_VERIFIER_CONTEXT_PROFILE": "large",
-        "CITATION_VERIFIER_MAX_SOURCE_CHARS": "",
         "CITATION_VERIFIER_VERIFY_MAX_TOKENS": "4000",
     }
     assert "CITATION_VERIFIER_ACCURACY" not in defaults
     assert "CITATION_VERIFIER_VERIFY_BACKENDS" not in defaults
 
     rows = {row["name"]: row for row in captured["settings_loader"]()}
-    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["value"] == "auto"
-    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["locked"] is True
+    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["value"] == "extractive_rag"
+    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"].get("locked") is not True
+    assert rows["CITATION_VERIFIER_CONTEXT_PROFILE"]["value"] == "small"
+    assert rows["CITATION_VERIFIER_MAX_SOURCE_CHARS"]["value"] == "12000"
     assert rows["CITATION_VERIFIER_VERIFY_MAX_TOKENS"]["value"] == "4000"
     assert rows["CITATION_VERIFIER_MAILTO"]["value"] == "person@example.test"
 
     captured["verify_preview_loader"]("medium")
     effective = preview_environments[-1]
-    assert effective["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"] == "auto"
-    assert effective["CITATION_VERIFIER_CONTEXT_PROFILE"] == "large"
-    assert effective["CITATION_VERIFIER_MAX_SOURCE_CHARS"] == ""
+    assert effective["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"] == "extractive_rag"
+    assert effective["CITATION_VERIFIER_CONTEXT_PROFILE"] == "small"
+    assert effective["CITATION_VERIFIER_MAX_SOURCE_CHARS"] == "12000"
     assert effective["CITATION_VERIFIER_VERIFY_MAX_TOKENS"] == "4000"
     assert captured["source_contact_loader"]() == {"has_mail": True, "has_keys": True}
     assert captured["source_service_check_callback"](
@@ -321,6 +293,12 @@ def test_gui_command_uses_versioned_engine_defaults_and_source_service_callbacks
     )
     assert check_calls[0][2]["CORE_API_KEY"] == "source-secret"
     assert "OPENAI_API_KEY" not in repr(captured["source_contact_loader"]())
+    preview_command = captured["report_callback"]({
+        "run_dir": str(root / "paused-run"), "preview_unverified": True,
+    })
+    assert "report-html" in preview_command
+    assert "--preview-unverified" in preview_command
+    assert str(root / "paused-run") in preview_command
 
 
 def test_import_or_reset_masks_stale_process_environment_only_in_gui(
@@ -663,7 +641,7 @@ def test_reference_rows_keep_source_and_verdict_lifecycles_separate():
             "fetch": {"tier": "fulltext", "pending_tasks": []},
             "bibliographic_concern": {
                 "level": "elevated_bibliographic_suspicion",
-                "conclusion": "completed_search_misses",
+                "conclusion": "complete_year_inventory_absence_with_completed_identity_misses",
             },
             "bibliographic_review_labels": [
                 {"code": "incomplete_bibliographic_source"},
@@ -687,13 +665,23 @@ def test_reference_rows_keep_source_and_verdict_lifecycles_separate():
         "risk_signal": "Elevated bibliographic suspicion",
         "risk_tooltip": (
             "Non-diagnostic; not a fabrication finding. "
-            "completed_search_misses"
+            "complete_year_inventory_absence_with_completed_identity_misses"
         ),
         "review_labels": "Incomplete bibliographic source",
         "review_tooltip": "Informational only; not proof of fabrication.",
+        "parse_review_pending": False,
+        "resolve_status": "resolved",
+        "bibliographic_verdict": {
+            "level": 0, "code": "not_verified",
+            "findings": [{"code": "incomplete_bibliographic_source", "params": {}}],
+        },
+        "fetch_task_pending": False,
+        "text_availability": None,
         "result": "supported",
+        "partial_names": [],
         "verification_in_progress": False,
         "verification_pending": False,
+        "verification_closed_pairs": 1,
         "details": {
             "parsed": {"title": "A source"},
             "resolved": {"status": "resolved"},
@@ -821,7 +809,7 @@ def test_reference_rows_show_jury1_only_after_jury2_acceptance():
                 "ref_id": "r1", "claim_id": "c1", "scope": "fulltext_complete",
                 "status": "accepted", "winner_call_id": "winner-1",
                 "terminal_outcome": "supports", "terminal_cause": "jury2_accepted",
-                "jury1_outcome": "supports",
+                "jury1_outcome": "supports", "crediting": True,
             },
             {
                 "ref_id": "r1", "claim_id": "c2", "scope": "fulltext_complete",
@@ -835,6 +823,85 @@ def test_reference_rows_show_jury1_only_after_jury2_acceptance():
     assert rows[0]["status"] == "in_corso"
     assert rows[0]["result"] == "Jury1: supports"
     assert "contradicts" not in rows[0]["result"]
+
+
+def test_reference_rows_never_hide_a_worse_verdict_behind_jury2_acceptance():
+    """B13-03: one accepted Supports must not mask the source's other verdicts."""
+    from core.gui.sources.outcomes import parse_result_outcomes, worst_outcome
+
+    rows = desktop._reference_rows({
+        "phase": "done",
+        "source_inventory": [{
+            "ref_id": "r1", "parsed": {"title": "A source"},
+            "resolve": {}, "fetch": {},
+        }],
+        "verification_pairs": [
+            {
+                "ref_id": "r1", "claim_id": "c1", "scope": "fulltext_complete",
+                "status": "accepted", "winner_call_id": "winner-1",
+                "terminal_outcome": "supports", "terminal_cause": "jury2_accepted",
+                "jury1_outcome": "supports", "crediting": True,
+            },
+            {
+                "ref_id": "r1", "claim_id": "c2", "scope": "fulltext_complete",
+                "status": "uncertain", "winner_call_id": "winner-2",
+                "terminal_outcome": "contradicts",
+                "terminal_cause": "jury2_rejected_nonbinding",
+            },
+            {
+                "ref_id": "r1", "claim_id": "c3", "scope": "fulltext_complete",
+                "status": "accepted", "winner_call_id": "winner-3",
+                "terminal_outcome": "off_topic", "terminal_cause": "jury2_not_eligible",
+            },
+        ],
+    }, include_details=False)
+
+    known, unknown = parse_result_outcomes(rows[0]["result"])
+    assert sorted(known) == ["contradicts", "off_topic", "supports"]
+    assert unknown == []
+    assert worst_outcome(known) == "contradicts"
+
+
+def test_reference_rows_show_a_supports_that_does_not_credit_as_uncertain():
+    """B13-04: a Supports that does not credit the claim, or has no crediting fact, is not support."""
+    from core.gui.sources.outcomes import parse_result_outcomes
+
+    pair = {
+        "ref_id": "r1", "claim_id": "c1", "scope": "fulltext_complete",
+        "status": "uncertain", "winner_call_id": "winner-1",
+        "terminal_outcome": "supports", "terminal_cause": "jury2_rejected_nonbinding",
+    }
+    for crediting in (False, None):
+        rows = desktop._reference_rows({
+            "phase": "done",
+            "source_inventory": [{
+                "ref_id": "r1", "parsed": {"title": "A source"}, "resolve": {}, "fetch": {},
+            }],
+            "verification_pairs": [{**pair, "crediting": crediting}],
+        }, include_details=False)
+        assert parse_result_outcomes(rows[0]["result"]) == (["uncertain"], [])
+
+
+@pytest.mark.parametrize(("cause", "expected"), [
+    ("jury2_technical", "uncertain"), ("jury2_provider_uncertain", "uncertain"),
+    ("jury2_rejected_nonbinding", "contradicts"),
+])
+def test_reference_rows_show_any_verdict_jury2_did_not_settle_as_uncertain(cause, expected):
+    """A contested contradiction keeps its own look; an unchecked one does not get it."""
+    [row] = desktop._reference_rows({
+        "phase": "done",
+        "source_inventory": [{
+            "ref_id": "r1", "parsed": {"title": "A source"}, "resolve": {}, "fetch": {},
+        }],
+        "verification_pairs": [{
+            "ref_id": "r1", "claim_id": "c1", "scope": "fulltext_complete",
+            "status": "uncertain", "winner_call_id": "winner-1", "crediting": False,
+            "terminal_outcome": "contradicts", "terminal_cause": cause,
+        }],
+    }, include_details=False)
+    assert row["outcomes"] == [expected]
+    # An answer that is not sure enough is still an answer: nothing failed.
+    assert row["technical_errors"] is (cause == "jury2_technical")
 
 
 def test_reference_rows_mark_queued_open_verification_pairs_waiting():
@@ -1207,3 +1274,73 @@ def test_reference_rows_use_full_citation_when_parsed_title_is_placeholder():
     })
 
     assert rows[0]["title"] == citation
+
+
+def test_reference_rows_flag_refs_with_pending_parse_review_tasks():
+    rows = desktop._reference_rows({
+        "phase": "parse",
+        "parse_review_ref_ids": ["r2"],
+        "source_inventory": [
+            {"ref_id": "r1", "parsed": {"title": "One"}},
+            {"ref_id": "r2", "parsed": {"title": "Two"}},
+        ],
+        "verification_pairs": [],
+    }, include_details=False)
+    assert [row["parse_review_pending"] for row in rows] == [False, True]
+    rows = desktop._reference_rows({
+        "phase": "parse",
+        "source_inventory": [{"ref_id": "r1", "parsed": {"title": "One"}}],
+        "verification_pairs": [],
+    }, include_details=False)
+    assert rows[0]["parse_review_pending"] is False
+
+
+@pytest.mark.parametrize("cause", ["jury1_technical", "jury2_technical"])
+def test_reference_rows_flag_a_technical_terminal_from_the_pair_view(cause):
+    """The "technical" filter reads the cause pair views carry, terminal_cause."""
+    from core.app.desktop_verification_records import verification_pair_views
+
+    state = {
+        "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete",
+        "input_generation": "", "status": "exhausted", "terminal_outcome": None,
+        "terminal_cause": cause, "winner_call_id": None,
+    }
+    candidates, events = [], []
+    if cause == "jury2_technical":
+        # Jury 1's verdict is kept; the pair still counts as a technical failure.
+        state |= {"status": "uncertain", "terminal_outcome": "supports", "winner_call_id": "w1"}
+        candidates = [{
+            "candidate_id": "w1", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete",
+            "outcome": "supports", "grounded": [{"span_id": "s1", "text": "A passage."}],
+        }]
+        events = [{"candidate_id": "w1", "event_type": "terminal", "payload": {
+            "resolution": cause, "assurance": "pertinence_unchecked"}}]
+    pairs = verification_pair_views(None, [state], projection_payloads={
+        "pair_states": [state], "candidates": candidates, "candidate_events": events,
+    })
+    snapshot = {
+        "phase": "done",
+        "source_inventory": [{"ref_id": "r1", "parsed": {"title": "A source"},
+                              "resolve": {}, "fetch": {}}],
+        "verification_pairs": pairs,
+    }
+
+    assert desktop._reference_rows(snapshot, include_details=False)[0]["technical_errors"] is True
+    semantic = [{**pairs[0], "terminal_cause": "jury2_off"}]
+    assert desktop._reference_rows(
+        {**snapshot, "verification_pairs": semantic}, include_details=False,
+    )[0]["technical_errors"] is False
+
+
+def test_reference_rows_never_grade_above_the_report_an_unconfirmed_future_year():
+    resolve = {
+        "status": "resolved", "reference_status_tag": "weak_metadata_match",
+        "bibliographic_integrity": {"fields": {"year": {
+            "status": "unverified", "reason": "year_in_future", "cited": "2034"}}},
+    }
+    for tag, code in (("weak_metadata_match", "not_verified"), ("verified", "field_error")):
+        row = desktop._reference_rows({"phase": "resolve", "source_inventory": [{
+            "ref_id": "r1", "parsed": {"title": "A source"},
+            "resolve": {**resolve, "reference_status_tag": tag},
+        }]}, include_details=False)[0]
+        assert row["bibliographic_verdict"]["code"] == code

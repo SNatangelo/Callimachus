@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 
+import pytest
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
@@ -282,6 +283,7 @@ def _write_cases() -> None:
 
 
 class TestFetchGolden(unittest.TestCase):
+    @pytest.mark.usefixtures("unknown_work")
     def test_fetch_queue_order_matches_golden_snapshots(self):
         for case in load_cases():
             with self.subTest(case=case["name"]):

@@ -98,10 +98,63 @@ def _catalog_title_key(value: str | None) -> str:
     return _sources._title_key(value)
 
 
+def _catalog_title_matches(cited_title: str, catalog_title: str | None) -> bool:
+    """Whether a catalog title is the cited one, or the cited title's main title.
+
+    Catalogs keep the subtitle in a separate field, so a citation that prints
+    "Main title: subtitle" opens with the catalog title followed by a subtitle
+    delimiter. The caller still requires the cited first author.
+    """
+    if _catalog_title_key(catalog_title) == _catalog_title_key(cited_title):
+        return True
+    if not isinstance(catalog_title, str) or not _catalog_title_key(catalog_title):
+        return False
+    from .adjudication_declared_title import _registered_title_opens_subtitled
+    return _registered_title_opens_subtitled(cited_title, catalog_title, True)
+
+
+def _title_route_metadata_match(route: dict, ref: dict, title, authors, year) -> dict:
+    """Identity evidence of a title-route catalog hit, computed from the hit itself.
+
+    The title overlap is that of the catalog title against the cited title (a
+    catalog title too short for a token comparison counts as 1.0 only when
+    ``_catalog_title_matches`` holds), the matched first author is the
+    catalog's own first author, and ``author_match`` is whether the cited first
+    surname is a word of it. The year is claimed only when both years are
+    present and equal (a catalog may list the first edition's year, which a
+    later edition cites differently), so it is never claimed as a mismatch here.
+    The record has every field of an ordinary match profile, which the run
+    database requires; the score uses the same weights, and a catalog states no
+    venue to compare.
+    """
+    from .matching.titles_scoring import title_overlap
+    cited_title = route["title"]
+    cited_year, candidate_year = str(ref.get("year") or "")[:4], str(year or "")[:4]
+    first_author = next((str(author) for author in authors or () if str(author or "").strip()), "")
+    overlap = title_overlap(title, cited_title)
+    if overlap is None and _catalog_title_matches(cited_title, title):
+        overlap = 1.0
+    surname = route["first_author_surname"].casefold()
+    author_words = {word.casefold() for word in re.findall(r"[A-Za-zÀ-ÿ][\w'’-]*", first_author)}
+    author_match = surname in author_words
+    year_match = True if cited_year and cited_year == candidate_year else None
+    return {
+        "score": round(0.45 * (overlap or 0.0) + 0.25 * author_match + 0.15 * bool(year_match), 4),
+        "title_overlap": overlap,
+        "author_match": author_match,
+        "year_match": year_match,
+        "cited_first_author": route["first_author_surname"],
+        "matched_first_author": " ".join(first_author.split()) or None,
+        "matched_year": int(candidate_year) if candidate_year.isdecimal() else None,
+        "venue_overlap": None,
+        "matched_venue": None,
+    }
+
+
 def _catalog_candidate_matches(route: dict, ref: dict, title, authors, year=None,
                                isbns=None, *, year_is_edition=False) -> bool:
     """Require citation-owned title and first author for the strict book route."""
-    if _catalog_title_key(title) != _catalog_title_key(route["title"]):
+    if not _catalog_title_matches(route["title"], title):
         return False
     surname = route["first_author_surname"].casefold()
     author_values = [str(author or "") for author in (authors or [])]
@@ -149,6 +202,16 @@ def _gb_availability(access_info: dict) -> str:
     return _GB_VIEWABILITY.get(access_info.get("viewability"), "unknown")
 
 
+def _first_book_text(value) -> str | None:
+    values = value if isinstance(value, (list, tuple)) else (value,)
+    for item in values:
+        if isinstance(item, dict):
+            item = item.get("name")
+        if isinstance(item, str) and item.strip():
+            return " ".join(item.split())
+    return None
+
+
 def _ol_availability(book: dict) -> str:
     """Coarse availability bucket from an OpenLibrary jscmd=data record."""
     for eb in (book.get("ebooks") or []):
@@ -160,11 +223,17 @@ def _ol_availability(book: dict) -> str:
     return _OL_PREVIEW.get((book.get("preview") or "").lower(), "unknown")
 
 
-def _book_meta(via, title, authors, abstract, reason, availability="unknown") -> dict:
-    return {
+def _book_meta(via, title, authors, abstract, reason, availability="unknown", metadata=None) -> dict:
+    author_names = [authors] if isinstance(authors, str) else list(authors or [])
+    result = {
         "status": "resolved", "via": via,
         "matched_title": title,
-        "matched_authors": authors or [],
+        "matched_authors": author_names,
+        "matched_author_records": [
+            {"name": " ".join(author.split()), "literal": " ".join(author.split())}
+            for author in author_names
+            if isinstance(author, str) and author.strip()
+        ],
         "abstract": abstract,
         "retracted": False,
         "fulltext_exists": "unknown",
@@ -174,6 +243,15 @@ def _book_meta(via, title, authors, abstract, reason, availability="unknown") ->
         "availability_note": BOOK_AVAILABILITY_NOTE if availability != "unknown" else None,
         "reason": reason,
     }
+    if isinstance(metadata, dict):
+        for key in (
+            "matched_publisher", "matched_publisher_place", "matched_edition",
+            "publication_date", "matched_year", "matched_url", "matched_language",
+        ):
+            value = metadata.get(key)
+            if value not in (None, "", [], {}):
+                result[key] = value
+    return result
 
 
 def _openlibrary(ref: dict) -> dict:
@@ -195,9 +273,20 @@ def _openlibrary(ref: dict) -> dict:
             key = f"ISBN:{clean}"
             if key in data:
                 book = data[key]
-                authors = [a.get("name", "") for a in (book.get("authors") or [])]
+                authors = [a["name"] for a in (book.get("authors") or []) if a.get("name")]
+                publisher = _first_book_text(book.get("publishers"))
+                publisher_place = _first_book_text(book.get("publish_places"))
+                publish_date = book.get("publish_date")
+                metadata = {
+                    "matched_publisher": publisher,
+                    "matched_publisher_place": publisher_place,
+                    "matched_edition": book.get("edition_name") or book.get("edition"),
+                    "publication_date": publish_date,
+                    "matched_year": _book_year(publish_date),
+                    "matched_url": book.get("url") or book.get("key"),
+                }
                 return _book_meta("openlibrary", book.get("title"), authors, None, None,
-                                  availability=_ol_availability(book))
+                                  availability=_ol_availability(book), metadata=metadata)
             # ISBN absent on this catalog: neutral signal, combiner cross-checks.
             return {"status": "_book_absent", "via": "openlibrary",
                     "reason": f"ISBN {isbn} not on OpenLibrary"}
@@ -213,10 +302,8 @@ def _openlibrary(ref: dict) -> dict:
                 "reason": "no ISBN, usable title, and cited first author for deterministic book lookup"}
     params = {"title": route["title"][:200], "limit": "10",
               "fields": "key,title,author_name,isbn,first_publish_year"}
-    url = "https://openlibrary.org/search.json?" + urllib.parse.urlencode(params)
     try:
-        _status, body = get(url)
-        docs = (json.loads(body).get("docs") or [])
+        docs = _openlibrary_docs(params)
         if not docs:
             return {"status": "_book_absent", "via": "openlibrary",
                     "reason": "no title match on OpenLibrary"}
@@ -226,13 +313,47 @@ def _openlibrary(ref: dict) -> dict:
         if doc is None:
             return {"status": "_book_absent", "via": "openlibrary",
                     "reason": "no compatible title/author candidate on OpenLibrary"}
-        return _book_meta("openlibrary", doc.get("title"), doc.get("author_name"),
-                          None, "title-only match (weak): verify author and edition")
+        result = _book_meta("openlibrary", doc.get("title"), doc.get("author_name"),
+                          None, "title-only match (weak): verify author and edition",
+                          metadata={
+                              "matched_publisher": _first_book_text(doc.get("publisher")),
+                              "matched_year": doc.get("first_publish_year"),
+                              "publication_date": str(doc.get("first_publish_year") or "") or None,
+                              "matched_url": "https://openlibrary.org" + str(doc.get("key")) if doc.get("key") else None,
+                          })
+        result["metadata_match"] = _title_route_metadata_match(
+            route, ref, doc.get("title"), doc.get("author_name"), doc.get("first_publish_year"))
+        return result
     except urllib.error.HTTPError as e:
         return {"status": "unresolved", "via": "openlibrary", "reason": f"HTTP {e.code}"}
     except Exception as e:
         return {"status": "unresolved", "via": "openlibrary",
                 "reason": f"network: {type(e).__name__}"}
+
+
+def _openlibrary_docs(params: dict) -> list[dict]:
+    """The records Open Library returns for one search; raises on a failed request."""
+    _status, body = _resolve_get()("https://openlibrary.org/search.json?" + urllib.parse.urlencode(params))
+    return json.loads(body).get("docs") or []
+
+
+def _google_volumes(query: str, limit: str = "10") -> list[dict]:
+    """The volumes Google Books returns for one query; raises on a failed request."""
+    get = _resolve_get()
+    params = {"q": query, "maxResults": limit}
+    key = (os.environ.get("GOOGLE_BOOKS_API_KEY") or "").strip()
+    if key:
+        params["key"] = key
+    url = "https://www.googleapis.com/books/v1/volumes?" + urllib.parse.urlencode(params)
+    if key:
+        from core.resolve import transport_telemetry
+        with transport_telemetry.credential_scope(
+            provider="google_books", env_name="GOOGLE_BOOKS_API_KEY"
+        ):
+            _status, body = get(url)
+    else:
+        _status, body = get(url)
+    return json.loads(body).get("items") or []
 
 
 def _googlebooks(ref: dict) -> dict:
@@ -242,7 +363,6 @@ def _googlebooks(ref: dict) -> dict:
     keyless but is more prone to quota/rate-limit failures.
     """
     isbn = ref.get("isbn")
-    get = _resolve_get()
     route = None
     if isbn:
         clean = re.sub(r"[^0-9Xx]", "", isbn)
@@ -253,21 +373,8 @@ def _googlebooks(ref: dict) -> dict:
             return {"status": "unverified", "via": "googlebooks",
                     "reason": "no ISBN, usable title, and cited first author for deterministic Google Books lookup"}
         q = f"intitle:{route['title'][:200]}"
-    params = {"q": q, "maxResults": "10"}
-    key = (os.environ.get("GOOGLE_BOOKS_API_KEY") or "").strip()
-    if key:
-        params["key"] = key
-    url = "https://www.googleapis.com/books/v1/volumes?" + urllib.parse.urlencode(params)
     try:
-        if key:
-            from core.resolve import transport_telemetry
-            with transport_telemetry.credential_scope(
-                provider="google_books", env_name="GOOGLE_BOOKS_API_KEY"
-            ):
-                _status, body = get(url)
-        else:
-            _status, body = get(url)
-        items = (json.loads(body).get("items") or [])
+        items = _google_volumes(q)
         if not items:
             return {"status": "_book_absent", "via": "googlebooks",
                     "reason": "no match on Google Books"}
@@ -283,14 +390,31 @@ def _googlebooks(ref: dict) -> dict:
             return {"status": "_book_absent", "via": "googlebooks",
                     "reason": "no compatible title/author candidate on Google Books"}
         vol = item.get("volumeInfo", {})
-        return _book_meta("googlebooks", vol.get("title"), vol.get("authors"),
+        result = _book_meta("googlebooks", vol.get("title"), vol.get("authors"),
                           vol.get("description"), None,
-                          availability=_gb_availability(item.get("accessInfo", {})))
+                          availability=_gb_availability(item.get("accessInfo", {})),
+                          metadata={
+                              "matched_publisher": vol.get("publisher"),
+                              "matched_edition": vol.get("edition"),
+                              "publication_date": vol.get("publishedDate"),
+                              "matched_year": _book_year(vol.get("publishedDate")),
+                              "matched_url": vol.get("infoLink"),
+                              "matched_language": vol.get("language"),
+                          })
+        if route is not None:
+            result["metadata_match"] = _title_route_metadata_match(
+                route, ref, vol.get("title"), vol.get("authors"), vol.get("publishedDate"))
+        return result
     except urllib.error.HTTPError as e:
         return {"status": "unresolved", "via": "googlebooks", "reason": f"HTTP {e.code}"}
     except Exception as e:
         return {"status": "unresolved", "via": "googlebooks",
                 "reason": f"network: {type(e).__name__}"}
+
+
+def _book_year(value) -> int | None:
+    match = re.search(r"\b\d{4}\b", str(value or ""))
+    return int(match.group(0)) if match else None
 
 
 def _resolve_book(ref: dict) -> dict:

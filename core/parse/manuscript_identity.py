@@ -13,15 +13,16 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import Any
+try:
+    from core.parse.word_lists import word_list
+except ImportError:  # direct execution fallback
+    from word_lists import word_list
 
 
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.IGNORECASE)
 _ARXIV_RE = re.compile(r"\barXiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
 _PMID_RE = re.compile(r"\bPMID\s*:\s*(\d+)\b", re.IGNORECASE)
-_INVALID_TITLES = frozenset({
-    "untitled", "untitled document", "document", "unknown", "none",
-    "no title", "null", "microsoft word", "microsoft powerpoint", "new document",
-})
+_INVALID_TITLES = frozenset(word_list("section_headings", "not_a_manuscript_title"))
 _LEGAL_NOTICE_RE = re.compile(
     r"\b(?:all rights reserved|copyright|©|creative commons|licensed under|"
     r"permission to (?:make|reproduce)|provided proper attribution|no part of this)\b",
@@ -159,6 +160,27 @@ def _horizontal_line_text(line: dict) -> tuple[str, float, float] | None:
     return value, weighted_size / letters, float(letters)
 
 
+def _with_title_start(
+    lines: list[tuple[float, str, float, float]],
+    above: list[tuple[float, str, float, float]],
+) -> list[tuple[float, str, float, float]]:
+    """Add the lines above the title region that continue into it.
+
+    A title printed high on the page can begin in the masthead band.  Only a
+    line set in the same size as one just below it, at ordinary line spacing,
+    belongs to it.
+    """
+    joined = list(lines)
+    for line in sorted(above, key=lambda item: item[0], reverse=True):
+        if any(
+            0 < below[0] - line[0] <= below[2] * 1.6
+            and abs(below[2] - line[2]) <= below[2] * 0.02
+            for below in joined
+        ):
+            joined.append(line)
+    return sorted(joined, key=lambda item: item[0])
+
+
 def _pdf_layout_title(path: str) -> str | None:
     """Read title-sized, horizontal first-page lines from the title region only."""
     try:
@@ -174,13 +196,14 @@ def _pdf_layout_title(path: str) -> str | None:
         if height <= 0:
             return None
         lines: list[tuple[float, str, float, float]] = []
+        above: list[tuple[float, str, float, float]] = []
         for block in page.get_text("dict").get("blocks") or []:
             for line in block.get("lines") or []:
                 bbox = line.get("bbox") or ()
                 if len(bbox) < 2:
                     continue
                 y = float(bbox[1])
-                if not 0.075 * height <= y <= 0.38 * height:
+                if y > 0.38 * height:
                     continue
                 extracted = _horizontal_line_text(line)
                 if extracted is None:
@@ -188,7 +211,8 @@ def _pdf_layout_title(path: str) -> str | None:
                 value, size, letters = extracted
                 if _LEGAL_NOTICE_RE.search(value):
                     continue
-                lines.append((y, value, size, letters))
+                region = lines if y >= 0.075 * height else above
+                region.append((y, value, size, letters))
     except Exception:
         return None
     finally:
@@ -196,7 +220,7 @@ def _pdf_layout_title(path: str) -> str | None:
 
     if not lines:
         return None
-    lines.sort(key=lambda item: item[0])
+    lines = _with_title_start(lines, above)
     max_size = max(item[2] for item in lines)
     prominent = [item for item in lines if item[2] >= max_size * 0.90]
     if not prominent:

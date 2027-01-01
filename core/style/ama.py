@@ -27,7 +27,7 @@ def check(entry: str, source_type: str) -> dict:
 
     if source_type == "article":
         # Authors "Surname AB, Surname CD." without dots between initials
-        if not c.INITIALS_VANC.search(entry):
+        if not c.vanc_authors_at_start(entry):
             d.append(c.dev("authors_format",
                            "Expected 'Surname AB' (initials without dots) at the start."))
         # Volume-issue-pages: Year;Volume(Issue):Pages

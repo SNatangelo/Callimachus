@@ -16,8 +16,10 @@ from core.app.runtime.repository import (
     _run_ref_by_id,
 )
 from core.fetch.extraction.pdf import extract_with_quality
+from core.fetch.storage.fetch_library import _library_ref_for_resolution, library_resolution
 from core.parse.extract import extract_text
 from core.resolve import sources as _sources
+from core.shared.url_text import without_unreadable_url
 
 TIER_TO_SCOPE = {
     "fulltext": "fulltext_complete",
@@ -96,7 +98,7 @@ def _resolve_abstract_source_ref(resolve_result: dict) -> str:
 def _fetch_evidence_payload(resolve_result: dict | None) -> dict | None:
     if not isinstance(resolve_result, dict):
         return None
-    return {
+    payload = {
         "fulltext_links": list(resolve_result.get("fulltext_links") or []),
         "auxiliary_fulltext_links": list(resolve_result.get("auxiliary_fulltext_links") or []),
         "oa_status": resolve_result.get("oa_status"),
@@ -107,6 +109,32 @@ def _fetch_evidence_payload(resolve_result: dict | None) -> dict | None:
         "via": resolve_result.get("via"),
         "fulltext_availability": resolve_result.get("fulltext_availability"),
     }
+    if resolve_result.get("matched_title_aliases"):
+        aliases = []
+        for alias in resolve_result["matched_title_aliases"]:
+            if not isinstance(alias, dict):
+                aliases.append(alias)
+                continue
+            copied = dict(alias)
+            if isinstance(alias.get("identifier"), dict):
+                copied["identifier"] = dict(alias["identifier"])
+            aliases.append(copied)
+        payload["matched_title_aliases"] = aliases
+    proof_carriers = (
+        resolve_result,
+        resolve_result.get("evidence_payload"),
+        resolve_result.get("evidence_profile"),
+    )
+    for carrier in proof_carriers:
+        if (
+            isinstance(carrier, dict)
+            and carrier.get("coordinate_identity_proof") is not None
+        ):
+            payload["coordinate_identity_proof"] = carrier[
+                "coordinate_identity_proof"
+            ]
+            break
+    return payload
 
 
 def _repair_abstract_payload(ref: dict, resolve_result: dict, *, trigger: str) -> tuple[str | None, str | None, dict]:
@@ -200,7 +228,7 @@ def _materialize_resolve_abstracts(run_dir):
         origin = _resolve_abstract_origin(ex)
         stored.append(_sources.store_text(
             run_dir,
-            ref,
+            without_unreadable_url(ref),
             "abstract",
             origin,
             text,
@@ -208,6 +236,8 @@ def _materialize_resolve_abstracts(run_dir):
             mapping="auto" if sig in ("doi", "pmid") else "tokens",
             signal=sig,
             score=score,
+            library_ref=_library_ref_for_resolution(
+                without_unreadable_url(ref), library_resolution(run_dir, ref["id"], ex)),
         ))
     return stored
 
@@ -236,7 +266,7 @@ def _store_resolve_abstract_if_needed(
     sig, score = _sources.corroborate(ref, resolve_result["abstract"])
     _sources.store_text(
         run_dir,
-        ref,
+        without_unreadable_url(ref),
         "abstract",
         origin,
         resolve_result["abstract"],
@@ -244,6 +274,9 @@ def _store_resolve_abstract_if_needed(
         mapping="auto" if sig in ("doi", "pmid") else "tokens",
         signal=sig,
         score=score,
+        library_ref=_library_ref_for_resolution(
+            without_unreadable_url(ref),
+            library_resolution(run_dir, ref["id"], resolve_result)),
     )
     return True, origin, sig, score
 
@@ -283,7 +316,15 @@ def _register_run_source_text(
     supplied_by=None,
     supplied_via=None,
 ):
+    if origin == "ocr" and supplied_by is None:
+        # Whose scan it was is recorded with the parked scan, never assumed.
+        raise ValueError("origin 'ocr' requires an explicit supplied_by")
     ref = _run_ref_by_id(run_dir, ref_id)
+    # Declared identifiers nothing verified must not become Library aliases
+    # (a missing resolve result means unresolved).
+    library_ref = _library_ref_for_resolution(
+        without_unreadable_url(ref),
+        library_resolution(run_dir, ref_id, _load_resolve_map(run_dir).get(ref_id)))
     extraction_flags = None
     extraction_method = None
     if file_path:
@@ -314,7 +355,7 @@ def _register_run_source_text(
         )
         return _sources.store_text(
             run_dir,
-            ref,
+            without_unreadable_url(ref),
             tier,
             origin,
             payload_text,
@@ -327,16 +368,18 @@ def _register_run_source_text(
             supplied_by=(
                 supplied_by
                 if supplied_by is not None
-                else ("user" if origin in ("user", "ocr") else "script")
+                else ("user" if origin == "user" else "script")
             ),
             supplied_via=(
                 supplied_via
                 if supplied_via is not None
-                else ("user_ocr" if origin == "ocr" else f"{origin}_{file_format}")
+                else ("user_ocr" if origin == "ocr" and supplied_by == "user"
+                      else f"{origin}_{file_format}")
             ),
             file_format=file_format,
             extraction_flags=extraction_flags,
             extraction_method=extraction_method,
+            library_ref=library_ref,
         )
     identity_status, identity_note = _provide_identity_for_origin(
         origin,
@@ -345,7 +388,7 @@ def _register_run_source_text(
     )
     return _sources.store_text(
         run_dir,
-        ref,
+        without_unreadable_url(ref),
         tier,
         origin,
         payload_text,
@@ -362,6 +405,7 @@ def _register_run_source_text(
         file_format=file_format,
         extraction_flags=extraction_flags,
         extraction_method=extraction_method,
+        library_ref=library_ref,
     )
 
 

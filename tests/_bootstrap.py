@@ -88,3 +88,39 @@ class LinksDisabledMixin:
         else:
             os.environ[self._PDF_LINKS_ENV] = self._saved_pdf_links
         super().tearDown()
+
+
+def offline_doi_authority(*registered):
+    """A transport that answers only doi.org's authority lookup, without network."""
+    def unexpected(url, *_args, **_kwargs):
+        raise AssertionError(f"unexpected request in an offline test: {url}")
+
+    return seeded_doi_authority(unexpected, set(registered))
+
+
+def seeded_doi_authority(get, registered):
+    """Wrap a fake transport so doi.org answers the authority preflight.
+
+    Only DOIs in ``registered`` (any container, evaluated per request) are
+    answered as Crossref-registered; every other doi.org authority request, and
+    every non-authority request, is delegated to ``get`` unchanged.
+    """
+    from urllib.parse import unquote
+
+    handle_prefix = "https://doi.org/api/handles/"
+    agency_prefix = "https://doi.org/doiRA/"
+
+    def wrapped(url, *args, **kwargs):
+        value = str(url)
+        for prefix, response in (
+            (handle_prefix, lambda doi: {"responseCode": 1, "handle": doi}),
+            (agency_prefix, lambda doi: [{"DOI": doi, "RA": "Crossref"}]),
+        ):
+            if value.startswith(prefix):
+                doi = unquote(value.removeprefix(prefix))
+                if doi.lower() in {str(item).lower() for item in registered}:
+                    return 200, json.dumps(response(doi))
+                break
+        return get(url, *args, **kwargs)
+
+    return wrapped

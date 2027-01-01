@@ -5,7 +5,6 @@ with the isolated artifact-integrity authority. It covers the agent's
 preflight, run, resume, task-answer, and completion steps. It does not install
 or configure the authority; an administrator must complete that work first.
 
-For the system design, see [Artifact integrity architecture](../architecture/artifact-integrity.md).
 For service installation and recovery, see the [administrator guide](administrator-guide.md).
 
 ## What the agent can claim
@@ -156,17 +155,28 @@ file:
   --agent-identity "$AGENT_ID"
 ```
 
-For a Research task, use the source-based finding format accepted by the CLI:
+Under `standard_web`, the run asks after Verify for pages by others about a
+source whose text could not be read, one Research task per source. An
+`--autonomous` run with a Verify provider answers them by itself. The task lists
+the citing sentences with their claim ids. Report each page with the ids of the
+claims the passage bears on (comma-separated), its address, `supports` or
+`contradicts`, and a passage copied exactly from that page:
 
 ```bash
 "$RELEASE_PYTHON" run.py tasks answer-research \
   --run "$RUN_PATH" --task "$TASK_ID" \
-  --finding "$URL|$STANCE|$QUOTE_OR_QUOTE_FILE" \
+  --finding "$CLAIM_IDS|$URL|$STANCE|$QUOTE_OR_QUOTE_FILE" \
   --agent-identity "$AGENT_ID"
 ```
 
-Use material actually retrieved from the cited source. Do not invent a source
-or treat an agent identity flag as proof of source authorship. If an answer
+If you find none, answer with `--not-found` instead of `--finding`. The program
+reads every page again and refuses a passage that is not on it, a page that does
+not name the source, the source's own page, a copy of the manuscript, and a
+passage that only names the source. Accepted pages appear in the report as
+indirect pointers; they are never evidence and change no verdict.
+
+For Fetch tasks, use material actually retrieved from the cited source. Do not
+invent a source or treat an agent identity flag as proof of source authorship. If an answer
 command reports that the trusted runner is required, rerun that exact task
 through the administrator-approved runner launcher, preserving the same
 identity:

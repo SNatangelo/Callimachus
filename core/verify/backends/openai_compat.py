@@ -11,8 +11,9 @@ import os
 
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends._chat_transport import (
-    credential_value, get_json_post, llm_timeout, resolve_model,
-    openai_reasoning_fields,
+    chat_completion_text,
+    credential_value, deepseek_json_model, get_json_post, llm_timeout,
+    resolve_model, openai_reasoning_fields,
 )
 
 ENV_OPENAI_BASE_URL = "OPENAI_BASE_URL"
@@ -35,7 +36,7 @@ def _call_openai_compatible(system: str, user: str, model: str | None,
     if not key:
         raise RuntimeError(f"{ENV_OPENAI_KEY} not set - cannot use openai_compatible backend")
     resolved = resolve_model(model, ENV_OPENAI_MODEL)
-    deepseek_json = resolved.lower().startswith("deepseek-v4-")
+    deepseek_json = deepseek_json_model(resolved)
     url = f"{base}/chat/completions"
     data = get_json_post()(
         url,
@@ -52,7 +53,7 @@ def _call_openai_compatible(system: str, user: str, model: str | None,
                 resolved,
                 structured_output=deepseek_json,
             ),
-            # DeepSeek V4 supports JSON mode.  This backend is also used for
+            # Known DeepSeek ids support JSON mode.  This backend is also used for
             # compatible endpoints, so keep it opt-in for those providers.
             **({"response_format": {"type": "json_object"}}
                if deepseek_json else {}),
@@ -63,11 +64,7 @@ def _call_openai_compatible(system: str, user: str, model: str | None,
         },
         timeout=llm_timeout(),
     )
-    choices = data.get("choices") or []
-    if choices:
-        msg = choices[0].get("message") or {}
-        return (msg.get("content") or "").strip()
-    return ""
+    return chat_completion_text(data, "openai_compatible")
 
 
 register(BackendSpec(

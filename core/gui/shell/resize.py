@@ -8,7 +8,7 @@ from __future__ import annotations
 def install_table_resize(
     table, QtCore, QtWidgets, *, stretch_last_section: bool = False,
     preferred_minimum_widths: dict[int, int] | None = None,
-    fill_column: int | None = None,
+    fill_column: int | None = None, clamp_fill_column: bool = False,
 ) -> None:
     """Keep initial column proportions, then allow users to resize every section.
 
@@ -17,6 +17,8 @@ def install_table_resize(
     calls are intentionally harmless so refreshes cannot reset user widths.
     An optional fill_column uses spare viewport width on resize without freezing
     the other sections or shrinking them below their preferred minimum widths.
+    When clamp_fill_column is enabled, a manually preferred fill width contracts
+    to the viewport when needed and returns to that width when space is available.
     """
     if (getattr(table, "_atlas_resize_installed", False)
             or getattr(table, "_atlas_resize_filter", None) is not None):
@@ -32,6 +34,8 @@ def install_table_resize(
         return
     if fill_column is not None and (not 0 <= fill_column < header.count() or stretch_last_section):
         raise ValueError("fill_column must name one section and cannot combine with trailing stretch")
+    if clamp_fill_column and fill_column is None:
+        raise ValueError("clamp_fill_column requires fill_column")
     preferred_minimum_widths = {
         column: max(1, int(width))
         for column, width in (preferred_minimum_widths or {}).items()
@@ -336,6 +340,10 @@ def install_table_resize(
             self._abandoned = False
             self._last_width = None
             self._manual_content_width = None
+            self._header_mouse_pressed = False
+            self._header_mouse_dragging = False
+            self._header_start_position = None
+            self._header_start_content_width = None
             self._viewport = table.viewport()
             self._timer = QtCore.QTimer(self)
             self._timer.setSingleShot(True)
@@ -350,6 +358,37 @@ def install_table_resize(
             )
 
         def eventFilter(self, watched, event):
+            if watched is header_viewport and clamp_fill_column:
+                event_type = event.type()
+                if (
+                    event_type == QtCore.QEvent.Type.MouseButtonPress
+                    and event.button() == QtCore.Qt.MouseButton.LeftButton
+                ):
+                    self._header_mouse_pressed = bool(
+                        getattr(table, "_atlas_resize_installed", False)
+                    )
+                    self._header_mouse_dragging = False
+                    self._header_start_position = event.position().toPoint()
+                    self._header_start_content_width = header.sectionSize(fill_column)
+                elif (
+                    event_type == QtCore.QEvent.Type.MouseMove
+                    and self._header_mouse_pressed
+                ):
+                    self._header_mouse_dragging = (
+                        event.position().toPoint() != self._header_start_position
+                    )
+                elif event_type == QtCore.QEvent.Type.MouseButtonRelease:
+                    final_width = header.sectionSize(fill_column)
+                    if (
+                        self._header_mouse_dragging
+                        and final_width != self._header_start_content_width
+                    ):
+                        self._manual_content_width = final_width
+                        self._timer.start(0)
+                    self._header_mouse_pressed = False
+                    self._header_mouse_dragging = False
+                    self._header_start_position = None
+                    self._header_start_content_width = None
             if not self._abandoned and (
                 event.type() in (QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.StyleChange)
                 or (watched is self._viewport and event.type() == QtCore.QEvent.Type.Resize
@@ -362,7 +401,8 @@ def install_table_resize(
             if self._adjusting or self._abandoned or not getattr(table, "_atlas_resize_installed", False):
                 return
             if column == fill_column:
-                self._manual_content_width = width
+                if not clamp_fill_column or self._header_mouse_dragging:
+                    self._manual_content_width = width
             if column != fill_column or width < self._minimum(column):
                 self._timer.start(0)
 
@@ -386,18 +426,32 @@ def install_table_resize(
                     available - other_width if self._manual_content_width is None
                     else self._manual_content_width
                 )
-                header.resizeSection(fill_column, max(self._minimum(fill_column), content_width))
+                fill_minimum = self._minimum(fill_column)
+                if clamp_fill_column:
+                    content_width = min(content_width, available - other_width)
+                    # A clamped fill column contracts to the viewport rather
+                    # than to its header hint, so it never adds a scrollbar.
+                    fill_minimum = max(
+                        header.minimumSectionSize(),
+                        preferred_minimum_widths.get(fill_column, 1),
+                    )
+                header.resizeSection(fill_column, max(fill_minimum, content_width))
             finally:
                 self._adjusting = False
 
         def _mark_destroyed(self, *_args):
             self._abandoned = True
+            # PySide never frees a Qt class whose methods refer to a table that
+            # still holds an object of that class.
+            table._atlas_content_fill_filter = None
 
     if fill_column is not None:
         content_filter = _ContentColumnFillFilter()
         table._atlas_content_fill_filter = content_filter
         table.installEventFilter(content_filter)
         table.viewport().installEventFilter(content_filter)
+        if clamp_fill_column:
+            header_viewport.installEventFilter(content_filter)
 
     resize_filter = _InitialLayoutFilter()
     table._atlas_resize_filter = resize_filter

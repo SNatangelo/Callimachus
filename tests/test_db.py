@@ -136,7 +136,10 @@ def _web_research_task_payload(
             "year": None,
             "source_type": None,
         },
-        "claim_sentences": list(claim_sentences or ["Claim [1]."]),
+        "claims": [
+            {"claim_id": f"c{number}", "sentence": sentence}
+            for number, sentence in enumerate(claim_sentences or ["Claim [1]."], start=1)
+        ],
         "instructions": (
             "Use web research tools to find third-party pages and return "
             "{found, findings:[{url, stance, quote}]}."
@@ -159,6 +162,42 @@ class TestRunRepositoryParseAndResolve(unittest.TestCase):
             challenge_mode="off",
             fixture_fingerprint="fixture-1",
         )
+
+    def test_phase_transition_writes_phase_settings_and_event_together(self):
+        with tempfile.TemporaryDirectory() as run_dir:
+            repo = self._make_repo(run_dir)
+            try:
+                repo.mark_run_phase(
+                    "resolve", status="active", event_type="enter",
+                    settings={"fetch_paused": False, "auto_fetch_attempted": True},
+                )
+                self.assertEqual(repo.get_run().phase, "resolve")
+                self.assertIs(repo.get_run_setting("auto_fetch_attempted"), True)
+                self.assertEqual(
+                    [(e.phase, e.event_type) for e in repo.list_phase_events()][-1],
+                    ("resolve", "enter"),
+                )
+                # A failing event write takes the phase and the settings with it.
+                with self.assertRaisesRegex(ValueError, "unsupported phase event"):
+                    repo.mark_run_phase(
+                        "fetch", event_type="bogus",
+                        settings={"auto_fetch_attempted": False},
+                    )
+                self.assertEqual(repo.get_run().phase, "resolve")
+                self.assertIs(repo.get_run_setting("auto_fetch_attempted"), True)
+            finally:
+                repo.close()
+
+    def test_a_failed_run_is_resumable(self):
+        with tempfile.TemporaryDirectory() as run_dir:
+            repo = self._make_repo(run_dir)
+            try:
+                repo.update_run_status("failed")
+                self.assertTrue(repo.can_resume())
+                repo.update_run_status("completed")
+                self.assertFalse(repo.can_resume())
+            finally:
+                repo.close()
 
     def _freeze_fetch_candidate(self, repo):
         repo.replace_parse_payload(
@@ -723,6 +762,7 @@ class TestRunRepositoryTasksAndVerificationPairs(unittest.TestCase):
                     raw_payload={
                         "found": True,
                         "findings": [{
+                            "claim_ids": ["c1"],
                             "url": "https://example.org/evidence",
                             "stance": "supports",
                             "quote": "x",
@@ -1015,6 +1055,41 @@ class TestRunRepositoryTasksAndVerificationPairs(unittest.TestCase):
                 )
                 self.assertEqual(diagnostics[0]["task_id"], "t-orphan")
                 self.assertEqual(diagnostics[0]["task_status"], "pending")
+            finally:
+                repo.close()
+
+    def test_terminal_and_its_task_application_share_one_transaction(self):
+        # An interruption after the terminal used to leave its task pending
+        # and every later --resume refused the run.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._make_repo(tmp)
+            try:
+                self._prepare_atomic_terminal(repo)
+                self.assertTrue(repo.claim_verification_pair_terminal(
+                    claim_id="c1", ref_id="r1", scope="abstract_only", status="accepted",
+                    outcome="supports", cause="jury_confirmed", call_id="call-1",
+                    applied_task_id="t-terminal",
+                ))
+                self.assertEqual(repo.get_task("t-terminal").status, "applied")
+                self.assertEqual(repo.list_verification_lifecycle_violations(), [])
+            finally:
+                repo.close()
+
+    def test_terminal_naming_another_task_is_rolled_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._make_repo(tmp)
+            try:
+                self._prepare_atomic_terminal(repo)
+                with self.assertRaisesRegex(RuntimeError, "not this pair's pending task"):
+                    repo.claim_verification_pair_terminal(
+                        claim_id="c1", ref_id="r1", scope="abstract_only", status="accepted",
+                        outcome="supports", cause="jury_confirmed", call_id="call-1",
+                        applied_task_id="t-other",
+                    )
+                state = repo.get_verification_pair_state(
+                    claim_id="c1", ref_id="r1", scope="abstract_only")
+                self.assertEqual(state["status"], "open")
+                self.assertEqual(repo.get_task("t-terminal").status, "pending")
             finally:
                 repo.close()
 
@@ -1318,7 +1393,7 @@ class TestRunRepositoryExportsAndGate(unittest.TestCase):
                     "outcome": "supports",
                     "explanation": "because",
                     "evidence": ["quoted evidence"],
-        "outcome_fields": {"claim_hash": _hash("claim text"), "source_hash": request["source_hash"], "supported_part": "the source-backed role", "incompatible_proposition": None, "reason": None, "provider_confidence": None},
+        "outcome_fields": {"claim_hash": _hash("claim text"), "source_hash": request["source_hash"], "supported_part": "the source-backed role", "incompatible_proposition": None, "reason": None},
                     "grounded": [{"text": "quoted evidence", "span_id": "span-1", "raw_start": 0, "raw_end": 15, "source_hash": request["source_hash"], "match_mode": "exact_raw", "score": 1.0}],
                     "source_hash": request["source_hash"],
                     "context_hash": request["context_hash"],
@@ -1418,7 +1493,9 @@ class TestRunRepositoryExportsAndGate(unittest.TestCase):
             finally:
                 repo.close()
 
-    def test_gap_report_merges_back_reference_tiers_without_overwriting_child(self):
+    def test_gap_report_gives_a_back_reference_its_antecedents_tiers(self):
+        # Verify reads only the antecedent's stored text for a back-reference,
+        # so the gap report must too: the note's own stored copy is not read.
         with tempfile.TemporaryDirectory() as tmp:
             repo = self._make_repo(tmp)
             try:
@@ -1503,7 +1580,7 @@ class TestRunRepositoryExportsAndGate(unittest.TestCase):
                 self.assertEqual(ready["r2"]["origin"], "antecedent_fulltext")
                 self.assertNotIn("r2", gaps)
                 self.assertEqual(ready["r4"]["tier"], "abstract")
-                self.assertEqual(ready["r4"]["origin"], "child_abstract")
+                self.assertEqual(ready["r4"]["origin"], "antecedent_abstract")
             finally:
                 repo.close()
 
@@ -1631,6 +1708,7 @@ class TestRunRepositoryExportsAndGate(unittest.TestCase):
                     source_ref=None,
                     origin="user",
                     reason="scan",
+                    supplied_by=None,
                 )
                 repo.park_unreadable_source(
                     ref_id="r1",
@@ -1639,6 +1717,7 @@ class TestRunRepositoryExportsAndGate(unittest.TestCase):
                     source_ref=None,
                     origin="openalex",
                     reason="scan-from-memory",
+                    supplied_by=None,
                 )
                 done_one = repo.resolve_unreadable_source(
                     kept_path="sources/ocr_queue/1_fulltext_user.unreadable.pdf",

@@ -6,7 +6,9 @@ import os
 import ipaddress
 from urllib.parse import urlsplit
 
-from core.verify.backends._chat_transport import credential_value, get_json_post, llm_timeout, resolve_model
+from core.verify.backends._chat_transport import (
+    chat_completion_text, credential_value, get_json_post, llm_timeout, resolve_model,
+)
 from core.verify.backends._registry import BackendSpec, register
 
 
@@ -87,11 +89,7 @@ def _call_freetoken_request(
         {"Content-Type": "application/json", **({"Authorization": f"Bearer {api_key}"} if api_key else {})},
         timeout=llm_timeout(),
     )
-    choices = data.get("choices") or []
-    if choices:
-        message = choices[0].get("message") or {}
-        return (message.get("content") or "").strip()
-    return ""
+    return chat_completion_text(data, "freetoken")
 
 
 register(BackendSpec(

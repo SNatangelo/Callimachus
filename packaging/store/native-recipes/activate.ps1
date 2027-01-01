@@ -38,7 +38,15 @@ $taskSDK = if ($SdkRoot) { [IO.Path]::GetFullPath($SdkRoot) } else {
 $taskSdkVersion = '10.0.26100.0'
 $env:PATH = (Join-Path $taskVC 'bin/Hostx64/x64') + ';' + (Join-Path $taskSDK "bin/$taskSdkVersion/x64") + ';' + (Join-Path $taskNativeRoot 'bootstrap/Scripts') + ';' + $env:PATH
 $env:INCLUDE = @((Join-Path $taskVC 'include'), (Join-Path $taskSDK "Include/$taskSdkVersion/ucrt"), (Join-Path $taskSDK "Include/$taskSdkVersion/shared"), (Join-Path $taskSDK "Include/$taskSdkVersion/um"), (Join-Path $taskSDK "Include/$taskSdkVersion/winrt"), (Join-Path $taskSDK "Include/$taskSdkVersion/cppwinrt")) -join ';'
-$env:LIB = @((Join-Path $taskVC 'lib/x64'), (Join-Path $taskSDK "Lib/$taskSdkVersion/ucrt/x64"), (Join-Path $taskSDK "Lib/$taskSdkVersion/um/x64")) -join ';'
+# Accept the standard SDK layout and the NuGet layout prepare_tools.py recovers (libraries at the SDK root), as the Qt recipe does.
+$taskSdkLib = $null
+foreach ($candidate in @((Join-Path $taskSDK "Lib/$taskSdkVersion"), $taskSDK)) {
+    if ((Test-Path -LiteralPath (Join-Path $candidate 'ucrt/x64/ucrt.lib')) -and (Test-Path -LiteralPath (Join-Path $candidate 'um/x64/kernel32.lib'))) { $taskSdkLib = $candidate; break }
+}
+if (-not $taskSdkLib) {
+    throw "Windows SDK $taskSdkVersion libraries not found: neither '$(Join-Path $taskSDK "Lib/$taskSdkVersion")' nor '$taskSDK' has ucrt/x64/ucrt.lib and um/x64/kernel32.lib"
+}
+$env:LIB = @((Join-Path $taskVC 'lib/x64'), (Join-Path $taskSdkLib 'ucrt/x64'), (Join-Path $taskSdkLib 'um/x64')) -join ';'
 $env:VCINSTALLDIR = $taskVCInstall + '\'
 $env:VCTargetsPath = if ($VsRoot -and (Test-Path -LiteralPath (Join-Path $VsRoot 'MSBuild/Microsoft/VC/v170'))) {
     (Join-Path $VsRoot 'MSBuild/Microsoft/VC/v170') + '\'

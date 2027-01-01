@@ -195,21 +195,67 @@ def test_parsed_text_without_original_is_restored(tmp_path):
 
 
 def test_exports_and_restores_raw_entry_and_title_author_year_identities(tmp_path):
+    from core.app.library import catalog
+
     run_a, env_a = str(tmp_path / "runs" / "source"), _env(tmp_path, "source")
     run_b, env_b = str(tmp_path / "runs" / "restored"), _env(tmp_path, "restored")
     content_store.preflight(run_a, env_a)
-    raw_ref = {"raw_entry": "Ångström, E. A paper with only a raw citation. 2021."}
+    raw_entry = (
+        "Ångström, E. A paper with only a raw citation. 2021. "
+        "URL:https://icmje.org/recommendations/browse/ and "
+        "_http://example.org/2021/article._"
+    )
+    raw_ref = {"raw_entry": raw_entry}
     tay_ref = {"title": "A citation identified by title", "year": 2022, "first_author_surname": "Müller"}
+    catalog.record_work(run_a, raw_ref, metadata={"raw_entry": raw_entry}, environ=env_a)
     content_store.record_parsed_text(run_a, raw_ref, "abstract", "user", "Raw identity text.", supplied_by="user", environ=env_a)
     content_store.record_parsed_text(run_a, tay_ref, "web", "user", "Title author year text.", supplied_by="user", environ=env_a)
     archive = tmp_path / "identity-forms.zip"
     result = library_backup.export_library(archive, run_dir=run_a, environ=env_a)
     assert result["texts"] == 2 and result["works"] == 2
+    with zipfile.ZipFile(archive) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+    assert any(work["metadata"].get("raw_entry") == raw_entry for work in manifest["works"].values())
     assert (result["fulltexts"], result["abstracts"], result["webtexts"]) == (0, 1, 1)
     assert library_backup.import_library(archive, run_dir=run_b, environ=env_b)["texts"] == 2
     restored = _snapshot(run_b, env_b)
     assert len(restored["tables"]["works"]) == 2
+    assert any(work["raw_entry"] == raw_entry for work in restored["tables"]["works"])
     assert {row["tier"] for row in restored["tables"]["parsed_texts"]} == {"abstract", "web"}
+
+
+@pytest.mark.parametrize("local_reference", [
+    r"C:\Users\alice\paper.pdf",
+    r"c:\Users\alice\paper.pdf",
+    "c:/Users/alice/paper.pdf",
+    r"_C:\Papers\paper.pdf_",
+    "{C:/Users/alice/paper.pdf}",
+    r"\\server\share\paper.pdf",
+    "/home/alice/paper.pdf",
+    "file:///home/alice/paper.pdf",
+])
+def test_export_skips_and_lists_local_paths_embedded_in_raw_entry(tmp_path, local_reference):
+    from core.app.library import catalog
+
+    env = _env(tmp_path, "source")
+    run = str(tmp_path / "runs" / "source")
+    content_store.preflight(run, env)
+    raw_entry = (
+        "An otherwise ordinary citation. https://icmje.org/recommendations/browse/ "
+        f"Local file: {local_reference}"
+    )
+    ref = {"raw_entry": raw_entry}
+    catalog.record_work(run, ref, metadata={"raw_entry": raw_entry}, environ=env)
+    content_store.record_parsed_text(
+        run, ref,
+        "abstract", "user", "Citation text.", supplied_by="user", environ=env,
+    )
+
+    result = library_backup.export_library(tmp_path / "local-path.zip", run_dir=run, environ=env)
+    assert result["works"] == result["texts"] == 0
+    assert [(item["kind"], item["reason_code"]) for item in result["issues"]] == [("work", "not_portable")]
+    with zipfile.ZipFile(tmp_path / "local-path.zip") as archive:
+        assert "alice" not in archive.read("manifest.json").decode("utf-8")
 
 
 def test_distinct_dois_with_same_title_author_year_stay_distinct(tmp_path):
@@ -874,3 +920,119 @@ def test_restore_reactivates_logically_identical_text_across_crlf_and_lf(tmp_pat
     assert result["texts"] == 1 and not result["issues"]
     assert target.read_bytes() == text.encode()
     assert content_store.find_reusable_parsed_text(run_b, ref, tiers=("abstract",), environ=env_b) is not None
+
+
+def test_bibliographic_metadata_only_backup_roundtrip_retains_authors_and_no_authority(tmp_path):
+    from core.app.library import catalog
+    run = str(tmp_path / "runs" / "catalogue-source")
+    env = _env(tmp_path, "catalogue-source")
+    ref = {"doi": "10.5555/metadata-only", "title": "Recovered bibliographic title"}
+    metadata = {"authors": [{"given": "Ada", "family": "Lovelace"}, {"literal": "Research Council"}],
+                "journal": "Journal of Examples", "volume": "12", "issue": "3", "pages": "41-56", "year": 2026}
+    catalog.record_work(run, ref, metadata=metadata, provenance={"kind": "resolve", "provider": "fixture"}, environ=env)
+    archive = tmp_path / "metadata-only.zip"
+    assert library_backup.export_library(archive, run_dir=run, environ=env)["works"] == 1
+    target = str(tmp_path / "runs" / "catalogue-target")
+    target_env = _env(tmp_path, "catalogue-target")
+    library_backup.import_library(archive, run_dir=target, environ=target_env)
+    library_backup.import_library(archive, run_dir=target, environ=target_env)
+    rows = catalog.inventory(target, environ=target_env)["items"]
+    assert len(rows) == 1
+    assert rows[0]["journal"] == "Journal of Examples"
+    assert rows[0]["pages"] == "41-56"
+    assert [author["name"] for author in rows[0]["authors"]] == ["Ada Lovelace", "Research Council"]
+    assert rows[0]["contents"] == [] and not rows[0]["original_available"]
+    assert catalog.lookup_resolution(target, ref, environ=target_env) is None
+
+
+def test_chapter_backup_roundtrip_preserves_booktitle_identity_and_deduplicates(tmp_path):
+    from core.app.library import catalog
+
+    source = str(tmp_path / "runs" / "chapter-source")
+    source_env = _env(tmp_path, "chapter-source")
+    shared = {
+        "title": "A chapter with a reused title", "year": 2024,
+        "ay_surname": "Lovelace", "source_kind": "chapter",
+        "isbn": "9780306406157",
+    }
+    refs = [
+        {**shared, "booktitle": "Collected Studies, volume one"},
+        {**shared, "booktitle": "Collected Studies, volume two"},
+    ]
+    source_rows = [
+        catalog.record_work(
+            source, ref,
+            metadata={
+                "authors": [{"given": "Ada", "family": "Lovelace"}],
+                "source_kind": "chapter", "booktitle": ref["booktitle"],
+            },
+            environ=source_env,
+        )
+        for ref in refs
+    ]
+    source_ids = {row["work_id"] for row in source_rows}
+    assert len(source_ids) == 2
+
+    archive = tmp_path / "chapters.zip"
+    assert library_backup.export_library(archive, run_dir=source, environ=source_env)["works"] == 2
+
+    target = str(tmp_path / "runs" / "chapter-target")
+    target_env = _env(tmp_path, "chapter-target")
+    first_import = library_backup.import_library(archive, run_dir=target, environ=target_env)
+    second_import = library_backup.import_library(archive, run_dir=target, environ=target_env)
+    target_rows = catalog.inventory(target, environ=target_env)["items"]
+
+    assert not first_import["issues"]
+    assert not second_import["issues"]
+    assert len(target_rows) == 2
+    assert {row["work_id"] for row in target_rows} == source_ids
+    assert {row["booktitle"] for row in target_rows} == {
+        "Collected Studies, volume one", "Collected Studies, volume two",
+    }
+
+
+def test_backup_after_original_cleanup_keeps_text_and_can_restore_original_from_earlier_backup(tmp_path):
+    from core.app.library import catalog
+    run, env, ref, saved = _seed(tmp_path, "cleanup-source")
+    before = tmp_path / "before-cleanup.zip"
+    library_backup.export_library(before, run_dir=run, environ=env)
+    catalog.delete_originals(run, environ=env)
+    after = tmp_path / "after-cleanup.zip"
+    summary = library_backup.export_library(after, run_dir=run, environ=env)
+    assert summary["originals"] == 0 and summary["texts"] == 1 and summary["issues"] == []
+    target = str(tmp_path / "runs" / "cleanup-target")
+    target_env = _env(tmp_path, "cleanup-target")
+    library_backup.import_library(after, run_dir=target, environ=target_env)
+    row = catalog.inventory(target, environ=target_env)["items"][0]
+    assert not row["original_available"] and row["availability"] == "fulltext"
+    library_backup.import_library(before, run_dir=run, environ=env)
+    assert catalog.inventory(run, environ=env)["items"][0]["original_available"]
+
+
+def test_export_skips_and_lists_a_non_portable_work_without_failing_the_backup(tmp_path):
+    from core.app.library import catalog
+
+    run, env, _ref, _saved = _seed(tmp_path, "source")
+    local_path = r"C:\Users\alice\private-paper.pdf"
+    raw_entry = f"An ordinary citation. Local file: {local_path}"
+    bad_ref = {"raw_entry": raw_entry}
+    catalog.record_work(run, bad_ref, metadata={"raw_entry": raw_entry}, environ=env)
+    content_store.record_parsed_text(
+        run, bad_ref, "abstract", "user", "Citation text.", supplied_by="user", environ=env,
+    )
+
+    archive_path = tmp_path / "partial.zip"
+    result = library_backup.export_library(archive_path, run_dir=run, environ=env)
+
+    assert result["works"] == 1
+    assert result["originals"] == 1 and result["texts"] == 1
+    assert [(item["kind"], item["reason_code"]) for item in result["issues"]] == [("work", "not_portable")]
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    assert len(manifest["works"]) == 1
+    assert "alice" not in json.dumps(manifest) + json.dumps(result)
+
+    run_b = str(tmp_path / "runs" / "restored")
+    env_b = _env(tmp_path, "restored")
+    restored = library_backup.import_library(archive_path, run_dir=run_b, environ=env_b)
+    assert restored["originals"] == 1 and restored["texts"] == 1 and restored["skipped"] == 0

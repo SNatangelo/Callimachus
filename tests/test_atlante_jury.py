@@ -2,36 +2,22 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
-
 from types import SimpleNamespace
 
 import pytest
 
-from tests.test_desktop_gui_optional import _isolated_gui_preferences  # noqa: F401
 
-from core.gui.jury_chooser import (
-    JuryChooser,
-    _DIRECTORY,
-    _QUICK,
-    _advanced_row,
-    _provider_configuration_row,
-    canonical_provider,
-)
+def _contrast_ratio(first, second):
+    def luminance(color):
+        channels = [color.red() / 255, color.green() / 255, color.blue() / 255]
+        linear = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    high, low = sorted((luminance(first), luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
 
 def _window():
     from PySide6 import QtCore, QtGui, QtWidgets
@@ -188,20 +174,6 @@ def _window():
     return window, QtCore, QtGui, QtWidgets, selected, group, saved_settings
 
 
-def _wide_parent_for_dialog(window, QtCore, QtWidgets):
-    """Give the fixture dialog a real wide host for geometry assertions."""
-    parent = QtWidgets.QMainWindow()
-    parent.setCentralWidget(QtWidgets.QWidget(parent))
-    parent.resize(1400, 900)
-    window.centralWidget = parent.centralWidget
-    window.contentsRect = parent.contentsRect
-    window.mapToGlobal = parent.mapToGlobal
-    window.llm_choice_dialog.setParent(parent, QtCore.Qt.WindowType.Dialog)
-    return parent
-
-
-
-
 @pytest.mark.parametrize("locale,expected_tooltip", [
     ("en", "Available only for Jury 2"),
     ("it", "Disponibile solo per Jury 2"),
@@ -243,7 +215,9 @@ def test_typesafe_is_disabled_for_jury1_and_available_for_jury2(
     assert not directory_item.flags() & enabled
     assert not directory_item.flags() & selectable
     assert directory_item.toolTip() == tooltip
-    assert directory_item.foreground().color() == QtGui.QColor("#7180a4")
+    assert _contrast_ratio(
+        directory_item.foreground().color(), QtGui.QColor("#ffffff")
+    ) >= 4.5
     assert chooser.directory_list.testAttribute(
         QtCore.Qt.WidgetAttribute.WA_AlwaysShowToolTips
     )
@@ -275,7 +249,7 @@ def test_typesafe_is_disabled_for_jury1_and_available_for_jury2(
     provider_button.click()
     assert chooser.current_provider() == "typesafe"
     assert selected["jury2"] == ["typesafe:jev-1.0.0"]
-    window.llm_choice_dialog.close()
+    window.llm_choice_dialog.reject()
     assert app is not None
 
 
@@ -313,7 +287,9 @@ def test_freetoken_is_disabled_and_explained_on_macos(
     assert not chooser._provider_available_for_role("freetoken", "jury2")
     assert not provider_button.isEnabled()
     assert provider_button.property("providerAvailable") is False
-    assert "color:#7180a4" in provider_button.styleSheet()
+    muted = QtGui.QColor(chooser._palette()["muted"])
+    assert f"color:{muted.name()}" in chooser.root.styleSheet()
+    assert _contrast_ratio(muted, QtGui.QColor("#ffffff")) >= 4.5
     assert provider_button.toolTip() == tooltip
     assert provider_button.testAttribute(
         QtCore.Qt.WidgetAttribute.WA_AlwaysShowToolTips
@@ -332,7 +308,7 @@ def test_freetoken_is_disabled_and_explained_on_macos(
     chooser.show_provider("freetoken_authenticated")
     assert chooser.directory_open
     assert chooser.current_provider() == ""
-    window.llm_choice_dialog.close()
+    window.llm_choice_dialog.reject()
     assert app is not None
 
 
@@ -357,38 +333,5 @@ def test_freetoken_remains_selectable_outside_macos(monkeypatch, platform_name):
     assert not provider_button.toolTip()
     provider_button.click()
     assert chooser.current_provider() == "freetoken"
-    window.llm_choice_dialog.close()
+    window.llm_choice_dialog.reject()
     assert app is not None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _drag_header_section(QTest, QtCore, header, section, delta):
-    from PySide6.QtCore import Qt
-
-    start = QtCore.QPoint(
-        header.sectionViewportPosition(section) + header.sectionSize(section) - 1,
-        max(1, header.height() // 2),
-    )
-    finish = start + QtCore.QPoint(delta, 0)
-    QTest.mousePress(header.viewport(), Qt.MouseButton.LeftButton, pos=start)
-    QTest.mouseMove(header.viewport(), finish, 20)
-    QTest.mouseRelease(header.viewport(), Qt.MouseButton.LeftButton, pos=finish)
-
-
-
-
-
-
-
-

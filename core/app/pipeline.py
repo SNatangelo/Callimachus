@@ -11,6 +11,7 @@ import hashlib
 
 from core.fetch.storage import content_store
 from core.resolve import sources
+from core.shared.url_text import without_unreadable_url
 
 
 FETCH_SKIPPED_IDENTITY_STATES = {"fabricated"}
@@ -90,28 +91,7 @@ def _should_fetch(ref: dict, resolution: dict) -> bool:
 
 
 def _materialize_cached_source(run_dir: str, ref: dict, cached: dict) -> dict:
-    with open(cached["stored_path"], encoding="utf-8", errors="replace") as handle:
-        text = handle.read()
-    entry = sources.store_text(
-        run_dir,
-        ref,
-        cached["tier"],
-        cached["origin"],
-        text,
-        source_ref=cached.get("source_ref") or cached.get("stored_relpath"),
-        mapping=cached.get("mapping") or "content_store_reuse",
-        signal=cached.get("match_signal"),
-        score=cached.get("match_score"),
-        identity_status=cached.get("identity_status"),
-        identity_note=cached.get("identity_note"),
-        content_version=cached.get("content_version"),
-        provenance_relation=cached.get("provenance_relation"),
-        supplied_by=cached.get("supplied_by"),
-        supplied_via=cached.get("supplied_via"),
-        file_format=cached.get("file_format"),
-        extraction_flags=cached.get("extraction_flags"),
-        extraction_method=cached.get("extraction_method"),
-    )
+    entry = sources.materialize_cached_text(run_dir, without_unreadable_url(ref), cached)
     result = {
         "status": "cached",
         "tier": cached.get("tier"),
@@ -146,6 +126,7 @@ def _cache_gate(run_dir: str, ref: dict, resolution: dict) -> dict | None:
         effective_ref,
         tiers=tiers,
         resolve_result=resolution,
+        for_materialization=True,
     )
     if not cached:
         return None

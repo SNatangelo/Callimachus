@@ -13,6 +13,9 @@ ENV_PACING_DB = "CITATION_VERIFIER_SEMANTIC_SCHOLAR_PACING_DB"
 _HOST_SUFFIX = "semanticscholar.org"
 _BASELINE_SECONDS = 5.0
 _MAX_SECONDS = 300.0
+# Without a stated Retry-After, a longer pause does not make this provider answer
+# more often: its refusals do not depend on how long the caller has been quiet.
+UNSTATED_WAIT_MAX_SECONDS = 30.0
 _STABLE_SUCCESSES = 2
 _DECREASE = 0.5
 _DECAY_HALFLIFE_SECONDS = 24 * 3600.0
@@ -158,9 +161,9 @@ class SemanticScholarPacer:
                     )
             else:
                 if row[4] and row[3] > 0.0:
-                    adaptive = min(row[3] * 2.0, _MAX_SECONDS)
+                    adaptive = min(row[3] * 2.0, UNSTATED_WAIT_MAX_SECONDS)
                 else:
-                    adaptive = min(row[6], _MAX_SECONDS)
+                    adaptive = min(row[6], UNSTATED_WAIT_MAX_SECONDS)
                 applied = min(max(floor, adaptive) or _BASELINE_SECONDS, _MAX_SECONDS)
                 conn.execute(
                     "UPDATE semantic_scholar_pacing SET cooldown_until=?, last_applied_seconds=?, "

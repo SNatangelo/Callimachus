@@ -9,9 +9,11 @@ import sqlite3
 import threading
 import time
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import pytest
 
+import core.verify.claim_evidence.adapters.llm.transport as transport_module
 import core.verify.claim_evidence.runtime as runtime_module
 from core.infra.db import RunRepository
 from core.report.render import render
@@ -21,6 +23,7 @@ from core.verify.claim_evidence.adapters.llm.credentials import Credential, Cred
 from core.verify.claim_evidence.adapters.llm.registry import ProviderAdapter, ProviderRegistry
 from core.verify.claim_evidence.adapters.llm.transport import ClaimEvidenceTransport
 from core.verify.claim_evidence.adapters.runtime_repository import RuntimeRepository
+from core.verify.claim_evidence.application.ports import ProviderRateLimitedError
 from core.verify.claim_evidence.application.scheduler import ClaimEvidenceScheduler
 from core.verify.claim_evidence.domain.pacing import PacingPolicy
 from core.verify.claim_evidence.domain.jury1_decisions import (
@@ -52,8 +55,8 @@ PROVIDERS = (("alpha", "ALPHA_KEYS", "ALPHA_MODELS", False),)
 
 
 class _Clock:
-    def __init__(self):
-        self.now, self.sleeps = 0, []
+    def __init__(self, start_ms=0):
+        self.now, self.sleeps = start_ms, []
         self._lock = threading.Lock()
 
     def clock(self):
@@ -86,10 +89,11 @@ class _Limiter:
         self._semaphore.release()
 
 
-def _provider():
-    alias, fingerprint, model = "alpha:1", "f" * 64, "model-one"
-    lane = ProviderLane(alias, fingerprint, model, True, True)
-    return (ProviderPolicy("alpha", (alias,), (fingerprint,), (model,), "positional_exclusive", (lane,)),)
+def _provider(models=("model-one",)):
+    alias, fingerprint = "alpha:1", "f" * 64
+    lanes = tuple(ProviderLane(alias, fingerprint, model, True, True) for model in models)
+    pairing = "positional_exclusive" if len(models) == 1 else "seeded_cross_product"
+    return (ProviderPolicy("alpha", (alias,), (fingerprint,), tuple(models), pairing, lanes),)
 
 
 def _request(name):
@@ -181,11 +185,14 @@ def test_phase8_concurrency_cap_dedup_and_waits_are_slot_free():
             assert release_wait.wait(1)
         clock.sleep(seconds)
 
-    scheduler = ClaimEvidenceScheduler(_provider(), "seed", transport,
+    # Two models behind one credential: the typed 429 excludes its model for
+    # the run, and the same logical request waits out the key-wide cooldown
+    # without holding a physical slot before moving to the other model.
+    scheduler = ClaimEvidenceScheduler(_provider(("model-one", "model-two")), "seed", transport,
         aggregate_cap=3, limiter=limiter, pacing=PacingPolicy(100),
         clock_ms=clock.clock, sleeper=sleeper, attempt_timeout_ms=2_000)
-    scheduler.dispatch(_request("rate"))
-    cooling = threading.Thread(target=lambda: scheduler.dispatch(_request("cooling")))
+    rerouted = []
+    cooling = threading.Thread(target=lambda: rerouted.append(scheduler.dispatch(_request("rate"))))
     cooling.start()
     assert wait_started.wait(1)
     assert limiter.active == 0
@@ -207,14 +214,20 @@ def test_phase8_concurrency_cap_dedup_and_waits_are_slot_free():
         worker.join(1)
     assert len(replies) == 16
     assert all(isinstance(reply, SupportGateAnswer) for reply in replies)
+    assert len(rerouted) == 1 and isinstance(rerouted[0], SupportGateAnswer)
     assert len(transport.calls) == 10
-    assert {name for name, _ in transport.calls} == {"rate", "cooling", *(r.logical_request_id for r in logical)}
+    assert {name for name, _ in transport.calls} == {"rate", *(r.logical_request_id for r in logical)}
+    limited = transport.calls[0][1].model
+    assert all(assignment.model != limited for _, assignment in transport.calls[1:])
     assert clock.sleeps[0] == 5_000
 
 
 def test_phase8_second_fresh_run_reuses_persisted_cooldown_profile(tmp_path, monkeypatch):
     """A new run reconstructs learned shared cooldown state before dispatch."""
-    clock = _Clock()
+    # The audited transport stamps every typed failure with the wall clock and
+    # the scheduler compares persisted eligibility with its own clock, which is
+    # the wall clock in production; the fake clock therefore starts at "now".
+    clock = _Clock(int(time.time() * 1000))
     real_scheduler = ClaimEvidenceScheduler
 
     class FakeTimeScheduler(real_scheduler):
@@ -225,45 +238,110 @@ def test_phase8_second_fresh_run_reuses_persisted_cooldown_profile(tmp_path, mon
     runtime_path = tmp_path / "llm_runtime.sqlite"
 
     class Transport:
-        def __init__(self):
+        def __init__(self, limited_model=None):
             self.calls, self.assignments = 0, []
+            self.limited_model = limited_model
 
         def dispatch(self, request, assignment):
             self.calls += 1
             self.assignments.append(assignment)
-            if self.calls == 1:
+            if assignment.model == self.limited_model:
+                self.limited_model = None
                 return TechnicalFailure(request.stage, request.logical_request_id,
                     request.payload_fingerprint, "rate_limited", retry_after_seconds=5,
                     http_status=429)
             return _answer(request)
 
-    first_repo, first_transport = _repo(tmp_path / "run-one", "run-one"), Transport()
+    # The first run has a second model behind the same key, so the typed 429
+    # excludes model-one for that run and the claims continue on model-two.
+    two_models = {**ENV, "ALPHA_MODELS": "model-one,model-two"}
+    first_repo, first_transport = _repo(tmp_path / "run-one", "run-one"), Transport("model-one")
     first_shared = RuntimeRepository(first_repo._conn, runtime_conn=sqlite3.connect(str(runtime_path), check_same_thread=False))
-    first = ClaimEvidenceRuntime.for_run(first_repo, ENV, run_id="run-one", transport=first_transport,
+    first = ClaimEvidenceRuntime.for_run(first_repo, two_models, run_id="run-one", transport=first_transport,
         runtime_repository=first_shared, provider_metadata=PROVIDERS)
     try:
         assert first.execute(_task("claim-one"), source_text="Source text")["status"] == "accepted"
         assert first.execute(_task("claim-two"), source_text="Source text")["status"] == "accepted"
+        assert [a.model for a in first_transport.assignments].count("model-one") == 1
         controls = first_shared.scheduler_controls()
         persisted = controls["cooldowns"][("alpha", "alpha:1", "model-one")]
-        assert persisted["learned_seconds"] == 5
-        assert persisted["post_cooldown_successes"] == 2
-        assert first_shared._repo.debug_snapshot()["profiles"][0]["baseline_seconds"] == 5
+        # Excluded for the rest of run one, the profile never gets its
+        # post-cooldown successes there: the applied cooldown is persisted,
+        # learning is completed by the next run that uses the profile.
+        assert persisted["last_applied_seconds"] == 5
+        assert persisted["learned_seconds"] is None
+        assert persisted["post_cooldown_successes"] == 0
+        assert ("alpha", "alpha:1", "model-one") not in controls.get("disabled_lanes", ())
     finally:
         first.close()
         first_repo.close()
 
+    # A fresh run is not bound by the earlier run's exclusion: it reconstructs
+    # the persisted cooldown profile, dispatches model-one again as the
+    # post-cooldown probe, and its stable successes complete the learning.
     second_repo, second_transport = _repo(tmp_path / "run-two", "run-two"), Transport()
     second_shared = RuntimeRepository(second_repo._conn, runtime_conn=sqlite3.connect(str(runtime_path), check_same_thread=False))
     second = ClaimEvidenceRuntime.for_run(second_repo, ENV, run_id="run-two", transport=second_transport,
         runtime_repository=second_shared, provider_metadata=PROVIDERS)
     try:
         assert second.execute(_task("claim-three"), source_text="Source text")["status"] == "accepted"
-        assert second_transport.assignments[0].prior_cooldown.learned_seconds == 5
-        assert second_transport.assignments[0].post_cooldown is False
+        assert second.execute(_task("claim-four"), source_text="Source text")["status"] == "accepted"
+        assert second_transport.assignments[0].model == "model-one"
+        assert second_transport.assignments[0].prior_cooldown.last_applied_seconds == 5
+        assert second_transport.assignments[0].post_cooldown is True
+        learned = second_shared.scheduler_controls()["cooldowns"][("alpha", "alpha:1", "model-one")]
+        assert learned["learned_seconds"] == 5
+        assert second_shared._repo.debug_snapshot()["profiles"][0]["baseline_seconds"] == 5
     finally:
         second.close()
         second_repo.close()
+
+
+@pytest.mark.parametrize("stated_wait", [90, 500])
+def test_phase8_a_wait_stated_to_one_run_is_kept_by_the_next(tmp_path, monkeypatch, stated_wait):
+    """No run calls a model before the time its provider stated to another run."""
+    clock, called_at = _Clock(int(time.time()) * 1000), []
+    # The audited transport stamps each refusal: same clock as the scheduler.
+    monkeypatch.setattr(transport_module, "time", SimpleNamespace(
+        time=lambda: clock.clock() / 1000, perf_counter=time.perf_counter))
+
+    class FakeTimeScheduler(ClaimEvidenceScheduler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, clock_ms=clock.clock, sleeper=clock.sleep, **kwargs)
+
+    class Transport:
+        def __init__(self, *, limited):
+            self.limited = limited
+
+        def dispatch(self, request, assignment):
+            called_at.append(clock.clock())
+            if self.limited:
+                return TechnicalFailure(request.stage, request.logical_request_id,
+                    request.payload_fingerprint, "rate_limited",
+                    retry_after_seconds=stated_wait, http_status=429)
+            return _answer(request)
+
+    monkeypatch.setattr(runtime_module, "ClaimEvidenceScheduler", FakeTimeScheduler)
+
+    def run(name, transport):
+        repo = _repo(tmp_path / name, name)
+        shared = RuntimeRepository(repo._conn, runtime_conn=sqlite3.connect(
+            str(tmp_path / "llm_runtime.sqlite"), check_same_thread=False))
+        runtime = ClaimEvidenceRuntime.for_run(repo, ENV, run_id=name, transport=transport,
+            runtime_repository=shared, provider_metadata=PROVIDERS)
+        try:
+            return runtime.execute(_task(name), source_text="Source text")
+        finally:
+            runtime.close()
+            repo.close()
+
+    with pytest.raises(ProviderRateLimitedError):
+        run("run-one", Transport(limited=True))
+    limited = list(called_at)
+    assert len(limited) == (4 if stated_wait == 90 else 1)
+    assert all(later - sooner >= stated_wait * 1000 for sooner, later in zip(limited, limited[1:]))
+    assert run("run-two", Transport(limited=False))["status"] == "accepted"
+    assert called_at[len(limited)] - limited[-1] >= stated_wait * 1000
 
 
 def test_phase8_secret_canary_is_absent_from_authoritative_artifacts(tmp_path):

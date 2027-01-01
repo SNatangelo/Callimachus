@@ -118,9 +118,9 @@
     "destination": "qt-build-tools/clang"
   },
   "cmake": {
-    "version": "4.4.3",
-    "pypi_json_url": "https://pypi.org/pypi/cmake/4.4.3/json",
-    "wheel_filename": "cmake-4.4.3-py3-none-win_amd64.whl",
+    "version": "4.4.4",
+    "pypi_json_url": "https://pypi.org/pypi/cmake/4.4.4/json",
+    "wheel_filename": "cmake-4.4.4-py3-none-win_amd64.whl",
     "destination": "python-build-tools/cmake"
   },
   "ninja": {
@@ -153,5 +153,15 @@
     "url": "https://static.rust-lang.org/dist/rust-1.85.0-x86_64-pc-windows-msvc.tar.xz",
     "sha256": "6f04dd4cc0ce1bb69507fb7b61ce8d502a58d70abc3dfb0b90b8ae12222b8f46",
     "destination": "rust-1.85"
+  },
+  "rust_lingua": {
+    "version": "1.88.0",
+    "filename": "rust-1.88.0-x86_64-pc-windows-msvc.tar.xz",
+    "url": "https://static.rust-lang.org/dist/rust-1.88.0-x86_64-pc-windows-msvc.tar.xz",
+    "sha256": "4c5bafcfbb25a2a3b21cb5934d18c70d370b504b518c0119fda51aee7887e7c2",
+    "bytes": 197502516,
+    "sha256_source": "https://static.rust-lang.org/dist/rust-1.88.0-x86_64-pc-windows-msvc.tar.xz.sha256, recomputed on the downloaded archive",
+    "purpose": "Lingua stage only: lingua-rs v1.8.0 uses let-chains, stable from Rust 1.88; cryptography stays on rust",
+    "destination": "rust-1.88"
   }
 }

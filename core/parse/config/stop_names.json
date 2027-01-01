@@ -17,5 +17,29 @@
     "section",
     "january", "february", "march", "april", "may", "june", "july", "august",
     "september", "october", "november", "december"
+  ],
+
+  "_comment_date_prepositions": "A stop name or signal word that is ALSO a real surname (June, May, March, To) is read from the bibliography when it stands where a citation does. Before one of these words it is not a citation: it is a month ('in May (2019)', 'since June (2018)'), or a later author in a list ('Smith and May (1976)'). 'by' is not here: 'shown by May (1976)' is a citation; 'and'/'or' veto only when the name before them has no year of its own.",
+  "date_prepositions": [
+    "in", "on", "at", "from", "to", "until", "till", "since", "during",
+    "before", "after", "between", "around", "about", "through", "throughout",
+    "within", "early", "late", "mid", "last", "next", "and", "or", "of", "for"
+  ],
+
+  "_comment_clause_prepositions": "A date preposition that also opens a clause: 'Since May and Smith (1976) showed chaos, the field moved' reads May as a month and as the first author of a joint work alike. Opening the sentence or a clause, before a stop name that has a named co-author or 'et al.' ('May and Smith', 'May et al.'; not the month pair 'May and June'), one of these words does not make it a month: the name is read, and the work it cites resolves or stays ambiguous instead of its co-author being bound alone. Alone ('since May (1976)') or after a verb ('continued until May and Smith (2019) reported') it is still a month.",
+  "clause_prepositions": ["since", "after", "before", "until", "till"],
+
+  "_comment_narrative_signal_words": "A preposition that opens a clause before a narrative citation: 'Until May and Smith (1976) showed chaos, ...' is read forward as a work by someone called Until. Where the reverse pass reads the name right after it, even ambiguously (May is reported), that orphan is a mis-key and is not reported. A read further in is a co-author's ('Till and Smith (2019)'); with no read at all, or where the sentence writes the word twice (the forward pass keeps one cite for both), the orphan stays: the citation is recorded, never dropped. Read by the author-year build alone, and no signal word: 'Till' is also a real surname, and every scheme that knows a signal word as no surname would stop reading it (MLA would drop '(Till 45)'); the scan still reads 'Till (1961)' and 'Till's Model (1964)'.",
+  "narrative_signal_words": ["until", "till"],
+
+  "_comment_group_descriptors": "A word that DESCRIBES a group in 'The X group (2017)' instead of naming its head: a nationality ('The Italian group'), a generic word ('The same group', 'The research group'). Such a phrase names no author, so it is not read as the lab of someone called Italian. 'The Fakeman group (2017)' is unaffected: only these lower-case, accent-normalised words are skipped.",
+  "group_descriptors": [
+    "italian", "french", "german", "spanish", "chinese", "japanese", "korean",
+    "american", "british", "european", "nordic", "dutch", "swedish", "danish",
+    "canadian", "australian", "swiss", "portuguese", "russian", "indian",
+    "norwegian", "finnish", "belgian", "austrian", "irish", "scottish",
+    "same", "other", "another", "research", "study", "working", "cooperative",
+    "control", "treatment", "intervention", "comparison", "focus", "task",
+    "expert", "steering", "writing", "review", "reviewing"
   ]
 }

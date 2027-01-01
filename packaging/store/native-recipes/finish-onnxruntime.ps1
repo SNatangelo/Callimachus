@@ -1,4 +1,8 @@
 $ErrorActionPreference='Stop'
+# Historical record of the 1.1.0 resume build: do not use. It reconfigures with CMake defaults and lets build.py
+# reconfigure again (no --build), which with ONNX Runtime 1.32 can bring back 1DS telemetry, and it copies no wheel
+# through check_onnx_no_1ds.py. The ONNXRuntime stage of rebuild-native.ps1 replaces it.
+throw 'finish-onnxruntime.ps1 is historical, do not use it: run rebuild-native.ps1 -Build -Stage ONNXRuntime, which builds without telemetry, packages with --build and rejects 1DS before copying the wheel.'
 $taskExpected=Join-Path (Get-Location) 'build/desktop/native-14.40'
 $taskRLine=@(& subst) | Where-Object { $_ -match '^R:' }
 if (-not $taskRLine) { & subst R: $taskExpected; if ($LASTEXITCODE -ne 0) {throw 'Cannot map workspace'}; $taskRLine=@(& subst)|Where-Object {$_ -match '^R:'} }

@@ -113,10 +113,10 @@ class TestRedirectRequestChain(unittest.TestCase):
         credentials = {
             "Wiley-TDM-Client-Token": "wiley-secret",
             "X-ELS-APIKey": "elsevier-secret",
+            "Authorization": "Bearer openalex-test-sentinel",
         }
         targets = (
             "https://onlinelibrary.wiley.com/article",
-            "http://api.wiley.com/article",
             "https://api.wiley.com:444/article",
             "ftp://api.wiley.com/article",
         )
@@ -132,11 +132,20 @@ class TestRedirectRequestChain(unittest.TestCase):
                 with self.subTest(target=target, header=name):
                     self.assertNotIn(name.lower(), forwarded)
 
+    def test_credentialed_https_to_http_redirect_is_refused(self):
+        req = urllib.request.Request("https://api.wiley.com/start")
+        req.add_header("Wiley-TDM-Client-Token", "wiley-secret")
+        with self.assertRaises(urllib.error.HTTPError):
+            self._redirect(req, 302, "http://api.wiley.com/article")
+        # The hop was not taken, so the record does not list it.
+        self.assertEqual(req._redirect_chain, [])
+
     def test_same_origin_redirect_retains_provider_credentials(self):
         req = urllib.request.Request("https://api.wiley.com/start")
         credentials = {
             "Wiley-TDM-Client-Token": "wiley-secret",
             "X-ELS-APIKey": "elsevier-secret",
+            "Authorization": "Bearer openalex-test-sentinel",
         }
         for name, value in credentials.items():
             req.add_header(name, value)

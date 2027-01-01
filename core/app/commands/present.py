@@ -37,49 +37,69 @@ if hasattr(sys.stderr, "reconfigure"):
 try:
     from core.verify import verify_run as _verify_run
     from core.infra.integrity import signing as _signing
+    from core.report import publication as _publication
 except ImportError:  # direct execution
     import verify_run as _verify_run
     import signing as _signing
+    import publication as _publication
 
 REFUSED = 21
 _BAR = "=" * 72
 
 
 def present(run_dir) -> tuple[bool, str]:
-    """Return (ok, text). text is either the framed verified report or a refusal."""
-    report_path = os.path.join(run_dir, "report.md")
+    """Return (ok, text). text is either the framed verified report or a refusal.
+
+    The report bytes shown are the ones the gate verified: the committed publication is
+    captured once and the same snapshot is handed to the gate and to the display, so a
+    second, unverified file (for example a stale or hand-written root report.md next to a
+    published revision) can never be presented under the verified banner.
+    """
+    try:
+        publication = _publication.current(run_dir, capture_files=True)
+    except (RuntimeError, OSError, ValueError) as exc:
+        return False, _withheld([f"report publication unavailable: {exc}"])
+    files = publication["files"]
     # A key in the environment means we are in a trusted/audit context: demand the HMAC.
-    result = _verify_run.verify(run_dir, require_signature=_signing.key_present())
+    try:
+        hmac_checked = _signing.key_present()
+    except _signing.SigningKeyError as exc:
+        return False, _withheld([str(exc)])
+    result = _verify_run.verify(
+        run_dir, require_signature=hmac_checked,
+        _report_dir=publication["directory"], _report_files=files,
+    )
     if not result["ok"]:
-        lines = [
-            _BAR,
-            "REPORT WITHHELD - the run did not pass verification.",
-            _BAR,
-            "This report is NOT shown because it is incomplete or not authentic:",
-        ]
-        lines += [f"  x {f}" for f in result["failures"]]
-        lines.append("")
-        lines.append(f"Finish the run ({run_command('--resume')}) - do not paste or "
-                     "summarise an unverified report.")
-        return False, "\n".join(lines)
+        return False, _withheld(result["failures"])
 
-    if not os.path.exists(report_path):
+    data = files.get("report.md")
+    if data is None:
         return False, f"REPORT WITHHELD - report.md not found; run {run_command('report')}."
-
-    with open(report_path, encoding="utf-8") as f:
-        body = f.read()
+    # Same universal-newline decoding the gate applied to these bytes.
+    body = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     info = result["info"]
     sig = info.get("report_seal_alg", "?")
+    # Only a verified HMAC is a signature; the sha256 content seal is public and
+    # recomputable, so without the key the report is labelled as not signature-checked.
+    if hmac_checked:
+        seal_label = f"{sig} (HMAC verified)"
+        provenance = "the HMAC-signed, code-produced report"
+    elif sig == "hmac-sha256":
+        seal_label = f"{sig} (HMAC NOT checked: no signing key here)"
+        provenance = "the code-produced report; its signature was NOT checked here"
+    else:
+        seal_label = f"{sig} (content seal only, NOT signed)"
+        provenance = "the code-produced report; it is NOT signed by the trusted signer"
     verified = info.get("pairs_with_text_verified", "?")
     no_text = info.get("pairs_no_text", "?")
     created = info.get("report_created_at", "?")
     head = [
         _BAR,
         "VERIFIED CITATION REPORT - shown verbatim by the deterministic system",
-        f"run: {os.path.basename(os.path.normpath(run_dir))} | seal: {sig} | "
+        f"run: {os.path.basename(os.path.normpath(run_dir))} | seal: {seal_label} | "
         f"pairs verified: {verified} | without text: {no_text} | snapshot: {created}",
-        "Everything between these banners is the signed, code-produced report.",
+        f"Everything between these banners is {provenance}.",
         _BAR,
         "",
     ]
@@ -96,6 +116,20 @@ def present(run_dir) -> tuple[bool, str]:
     ]
     return True, "\n".join(head) + body.rstrip("\n") + "\n" + "\n".join(foot)
 
+
+
+def _withheld(failures) -> str:
+    lines = [
+        _BAR,
+        "REPORT WITHHELD - the run did not pass verification.",
+        _BAR,
+        "This report is NOT shown because it is incomplete or not authentic:",
+    ]
+    lines += [f"  x {f}" for f in failures]
+    lines.append("")
+    lines.append(f"Finish the run ({run_command('--resume')}) - do not paste or "
+                 "summarise an unverified report.")
+    return "\n".join(lines)
 
 
 def _terminal_safe(text: str) -> str:

@@ -18,7 +18,10 @@ axis would be a hidden degradation. The set of styles is read from
 
 Signals are HEURISTIC (declared as such), aggregated across all reference entries:
   - citation_mode 'numeric'      -> strong prior for Vancouver
-  - citation_mode 'author-year'  -> suppresses Vancouver, favours APA/Chicago/MLA
+  - citation_mode 'author-year'  -> suppresses the numeric, note and author-page
+                                    styles (Vancouver/AMA/IEEE, Chicago NB, MLA)
+  - citation_mode 'mla'          -> author-page citations without a year: only
+                                    MLA cites that way, so the others are suppressed
   - year in parentheses '(2020)' -> APA
   - 'Surname, A. B.' dotted init  -> APA
   - DOI as https://doi.org/ URL   -> APA
@@ -159,7 +162,7 @@ def detect(references: list[dict], citation_mode: str | None) -> dict:
             "available_styles": available, "citation_mode": citation_mode,
         }
 
-    totals = {k: 0.0 for k in STYLES}
+    totals = {k: 0.0 for k in available}
     for r in references:
         entry = r.get("raw_entry", "") or ""
         for k, v in _entry_scores(entry).items():
@@ -177,15 +180,30 @@ def detect(references: list[dict], citation_mode: str | None) -> dict:
             if k in scores:
                 scores[k] = round(scores[k] + 1.0, 3)
         # Chicago NB uses superscript numeric citations — it should NOT be
-        # penalised in numeric mode; boost it when there is supporting evidence.
-        if "chicago_nb" in scores and scores["chicago_nb"] >= 1.0:
-            scores["chicago_nb"] = round(scores["chicago_nb"] + 1.5, 3)
+        # penalised in numeric mode; boost it as far as its entries quote their
+        # titles. Full author names alone are no evidence: a numbered BibTeX
+        # "plain" list prints them too, and matches no available style. Quoted
+        # titles alone (1.5) are none either: numbered IEEE entries quote theirs.
+        if "chicago_nb" in scores and scores["chicago_nb"] > 1.5:
+            quoted = sum(bool(TITLE_QUOTES.search(r.get("raw_entry") or "")) for r in references)
+            scores["chicago_nb"] = round(scores["chicago_nb"] + 1.5 * quoted / n, 3)
     elif citation_mode == "author-year":
-        for k in ("vancouver", "ama", "ieee"):
+        # Chicago NB cites through notes and MLA by "(Author page)", never
+        # "(Author Year)": an author-year manuscript is neither, even when its
+        # bibliography entries look alike.
+        for k in ("vancouver", "ama", "ieee", "chicago_nb", "mla9"):
             if k in scores:
                 scores[k] = round(scores[k] * 0.25, 3)
+    elif citation_mode == "mla":
+        # Author-page citations without a year, "(Morrison 42)": of the
+        # available styles only MLA cites in text this way.
+        for k in scores:
+            if k != "mla9":
+                scores[k] = round(scores[k] * 0.25, 3)
 
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    # Ties are broken by style name, never by set iteration order: the same
+    # input must rank the same way in every process (PYTHONHASHSEED varies).
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
     best, best_score = ranked[0]
     second_score = ranked[1][1] if len(ranked) > 1 else 0.0
     margin = round(best_score - second_score, 3)

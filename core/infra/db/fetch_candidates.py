@@ -17,7 +17,7 @@ _SCALARS = ("content_version", "fallback_stage", "candidate_key", "discovery_rea
 _BOOLEANS = ("official_arxiv_html",)
 _CITED_LANDING = ("cited_landing_pdf", "cited_landing_url")
 _CONTEXT = ("title", "year", "provider", "provider_record_id", "first_author", "source_confidence", "canonical_host", "canonical_url", "landing_page_url", "expected_document_title", "official", "official_document_relation", "authors", "identifiers")
-_STAGES = {"published", "oa_alternate", "preprint", "perma", "internet_archive_item", "wayback"}
+_STAGES = {"published", "oa_alternate", "preprint", "perma", "internet_archive_item", "wayback", "web_locate"}
 
 def _now() -> str: return datetime.now(timezone.utc).isoformat()
 def _hash(v: Any) -> str:
@@ -528,9 +528,9 @@ def admit_batch(conn: sqlite3.Connection, candidate_ids: list[int]) -> bool:
     if len(rows)!=len(candidate_ids) or len({(r['plan_id'],r['stage'],r['stage_freeze_id'],r['batch_index']) for r in rows})!=1: raise ValueError("candidate batch is not coherent")
     all_ids={r[0] for r in conn.execute("""SELECT frozen_candidate_id FROM fetch_frozen_candidates WHERE stage_freeze_id=? AND batch_index=?""",(rows[0]['stage_freeze_id'],rows[0]['batch_index']))}
     if set(candidate_ids)!=all_ids: raise ValueError("candidate batch is incomplete")
-    changed=False
-    for ident in candidate_ids: changed=add_event(conn,ident,"admitted") or changed
-    return changed
+    # Admission is a candidate's first event: one fetched again keeps the history it has.
+    seen={r[0] for r in conn.execute(f"SELECT frozen_candidate_id FROM fetch_frozen_candidate_events WHERE frozen_candidate_id IN ({marks})",candidate_ids)}
+    return any([add_event(conn,ident,"admitted") for ident in candidate_ids if ident not in seen])
 
 def read_candidate(conn: sqlite3.Connection, candidate_id: int) -> dict[str, Any]:
     row=conn.execute("SELECT * FROM fetch_frozen_candidates WHERE frozen_candidate_id=?",(candidate_id,)).fetchone()

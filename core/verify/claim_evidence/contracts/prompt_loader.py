@@ -47,6 +47,7 @@ _FIELDS = frozenset({"prompt_id", "version", "system_prompt"})
 _FLOW_FIELDS = frozenset({"prompt_id", "version", "system_prompt", "tasks"})
 JURY1_FLOW_TASK_IDS = (
     "support_gate",
+    "overclaim_gate",
     "full_support_gate",
     "contrary_gate",
     "topic_gate",

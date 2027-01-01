@@ -24,12 +24,16 @@ from core.verify.claim_evidence.domain.fingerprint import (
     FINGERPRINT_VERSION_V2, candidate_fingerprint,
 )
 from core.verify.claim_evidence.adapters.runtime_repository import RuntimeRepository
-from core.verify.claim_evidence.application.ports import FatalDispatchError
+from core.verify.claim_evidence.application.ports import (
+    FatalDispatchError,
+    ProviderRateLimitedError,
+)
 from core.verify.claim_evidence.domain.jury1_flow import (
     SupportGateDecision,
     ContraryGateDecision,
     ExplanationEvidenceDecision,
     FullSupportGateDecision,
+    OverclaimGateDecision,
     TopicGateDecision,
 )
 from core.verify.claim_evidence.domain.replies import (
@@ -37,11 +41,13 @@ from core.verify.claim_evidence.domain.replies import (
     ContraryGateAnswer,
     ExplanationEvidenceAnswer,
     FullSupportGateAnswer,
+    OverclaimGateAnswer,
     Jury2Answer,
     TopicGateAnswer,
 )
 from core.verify.claim_evidence.domain.types import (
     Jury2Decision,
+    Jury2PassageVerdict,
     TechnicalFailure,
 )
 
@@ -201,6 +207,10 @@ class Jury2YesTransport:
                 request.payload_fingerprint,
                 SupportGateDecision(True),
             )
+        if request.stage == "overclaim_gate":
+            return OverclaimGateAnswer(
+                request.logical_request_id, request.payload_fingerprint,
+                OverclaimGateDecision(False))
         if request.stage == "full_support_gate":
             return FullSupportGateAnswer(
                 request.logical_request_id,
@@ -224,79 +234,38 @@ class Jury2YesTransport:
             return Jury2Answer(
                 request.logical_request_id,
                 request.payload_fingerprint,
-                Jury2Decision(True, "The passages fit the claim."),
+                Jury2Decision(tuple(
+                    Jury2PassageVerdict(item, True, "The passage fits the claim.")
+                    for item in _jury2_ids(request)
+                )),
             )
         raise AssertionError(f"unexpected stage: {request.stage}")
 
 
-class Jury1UncertainTransport:
-    def __init__(self):
-        self.calls = 0
-
-    def dispatch(self, request, assignment):
-        self.calls += 1
-        if request.stage != "support_gate":
-            raise AssertionError(f"unexpected stage: {request.stage}")
-        return SupportGateAnswer(
-            request.logical_request_id,
-            request.payload_fingerprint,
-            SupportGateDecision(True, 0.7, True),
-        )
+def _jury2_ids(request):
+    return tuple(item["id"] for item in json.loads(request.payload)["passages"])
 
 
-class Jury2UncertainThenRelatedTransport(Jury2YesTransport):
-    """Emit one uncertain Jury2 reply, then a fresh Jury1 related outcome."""
+class Jury2UncertainTransport(Jury2YesTransport):
+    """Every Jury2 reply is below the provider's confidence floor."""
 
     def __init__(self, source_text):
         super().__init__(source_text)
         self.jury2_calls = 0
-        self._jury2_uncertain = False
 
     def dispatch(self, request, assignment):
-        if request.stage == "jury2":
-            self.calls += 1
-            self.jury2_calls += 1
-            self._jury2_uncertain = True
-            return Jury2Answer(
-                request.logical_request_id,
-                request.payload_fingerprint,
-                Jury2Decision(True, None, 0.7, True),
-            )
-        if self._jury2_uncertain:
-            self.calls += 1
-            if request.stage == "support_gate":
-                return SupportGateAnswer(
-                    request.logical_request_id,
-                    request.payload_fingerprint,
-                    SupportGateDecision(False),
-                )
-            if request.stage == "contrary_gate":
-                return ContraryGateAnswer(
-                    request.logical_request_id,
-                    request.payload_fingerprint,
-                    ContraryGateDecision(False),
-                )
-            if request.stage == "topic_gate":
-                return TopicGateAnswer(
-                    request.logical_request_id,
-                    request.payload_fingerprint,
-                    TopicGateDecision(True),
-                )
-            if request.stage == "explanation_evidence":
-                return ExplanationEvidenceAnswer(
-                    request.logical_request_id,
-                    request.payload_fingerprint,
-                    ExplanationEvidenceDecision(
-                        "The source concerns the same subject but supplies no usable support.",
-                        None,
-                        None,
-                        None,
-                        (),
-                        None,
-                    ),
-                )
-            raise AssertionError(f"unexpected stage: {request.stage}")
-        return super().dispatch(request, assignment)
+        if request.stage != "jury2":
+            return super().dispatch(request, assignment)
+        self.calls += 1
+        self.jury2_calls += 1
+        return Jury2Answer(
+            request.logical_request_id,
+            request.payload_fingerprint,
+            Jury2Decision(tuple(
+                Jury2PassageVerdict(item, True, None, 0.7)
+                for item in _jury2_ids(request)
+            ), True),
+        )
 
 
 class CrashControlRuntimeRepository(ObservedRuntimeRepository):
@@ -590,6 +559,84 @@ def test_runtime_replays_before_provider_and_publishes_one_terminal(tmp_path):
         repo.close()
 
 
+def test_changed_input_generation_runs_new_work_and_rejects_old_terminal(tmp_path):
+    from core.report.verification_projection import project_verification_pairs
+
+    repo = _repo(tmp_path)
+    transport = RelatedTransport([])
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+    try:
+        task = _task("Source text")
+        old = runtime.execute(task, source_text="Source text")
+        assert transport.calls == 4
+        generation = "b" * 64
+        assert repo.advance_verification_pair_generation(
+            claim_id="claim-1", ref_id="ref-1", scope="fulltext",
+            expected_generation="", input_generation=generation,
+            correction_id="scorr-example",
+        )
+        assert not repo.claim_verification_pair_terminal(
+            claim_id="claim-1", ref_id="ref-1", scope="fulltext",
+            status="accepted", outcome="related", cause="jury2_off",
+            call_id=old["winner_call_id"], input_generation="",
+        )
+        current = runtime.execute({**task, "input_generation": generation}, source_text="Source text")
+        assert current["status"] == "accepted"
+        assert current["winner_call_id"] != old["winner_call_id"]
+        assert transport.calls == 8
+        raw = repo.verification_raw_payloads()
+        assert len(raw["candidates"]) == 2
+        projected = project_verification_pairs(raw["pair_states"], raw["candidates"], raw["candidate_events"])
+        assert len(projected) == 1
+        assert projected[0]["representative_candidate_id"] == current["winner_call_id"]
+        assert runtime.execute({**task, "input_generation": generation}, source_text="Source text") == current
+        assert transport.calls == 8
+        with pytest.raises(ValueError, match="generation"):
+            runtime.execute(task, source_text="Source text")
+    finally:
+        runtime.close()
+        repo.close()
+
+
+def test_revision_logical_copy_retains_verified_history_without_parent_leases(tmp_path):
+    from core.app.run import _copy_frozen_fetch_metadata
+
+    parent_dir = tmp_path / "parent"
+    child_dir = tmp_path / "child"
+    parent = _repo(parent_dir)
+    runtime = ClaimEvidenceRuntime.for_run(
+        parent, ENV, run_id="run-1", transport=RelatedTransport([]),
+        runtime_repository=ObservedRuntimeRepository(parent._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+    try:
+        runtime.execute(_task("Source text"), source_text="Source text")
+        expected = parent.verification_raw_payloads()
+        assert expected["dispatch_leases"]
+    finally:
+        runtime.close()
+        parent.close()
+    child = _repo(child_dir)
+    child.close()
+    _copy_frozen_fetch_metadata(
+        str(parent_dir / "run.sqlite"), str(child_dir / "run.sqlite"),
+        copy_completed_parse_adjudications=True, copy_correction_history=True,
+    )
+    child = RunRepository.open_readonly(str(child_dir))
+    try:
+        actual = child.verification_raw_payloads()
+        assert actual["dispatch_leases"] == []
+        assert {key: value for key, value in actual.items() if key != "dispatch_leases"} == {
+            key: value for key, value in expected.items() if key != "dispatch_leases"
+        }
+    finally:
+        child.close()
+
+
 def test_support_gate_technical_exhaustion_stops_before_later_jury1_stages(tmp_path):
     repo = _repo(tmp_path)
     transport = FailureTransport()
@@ -666,19 +713,165 @@ def test_support_gate_technical_cap_counts_failures_across_resume(tmp_path):
     try:
         terminal = resumed.execute(_task("Source text"), source_text="Source text")
 
+        # The durable 429 excludes its lane but never consumes the pair's
+        # technical budget: the resumed run still has all three attempts.
         assert terminal["status"] == "exhausted"
-        assert len(resumed_transport.stages) == 2
+        assert len(resumed_transport.stages) == 3
         assert set(resumed_transport.stages) == {"support_gate"}
         assert repo._conn.execute(
             "SELECT COUNT(*) FROM llm_dispatch_attempts"
-        ).fetchone()[0] == 3
+        ).fetchone()[0] == 4
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_terminal_details "
+            "WHERE retry_cause='rate_limited'"
+        ).fetchone()[0] == 1
     finally:
         resumed.close()
         repo.close()
 
 
+class ModelRateLimitedTransport(RelatedTransport):
+    """Answer like RelatedTransport except on rate-limited models."""
+
+    def __init__(self, limited_models, *, retry_after=None):
+        super().__init__([])
+        self.limited_models = set(limited_models)
+        self.retry_after = retry_after
+        self.models = []
+
+    def dispatch(self, request, assignment):
+        self.models.append(assignment.model)
+        if assignment.model in self.limited_models:
+            return TechnicalFailure(
+                request.stage, request.logical_request_id,
+                request.payload_fingerprint, "rate_limited",
+                retry_after_seconds=self.retry_after, http_status=429,
+            )
+        return super().dispatch(request, assignment)
+
+
+def _audited_rate_limit_exclusions(conn):
+    """Rebuild every per-run exclusion from the durable attempt ledger alone."""
+    rows = conn.execute(
+        "SELECT a.provider_id, a.credential_id, a.model_id, "
+        "d.retry_after_seconds, d.http_status "
+        "FROM llm_dispatch_terminal_details d "
+        "JOIN llm_dispatch_events e ON e.event_id = d.event_id "
+        "JOIN llm_dispatch_attempts a "
+        "ON a.dispatch_attempt_id = e.dispatch_attempt_id "
+        "WHERE d.retry_cause = 'rate_limited'"
+    ).fetchall()
+    return {
+        (provider, credential, model): (retry_after, status)
+        for provider, credential, model, retry_after, status in rows
+    }
+
+
+def test_rate_limit_exclusions_are_reconstructible_from_attempt_audit(tmp_path):
+    repo = _repo(tmp_path)
+    transport = ModelRateLimitedTransport({"model-one"}, retry_after=90)
+    announced = []
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV_TWO, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+        on_rate_limit_exclusion=lambda lane, retry_at: announced.append(lane),
+    )
+    try:
+        runtime.execute(_task("Source text"), source_text="Source text")
+        in_memory = dict(runtime._scheduler.rate_limit_exclusions())
+        audited = _audited_rate_limit_exclusions(repo._conn)
+
+        # No new schema: the typed attempt rows carry the excluded profile and
+        # the provider's own hint, so every exclusion is in the run audit.
+        assert set(audited) == set(in_memory) == set(announced)
+        assert len(audited) == 1
+        assert [profile[2] for profile in audited] == ["model-one"]
+        assert set(audited.values()) == {(90, 429)}
+        assert all(retry_at is not None for retry_at in in_memory.values())
+    finally:
+        runtime.close()
+        repo.close()
+
+
+def test_rate_limited_model_is_excluded_and_pair_continues_on_other_lane(tmp_path):
+    repo = _repo(tmp_path)
+    transport = ModelRateLimitedTransport({"model-one"})
+    exclusions = []
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV_TWO, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+        on_rate_limit_exclusion=lambda lane, retry_at: exclusions.append(lane),
+    )
+    try:
+        terminal = runtime.execute(_task("Source text"), source_text="Source text")
+
+        assert terminal["status"] != "open"
+        assert terminal.get("terminal_cause") != "jury1_technical"
+        assert [lane[2] for lane in exclusions] == ["model-one"]
+        assert transport.models.count("model-one") <= 1
+        assert set(transport.models[1:]) <= {"model-two"}
+        # Every excluded attempt stays in the run audit as a typed 429.
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_terminal_details "
+            "WHERE retry_cause='rate_limited'"
+        ).fetchone()[0] == transport.models.count("model-one")
+    finally:
+        runtime.close()
+        repo.close()
+
+
+def test_only_lane_rate_limited_stops_run_and_leaves_pair_open(tmp_path):
+    # One second more than Verify waits out by itself.
+    repo = _repo(tmp_path)
+    runtime_path = tmp_path / "runtime.sqlite"
+    transport = ModelRateLimitedTransport({"model-one"}, retry_after=121)
+    first = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, [], runtime_path),
+        provider_metadata=PROVIDERS,
+    )
+    try:
+        with pytest.raises(ProviderRateLimitedError) as stopped:
+            first.execute(_task("Source text"), source_text="Source text")
+        assert stopped.value.role == "jury1"
+        assert [lane[2] for lane in stopped.value.lanes] == ["model-one"]
+        assert stopped.value.retry_at_ms is not None
+        assert transport.models == ["model-one"]
+        state = first._run_repository.pair_state(
+            claim_id="claim-1", ref_id="ref-1", scope="fulltext")
+        assert state is not None and state["status"] == "open"
+        assert "jury1_technical" not in repr(state)
+        # The stop is explained by the audited attempts alone.
+        assert set(_audited_rate_limit_exclusions(repo._conn)) == set(
+            stopped.value.lanes)
+    finally:
+        first.close()
+
+    # Resume retries the same lane once the provider allows it: the stop
+    # neither disabled the lane nor spent the pair's technical budget.
+    resumed_transport = FailureTransport()
+    resumed = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=resumed_transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, [], runtime_path),
+        provider_metadata=PROVIDERS,
+    )
+    try:
+        now = [10**15]  # the sleeper advances the clock (technical back-off waits)
+        resumed._scheduler._sleep = lambda seconds: now.__setitem__(0, now[0] + round(seconds * 1000))
+        resumed._scheduler._clock = lambda: now[0]
+        terminal = resumed.execute(_task("Source text"), source_text="Source text")
+        assert terminal["status"] == "exhausted"
+        assert len(resumed_transport.stages) == 3
+    finally:
+        resumed.close()
+        repo.close()
+
+
+@pytest.mark.parametrize("failure_point", ["post_dispatch", "terminal_write"])
 def test_res_01_completed_answer_resumes_without_provider_recall(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, failure_point,
 ):
     run_path = tmp_path / "run"
     run_path.mkdir()
@@ -702,23 +895,33 @@ def test_res_01_completed_answer_resumes_without_provider_recall(
         raise RuntimeError("simulated post-dispatch crash")
 
     try:
-        with monkeypatch.context() as crash:
-            crash.setattr(
-                runtime_module.RunLedger,
-                "append",
-                fail_after_dispatch,
-            )
-            with pytest.raises(
-                RuntimeError, match="simulated post-dispatch crash"
-            ):
+        if failure_point == "terminal_write":
+            # Fail at the second statement of terminal publication, after its
+            # pair-state UPDATE. The authoritative transaction must roll back.
+            repo._conn.execute("""
+                CREATE TEMP TRIGGER fail_verify_terminal
+                BEFORE INSERT ON verification_pair_transitions
+                BEGIN SELECT RAISE(ABORT, 'simulated terminal storage failure'); END
+            """)
+            with pytest.raises(sqlite3.IntegrityError, match="simulated terminal storage failure"):
                 first.execute(task, source_text="Source text")
+        else:
+            with monkeypatch.context() as crash:
+                crash.setattr(runtime_module.RunLedger, "append", fail_after_dispatch)
+                with pytest.raises(RuntimeError, match="simulated post-dispatch crash"):
+                    first.execute(task, source_text="Source text")
     finally:
         first.close()
+        repo.close()
 
+    repo = RunRepository.open(str(run_path))
     assert transport.calls == 4
     assert repo.get_verification_pair_state(
         claim_id="claim-1", ref_id="ref-1", scope="fulltext"
     )["status"] == "open"
+    assert repo._conn.execute(
+        "SELECT COUNT(*) FROM verification_pair_transitions"
+    ).fetchone()[0] == 0
 
     resumed = ClaimEvidenceRuntime.for_run(
         repo,
@@ -746,58 +949,12 @@ def test_res_01_completed_answer_resumes_without_provider_recall(
         repo.close()
 
 
-def test_jury1_provider_uncertainty_survives_completed_answer_replay_without_retry(
+def test_an_uncertain_jury2_answer_is_replayed_without_calling_anyone_again(
     tmp_path,
 ):
     repo = _repo(tmp_path)
     runtime_path = tmp_path / "runtime.sqlite"
-    provider = Jury1UncertainTransport()
-    source_text = "Source text"
-    task = _task(source_text)
-    first = ClaimEvidenceRuntime.for_run(
-        repo,
-        ENV,
-        run_id="run-1",
-        transport=provider,
-        runtime_repository=CrashAfterCompletedAnswer(
-            repo._conn, [], runtime_path, 1
-        ),
-        provider_metadata=PROVIDERS,
-    )
-    try:
-        with pytest.raises(FatalDispatchError, match="terminal audit"):
-            first.execute(task, source_text=source_text)
-    finally:
-        first.close()
-    assert provider.calls == 1
-
-    resumed = ClaimEvidenceRuntime.for_run(
-        repo,
-        ENV,
-        run_id="run-1",
-        transport=provider,
-        runtime_repository=ObservedRuntimeRepository(
-            repo._conn, [], runtime_path
-        ),
-        provider_metadata=PROVIDERS,
-    )
-    try:
-        terminal = resumed.execute(task, source_text=source_text)
-        assert terminal["status"] == "uncertain"
-        assert terminal["terminal_outcome"] is None
-        assert terminal["terminal_cause"] == "jury1_provider_uncertain"
-        assert provider.calls == 1
-    finally:
-        resumed.close()
-        repo.close()
-
-
-def test_jury2_provider_uncertainty_replays_to_fresh_jury1_without_second_jury2(
-    tmp_path,
-):
-    repo = _repo(tmp_path)
-    runtime_path = tmp_path / "runtime.sqlite"
-    provider = Jury2UncertainThenRelatedTransport(
+    provider = Jury2UncertainTransport(
         "Evidence for the exact claim."
     )
     task = _task("Evidence for the exact claim.")
@@ -807,7 +964,7 @@ def test_jury2_provider_uncertainty_replays_to_fresh_jury1_without_second_jury2(
         run_id="run-1",
         transport=provider,
         runtime_repository=CrashAfterCompletedAnswer(
-            repo._conn, [], runtime_path, 4
+            repo._conn, [], runtime_path, 5
         ),
         provider_metadata=PROVIDERS,
     )
@@ -816,7 +973,7 @@ def test_jury2_provider_uncertainty_replays_to_fresh_jury1_without_second_jury2(
             first.execute(task, source_text="Evidence for the exact claim.")
     finally:
         first.close()
-    assert provider.calls == 4
+    assert provider.calls == 5
     assert provider.jury2_calls == 1
 
     resumed = ClaimEvidenceRuntime.for_run(
@@ -833,25 +990,17 @@ def test_jury2_provider_uncertainty_replays_to_fresh_jury1_without_second_jury2(
         terminal = resumed.execute(
             task, source_text="Evidence for the exact claim."
         )
-        assert terminal["status"] == "accepted"
-        assert terminal["terminal_outcome"] == "related"
-        assert provider.calls == 8
+        assert terminal["status"] == "uncertain"
+        assert terminal["terminal_outcome"] == "supports"
+        assert terminal["terminal_cause"] == "jury2_provider_uncertain"
+        assert provider.calls == 5
         assert provider.jury2_calls == 1
         assert repo._conn.execute(
             "SELECT COUNT(*) FROM verification_candidates"
-        ).fetchone()[0] == 2
+        ).fetchone()[0] == 1
         assert [row[0] for row in repo._conn.execute(
-            "SELECT candidate_cycle FROM verification_candidates "
-            "ORDER BY candidate_cycle"
-        )] == [1, 2]
-        events = {
-            row[0]
-            for row in repo._conn.execute(
-                "SELECT event_type FROM verification_candidate_events"
-            )
-        }
-        assert "requeued" in events
-        assert not events & {"jury2_yes", "jury2_no"}
+            "SELECT event_type FROM verification_candidate_events ORDER BY event_type"
+        )] == ["guard_accepted", "terminal"]
     finally:
         resumed.close()
         repo.close()
@@ -864,9 +1013,10 @@ def test_jury2_provider_uncertainty_replays_to_fresh_jury1_without_second_jury2(
         ("related", 2, 4, "related"),
         ("related", 3, 4, "related"),
         ("related", 4, 4, "related"),
-        ("support", 1, 3, "supports"),
-        ("support", 2, 3, "supports"),
-        ("support", 3, 3, "supports"),
+        ("support", 1, 4, "supports"),
+        ("support", 2, 4, "supports"),
+        ("support", 3, 4, "supports"),
+        ("support", 4, 4, "supports"),
     ],
 )
 def test_completed_jury1_gate_resumes_without_recalling_prior_gate(
@@ -924,6 +1074,74 @@ def test_completed_jury1_gate_resumes_without_recalling_prior_gate(
     finally:
         resumed.close()
         repo.close()
+
+
+class DescribedPartialTransport(Jury2YesTransport):
+    """A partial verdict whose explanation carries the given descriptive notes."""
+
+    def __init__(self, exact_text, notes):
+        super().__init__(exact_text)
+        self.notes = notes
+
+    def dispatch(self, request, assignment):
+        reply = super().dispatch(request, assignment)
+        if request.stage == "full_support_gate":
+            return replace(reply, decision=FullSupportGateDecision(False))
+        if request.stage == "explanation_evidence":
+            return replace(reply, decision=replace(
+                reply.decision, unsupported_content="the wider population", **self.notes,
+            ))
+        return reply
+
+
+@pytest.mark.parametrize("notes", [
+    {"citation_role": "premise", "discrepancies": ("scope", "causality")},
+    {"citation_role": "finding"},
+    {"discrepancies": ("certainty",)},
+    {"diagnostics_status": "invalid"},
+    {},
+])
+def test_explanation_notes_survive_a_crash_before_the_candidate_is_recorded(tmp_path, notes):
+    source_text = "Evidence for the exact claim."
+    recorded = []
+    for name, crash in (("whole", False), ("resumed", True)):
+        folder = tmp_path / name
+        folder.mkdir()
+        repo, events, runtime_path = _repo(folder), [], folder / "runtime.sqlite"
+        transport = DescribedPartialTransport(source_text, notes)
+        repositories = [ObservedRuntimeRepository(repo._conn, events, runtime_path)]
+        if crash:
+            repositories.insert(0, CrashAfterCompletedAnswer(repo._conn, events, runtime_path, 4))
+        try:
+            for repository in repositories:
+                runtime = ClaimEvidenceRuntime.for_run(
+                    repo, ENV, run_id="run-1", transport=transport,
+                    runtime_repository=repository, provider_metadata=PROVIDERS,
+                )
+                try:
+                    if repository is not repositories[-1]:
+                        with pytest.raises(FatalDispatchError, match="terminal audit"):
+                            runtime.execute(_task(source_text), source_text=source_text)
+                        assert repo._conn.execute(
+                            "SELECT COUNT(*) FROM verification_candidates").fetchone()[0] == 0
+                        continue
+                    terminal = runtime.execute(_task(source_text), source_text=source_text)
+                finally:
+                    runtime.close()
+            assert terminal["terminal_outcome"] == "partial"
+            assert transport.calls == 4
+            recorded.append(json.loads(repo._conn.execute(
+                "SELECT explanation_fields_json FROM verification_candidates").fetchone()[0]))
+        finally:
+            repo.close()
+
+    whole, resumed = recorded
+    assert resumed == whole
+    assert {key: whole.get(key) for key in ("citation_role", "discrepancies", "diagnostics_status")} == {
+        "citation_role": notes.get("citation_role"),
+        "discrepancies": list(notes["discrepancies"]) if "discrepancies" in notes else None,
+        "diagnostics_status": notes.get("diagnostics_status"),
+    }
 
 
 def test_res_01_missing_429_projection_replays_before_next_provider(
@@ -1003,7 +1221,7 @@ def test_res_01_missing_429_projection_replays_before_next_provider(
         repo.close()
 
 
-def test_credential_invalid_quarantine_stays_in_runtime_database(tmp_path):
+def test_credential_invalid_quarantine_is_local_to_the_execution(tmp_path):
     repo = _repo(tmp_path)
     events = []
     shared = ObservedRuntimeRepository(repo._conn, events)
@@ -1029,7 +1247,9 @@ def test_credential_invalid_quarantine_stays_in_runtime_database(tmp_path):
             "alpha:2",
             "alpha:2",
         ]
-        assert ("alpha", "alpha:1") in shared.scheduler_controls()[
+        # The rejection quarantines the key for this execution only: nothing
+        # shared marks it disabled for a later run.
+        assert ("alpha", "alpha:1") not in shared.scheduler_controls()[
             "disabled_credentials"
         ]
     finally:
@@ -1054,7 +1274,7 @@ def test_runtime_persists_jury2_candidate_and_terminal_once(tmp_path):
         terminal = runtime.execute(task, source_text=source_text)
         assert terminal["status"] == "accepted"
         assert terminal["terminal_outcome"] == "supports"
-        assert transport.calls == 4
+        assert transport.calls == 5
         assert repo._conn.execute(
             "SELECT COUNT(*) FROM verification_candidates"
         ).fetchone()[0] == 1
@@ -1068,7 +1288,7 @@ def test_runtime_persists_jury2_candidate_and_terminal_once(tmp_path):
             outcome=candidate[1], evidence=(source_text,),
             outcome_fields={"claim_hash": candidate[2], "source_hash": candidate[3],
                             "supported_part": "The source establishes its complete assigned role.", "incompatible_proposition": None,
-                            "reason": None, "provider_confidence": None},
+                            "reason": None},
             grounded=({"span_id": grounding[0], "raw_start": grounding[1],
                        "raw_end": grounding[2], "text": grounding[3],
                        "source_hash": candidate[3]},),
@@ -1082,7 +1302,7 @@ def test_runtime_persists_jury2_candidate_and_terminal_once(tmp_path):
         assert events == {"guard_accepted", "jury2_yes", "terminal"}
 
         assert runtime.execute(task, source_text=source_text) == terminal
-        assert transport.calls == 4
+        assert transport.calls == 5
         assert repo._conn.execute(
             "SELECT COUNT(*) FROM verification_pair_transitions"
         ).fetchone()[0] == 1
@@ -1111,10 +1331,9 @@ def test_prepare_task_resolves_medium_and_small_profiles_to_frozen_rag(monkeypat
         ((0, len("Alpha evidence.")),),
         ALGORITHM_ID,
         (
-            ("library", "bm25s-0.3.10"),
+            ("library", "bm25s-0.3.17"),
             ("neighbor_window", 1),
             ("tokenizer", "unicode-word-casefold-v1"),
-            ("top_k", 6),
         ),
     )
     calls = []
@@ -1152,7 +1371,7 @@ def test_prepare_task_resolves_medium_and_small_profiles_to_frozen_rag(monkeypat
 def test_prepare_task_propagates_optional_bm25_dependency_failure(monkeypatch):
     def unavailable(*_args, **_kwargs):
         raise Bm25DependencyUnavailable(
-            "bm25s==0.3.10 is required; install with "
+            "bm25s==0.3.17 is required; install with "
             "pip install -r requirements-rag.txt"
         )
 
@@ -1168,6 +1387,32 @@ def test_prepare_task_propagates_optional_bm25_dependency_failure(monkeypatch):
             "Source text",
             context_settings=ContextSettings("extractive_rag", "large", 20),
         )
+
+
+def test_full_text_cap_failure_names_source_and_both_lengths(monkeypatch):
+    from core.app.phases import verify as verify_phase
+
+    source = "Drug X reduced mortality in the pilot cohort. " * 3
+    monkeypatch.setenv("CITATION_VERIFIER_VERIFY_CONTEXT_MODE", "full_text")
+    monkeypatch.setenv("CITATION_VERIFIER_CONTEXT_PROFILE", "large")
+    monkeypatch.setenv("CITATION_VERIFIER_MAX_SOURCE_CHARS", "100")
+
+    with pytest.raises(SystemExit) as raised:
+        verify_phase._claim_evidence_task(
+            {"id": "c1", "sentence": "Drug X reduced mortality [1].",
+             "context_window": "Drug X reduced mortality [1].", "marker_raw": "[1]"},
+            {"id": "r1"},
+            "fulltext_complete",
+            source,
+            source_text_id="source-text-7",
+            source_text_sha256="a" * 64,
+        )
+
+    message = str(raised.value)
+    assert "source-text-7" in message
+    assert f"{len(source)} characters" in message
+    assert "budget of 100 characters" in message
+    assert "CITATION_VERIFIER_MAX_SOURCE_CHARS" in message
 
 
 @pytest.mark.parametrize(
@@ -1214,11 +1459,11 @@ def test_thesis_provider_protocol_failures_exhaust_one_immutable_request(
     try:
         task = _task_for_pair("NCCN guideline passage.", claim_id, ref_id)
         terminal = runtime.execute(task, source_text="NCCN guideline passage.")
-        assert terminal["status"] == "exhausted"
-        assert terminal["terminal_cause"] == (
-            "jury2_technical" if stage == "jury2" else "jury1_technical"
-        )
-        assert terminal["terminal_outcome"] is None
+        # A lost Jury2 keeps the verdict Jury1 had already given.
+        assert (
+            terminal["status"], terminal["terminal_cause"], terminal["terminal_outcome"],
+        ) == (("uncertain", "jury2_technical", "supports") if stage == "jury2"
+              else ("exhausted", "jury1_technical", None))
         assert len(transport.failed_requests) == 3
         assert len({request.logical_request_id for request in transport.failed_requests}) == 1
         assert len({request.payload for request in transport.failed_requests}) == 1
@@ -1267,3 +1512,428 @@ def test_empty_provider_reply_rotates_to_another_configured_credential(tmp_path)
     finally:
         runtime.close()
         repo.close()
+
+
+class _Frozen(threading.Event):
+    """Block the calling thread for good: the driver died at this point."""
+
+    def freeze(self):
+        self.set()
+        threading.Event().wait()
+
+
+class KillAfterStartTransport(RelatedTransport):
+    def __init__(self, frozen):
+        super().__init__([])
+        self.frozen = frozen
+
+    def dispatch(self, request, assignment):
+        self.calls += 1
+        self.frozen.freeze()
+
+
+def _kill_driver(repo, tmp_path, monkeypatch, *, after="start"):
+    """Leave a live lease (leased, or leased+started) as a killed driver would.
+
+    The driver thread is parked forever at the kill point (a daemon thread that
+    never resumes), so no later audit write can happen from it.
+    """
+    frozen = _Frozen()
+    if after == "lease":
+        monkeypatch.setattr(
+            runtime_module.ClaimEvidenceRunRepository, "start_dispatch",
+            lambda self, **_kwargs: frozen.freeze(),
+        )
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=KillAfterStartTransport(frozen),
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+    threading.Thread(
+        target=lambda: runtime.execute(_task("Source text"), source_text="Source text"),
+        daemon=True,
+    ).start()
+    assert frozen.wait(10)
+    monkeypatch.undo()
+    return repo._conn.execute(
+        "SELECT dispatch_attempt_id FROM llm_dispatch_leases WHERE status='live'"
+    ).fetchall()
+
+
+def _claim(tmp_path, *, crash_recovered=False):
+    if crash_recovered:  # as the recovery before the claim does
+        from core.app.runtime.run_ownership import judge_recovered_session
+
+        judge_recovered_session(str(tmp_path))
+    from core.app.runtime.driver_session import _claim_driver_session
+
+    return _claim_driver_session(
+        {"run_dir": str(tmp_path), "phase": "verify"},
+        resumed=True, crash_recovered=crash_recovered,
+    )
+
+
+def _resume_runtime(repo, transport):
+    return ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+
+
+@pytest.mark.parametrize("after", ["start", "lease"])
+def test_killed_driver_lease_is_abandoned_by_session_claim_and_pair_completes(
+    tmp_path, monkeypatch, capsys, after
+):
+    from core.app.runtime.driver_session import _end_driver_session
+    from core.verify.claim_evidence.application.controller import ControllerError
+
+    repo = _repo(tmp_path)
+    try:
+        assert len(_kill_driver(repo, tmp_path, monkeypatch, after=after)) == 1
+        # Same-session resume refuses a live lease: unchanged fail-closed rule.
+        with pytest.raises(ControllerError):
+            _resume_runtime(repo, RelatedTransport([]))
+        capsys.readouterr()
+        session = _claim(tmp_path, crash_recovered=True)
+        assert "[verify] recovered 1 interrupted model call(s)" in capsys.readouterr().out
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_leases WHERE status='live'"
+        ).fetchone()[0] == 0
+        rows = repo._conn.execute(
+            "SELECT e.event_type, d.technical_result, d.retry_cause "
+            "FROM llm_dispatch_events e JOIN llm_dispatch_terminal_details d "
+            "ON d.event_id = e.event_id WHERE e.event_type='abandoned'"
+        ).fetchall()
+        assert [tuple(r) for r in rows] == [("abandoned", "not_started", "lease_expired")]
+        transport = RelatedTransport([])
+        runtime = _resume_runtime(repo, transport)
+        try:
+            terminal = runtime.execute(_task("Source text"), source_text="Source text")
+        finally:
+            runtime.close()
+        assert terminal["status"] == "accepted"
+        assert transport.calls > 0
+        _end_driver_session(str(tmp_path), session, status="completed")
+    finally:
+        repo.close()
+
+
+def test_second_driver_within_heartbeat_window_is_refused_and_keeps_lease(
+    tmp_path, monkeypatch
+):
+    repo = _repo(tmp_path)
+    try:
+        assert len(_kill_driver(repo, tmp_path, monkeypatch)) == 1
+        _claim(tmp_path, crash_recovered=True)
+        with pytest.raises(SystemExit):
+            _claim(tmp_path)
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_events WHERE event_type='abandoned'"
+        ).fetchone()[0] == 1
+    finally:
+        repo.close()
+
+
+def test_repeated_driver_kills_on_one_stage_end_exhausted(tmp_path, monkeypatch):
+    from core.app.runtime.driver_session import _end_driver_session
+
+    repo = _repo(tmp_path)
+    try:
+        for _ in range(3):
+            _kill_driver(repo, tmp_path, monkeypatch)
+            _end_driver_session(str(tmp_path), _claim(tmp_path, crash_recovered=True),
+                                status="interrupted")
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_events WHERE event_type='abandoned'"
+        ).fetchone()[0] == 3
+        runtime = _resume_runtime(repo, RelatedTransport([]))
+        try:
+            terminal = runtime.execute(_task("Source text"), source_text="Source text")
+        finally:
+            runtime.close()
+        assert terminal["status"] == "exhausted"
+    finally:
+        repo.close()
+
+
+class AlwaysRejectedTransport(RelatedTransport):
+    """Reject every call with HTTP 401 and remember which key was used."""
+
+    def __init__(self):
+        super().__init__([])
+        self.aliases = []
+
+    def dispatch(self, request, assignment):
+        self.calls += 1
+        self.aliases.append(assignment.credential_alias)
+        return TechnicalFailure(
+            request.stage, request.logical_request_id,
+            request.payload_fingerprint, "credential_invalid", http_status=401,
+        )
+
+
+class AliasRelatedTransport(RelatedTransport):
+    def __init__(self):
+        super().__init__([])
+        self.aliases = []
+
+    def dispatch(self, request, assignment):
+        self.aliases.append(assignment.credential_alias)
+        return super().dispatch(request, assignment)
+
+
+def _rejected_runtime(repo, env, transport, announced=None):
+    return ClaimEvidenceRuntime.for_run(
+        repo, env, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+        on_credential_rejected=(announced.append if announced is not None else None),
+    )
+
+
+def test_rejected_key_is_skipped_for_this_execution_and_tried_again_by_the_next(tmp_path):
+    repo = _repo(tmp_path)
+    rejected, announced = AlwaysRejectedTransport(), []
+    runtime = _rejected_runtime(repo, ENV, rejected, announced)
+    try:
+        first = runtime.execute(
+            _task_for_pair("Source text", "claim-1", "ref-1"), source_text="Source text")
+        calls_after_first = rejected.calls
+        later = runtime.execute(
+            _task_for_pair("Source text", "claim-2", "ref-2"), source_text="Source text")
+    finally:
+        runtime.close()
+    try:
+        assert first["status"] == "exhausted" and later["status"] == "exhausted"
+        assert calls_after_first == 1
+        assert rejected.calls == 1  # later pairs made zero calls on the rejected key
+        assert announced == [("alpha", "alpha:1")]
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM llm_dispatch_terminal_details "
+            "WHERE technical_result='credential_invalid'"
+        ).fetchone()[0] == 1  # audit stays durable
+        # A new execution with the same key calls the provider again.
+        again = AliasRelatedTransport()
+        runtime = _rejected_runtime(repo, ENV, again)
+        try:
+            terminal = runtime.execute(
+                _task_for_pair("Source text", "claim-3", "ref-3"), source_text="Source text")
+        finally:
+            runtime.close()
+        assert terminal["status"] == "accepted"
+        assert again.aliases and set(again.aliases) == {"alpha:1"}
+    finally:
+        repo.close()
+
+
+def test_credential_rejection_never_disables_shared_credential_state(tmp_path):
+    repo = _repo(tmp_path)
+    runtime_path = tmp_path / "runtime.sqlite"
+    shared = ObservedRuntimeRepository(repo._conn, [], runtime_path)
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=AlwaysRejectedTransport(),
+        runtime_repository=shared, provider_metadata=PROVIDERS,
+    )
+    try:
+        runtime.execute(_task("Source text"), source_text="Source text")
+        assert shared.scheduler_controls()["disabled_credentials"] == frozenset()
+    finally:
+        runtime.close()
+        repo.close()
+    check = sqlite3.connect(runtime_path)
+    try:
+        assert check.execute(
+            "SELECT COUNT(*) FROM credential_state WHERE disabled = 1"
+        ).fetchone()[0] == 0
+    finally:
+        check.close()
+
+
+def test_end_of_phase_warning_reads_the_failed_credential_attempts(
+    tmp_path, capsys, monkeypatch,
+):
+    import core.verify.claim_evidence.adapters.llm.registry as registry
+    from core.app.runtime.credentials import _print_phase_credential_warnings
+
+    monkeypatch.setattr(registry, "registered_provider_metadata", lambda: PROVIDERS)
+
+    repo = _repo(tmp_path)
+    runtime = _rejected_runtime(repo, ENV, AlwaysRejectedTransport())
+    try:
+        runtime.execute(_task("Source text"), source_text="Source text")
+        capsys.readouterr()
+        _print_phase_credential_warnings(str(tmp_path), "verify", since="2000-01-01")
+        err = capsys.readouterr().err
+        assert err.startswith("[warning] Verify: alpha rejected the API credential (")
+        assert "$ALPHA_KEYS" in err and "HTTP 401" in err and "key-one" not in err
+        _print_phase_credential_warnings(str(tmp_path), "verify", since="9999-01-01")
+        assert capsys.readouterr().err == ""
+    finally:
+        runtime.close()
+        repo.close()
+
+
+def test_stored_terminal_requires_the_same_claim_text(tmp_path):
+    repo = _repo(tmp_path)
+    transport = RelatedTransport([])
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+    try:
+        first = runtime.execute(_task("Source text"), source_text="Source text")
+        calls = transport.calls
+        assert first["status"] == "accepted" and calls > 0
+        again = runtime.execute(_task("Source text"), source_text="Source text")
+        assert again["status"] == "accepted" and transport.calls == calls
+        negated = _task("Source text")
+        negated["claim_evidence_payload"] = {
+            **negated["claim_evidence_payload"], "claim": "It is not true that Claim",
+        }
+        with pytest.raises(runtime_module.RuntimeError, match="different claim text"):
+            runtime.execute(negated, source_text="Source text")
+        assert transport.calls == calls
+    finally:
+        runtime.close()
+        repo.close()
+
+
+def test_stored_terminal_accepts_marker_annotated_claim_text(tmp_path):
+    sentence = "Claim [1]."
+    repo = _repo(tmp_path)
+    repo.replace_parse_payload(
+        claims=[{
+            "id": "claim-1", "sentence": sentence,
+            "context_window": f"Intro. {sentence} Outro.", "marker_raw": "[1]",
+            "marker_numbers": [1], "parser_sentence_index": 0,
+            "marker_group_index": 0, "marker_group_count": 1,
+            "marker_start": 6, "marker_end": 9, "marker_display": "[1]", "claim_order": 0,
+        }],
+        references=[{"id": "ref-1", "ref_number": 1, "raw_entry": "One"}],
+        citations=[{"claim_id": "claim-1", "ref_id": "ref-1", "ref_number": 1}],
+    )
+    transport = RelatedTransport([])
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, ENV, run_id="run-1", transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, []),
+        provider_metadata=PROVIDERS,
+    )
+    task = _task("Source text")
+    task["claim_evidence_payload"], task["effective_context"] = (
+        ClaimEvidenceRuntime.prepare_task(
+            {"sentence": sentence, "context_window": f"Intro. {sentence} Outro.",
+             "marker_raw": "[1]"}, "Source text"))
+    try:
+        first = runtime.execute(task, source_text="Source text")
+        calls = transport.calls
+        stored = repo._conn.execute(
+            "SELECT claim_text FROM llm_jury1_request_payloads").fetchall()
+        assert stored and all("[THIS SOURCE]" in row[0] for row in stored)
+        again = runtime.execute(task, source_text="Source text")
+        assert again["status"] == first["status"] and transport.calls == calls
+        changed = {**task, "claim_evidence_payload": {
+            **task["claim_evidence_payload"], "claim": "It is not true that Claim [1].",
+        }}
+        with pytest.raises(runtime_module.RuntimeError, match="different claim text"):
+            runtime.execute(changed, source_text="Source text")
+        assert transport.calls == calls
+    finally:
+        runtime.close()
+        repo.close()
+
+
+# --- GB-RUNTIME: B11-01 (key rotated in its slot) and B11-02 (lane scope) ---
+
+def _repo_for_run(path, run_id):
+    path.mkdir()
+    repository = RunRepository.create(
+        str(path), run_id=run_id, input_path="input.pdf", input_sha256="a" * 64,
+        accuracy="standard", style=None, model_id=None, http_profile=None,
+        challenge_mode=None, fixture_fingerprint="fixture",
+    )
+    repository.replace_parse_payload(claims=[], references=[], citations=[])
+    return repository
+
+
+def _shared_run(path, run_id, env, transport, runtime_path, task_ids=("claim-1", "ref-1"), announced=None):
+    repo = _repo_for_run(path, run_id)
+    runtime = ClaimEvidenceRuntime.for_run(
+        repo, env, run_id=run_id, transport=transport,
+        runtime_repository=ObservedRuntimeRepository(repo._conn, [], runtime_path),
+        provider_metadata=PROVIDERS,
+        on_lane_unavailable=(announced.append if announced is not None else None),
+    )
+    return repo, runtime
+
+
+def test_a_new_run_accepts_a_key_rotated_into_the_same_slot(tmp_path):
+    # B11-01 (probe b11/q02 "rotate", q01 runs C-E): run A binds alpha:1 to
+    # key-one in the shared state dir; a key replaced in the same variable
+    # and position must not fail every later run.
+    runtime_path = tmp_path / "runtime.sqlite"
+    statuses = []
+    for name, key in (("a", "key-one"), ("b", "key-rotated"), ("d", "key-rotated"), ("e", "key-one")):
+        repo, runtime = _shared_run(
+            tmp_path / name, f"run-{name}", {**ENV, "ALPHA_KEYS": key},
+            RelatedTransport([]), runtime_path)
+        try:
+            statuses.append(runtime.execute(
+                _task("Source text"), source_text="Source text")["status"])
+        finally:
+            runtime.close()
+            repo.close()
+    assert statuses == ["accepted"] * 4
+    check = sqlite3.connect(runtime_path)
+    try:
+        identities = check.execute(
+            "SELECT credential_id, credential_fingerprint FROM credentials ORDER BY credential_id"
+        ).fetchall()
+    finally:
+        check.close()
+    import hashlib
+    one, rotated = (hashlib.sha256(k.encode()).hexdigest() for k in ("key-one", "key-rotated"))
+    assert identities == [("alpha:1", one), (f"alpha:1#{rotated}", rotated)]
+
+
+class AlwaysUnavailableTransport(RelatedTransport):
+    def __init__(self):
+        super().__init__([])
+
+    def dispatch(self, request, assignment):
+        self.calls += 1
+        return TechnicalFailure(
+            request.stage, request.logical_request_id,
+            request.payload_fingerprint, "lane_unavailable", http_status=403,
+        )
+
+
+def test_an_unavailable_lane_is_skipped_for_this_run_and_tried_again_by_the_next(tmp_path):
+    # B11-02, decision D-3 (probes b11/q02 "403", q03 gemini_cli, q04 old
+    # Ollama): the lane is off for the run that met the failure, announced
+    # once; the shared state dir never switches it off for later runs.
+    runtime_path = tmp_path / "runtime.sqlite"
+    unavailable, announced = AlwaysUnavailableTransport(), []
+    repo, runtime = _shared_run(
+        tmp_path / "a", "run-a", ENV, unavailable, runtime_path, announced=announced)
+    try:
+        first = runtime.execute(
+            _task_for_pair("Source text", "claim-1", "ref-1"), source_text="Source text")
+        calls_after_first = unavailable.calls
+        later = runtime.execute(
+            _task_for_pair("Source text", "claim-2", "ref-2"), source_text="Source text")
+    finally:
+        runtime.close()
+        repo.close()
+    assert first["status"] == "exhausted" and later["status"] == "exhausted"
+    assert calls_after_first == 1 and unavailable.calls == 1
+    assert announced == [("alpha", "alpha:1", "model-one")]
+    healed = RelatedTransport([])
+    repo, runtime = _shared_run(tmp_path / "b", "run-b", ENV, healed, runtime_path)
+    try:
+        terminal = runtime.execute(_task("Source text"), source_text="Source text")
+    finally:
+        runtime.close()
+        repo.close()
+    assert healed.calls > 0 and terminal["status"] == "accepted"

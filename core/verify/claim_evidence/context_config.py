@@ -6,6 +6,12 @@ from dataclasses import dataclass
 from typing import Mapping
 
 
+# Frozen budgets applied only when the limit is blank and RAG is required.
+# Explicit extractive_rag with the large profile uses the medium budget.
+DEFAULT_MAX_SOURCE_CHARS = {"medium": 60000, "small": 12000}
+DEFAULT_RAG_MAX_SOURCE_CHARS = DEFAULT_MAX_SOURCE_CHARS["medium"]
+
+
 class ConfigError(ValueError):
     """Configuration is invalid before any provider dispatch."""
 
@@ -47,7 +53,7 @@ def resolve_context_settings(env: Mapping[str, str]) -> ContextSettings:
         mode == "auto" and profile in {"medium", "small"}
     )
     if requires_limit and max_source_chars is None:
-        raise ConfigError(
-            "RAG context selection requires CITATION_VERIFIER_MAX_SOURCE_CHARS"
+        max_source_chars = DEFAULT_MAX_SOURCE_CHARS.get(
+            profile, DEFAULT_RAG_MAX_SOURCE_CHARS
         )
     return ContextSettings(mode, profile, max_source_chars)

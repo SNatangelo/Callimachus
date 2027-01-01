@@ -1,6 +1,6 @@
 # Citation Schemes
 
-`core/citation_schemes/` is the single registry for in-text citation parsing
+`core/parse/citation_schemes/` is the single registry for in-text citation parsing
 strategies.
 
 Each scheme is one module, discovered by file drop.
@@ -51,7 +51,7 @@ Under the default config, auto-selection preserves the historical behavior:
 
 ## Add a new scheme in 3 steps
 
-1. Drop `core/citation_schemes/<name>.py`
+1. Drop `core/parse/citation_schemes/<name>.py`
 2. Add or update its entry in `core/parse/parsers.json`
 3. Run the parser suite
 

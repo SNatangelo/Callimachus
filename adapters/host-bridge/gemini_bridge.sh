@@ -14,5 +14,7 @@ MODEL="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json; d=json.load(sys.s
 PROMPT="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json; d=json.load(sys.stdin); print((d.get("system") or "")+"\n\n"+(d.get("user") or ""))')"
 [ -n "$MODEL" ] || MODEL="$DEFAULT_MODEL"
 
-ANSWER="$(gemini -m "$MODEL" -p "$PROMPT" 2>/dev/null || true)"
+# The prompt goes through stdin: as an argument it would show the manuscript in
+# the process list and fail above the system's argument size limit.
+ANSWER="$(printf '%s' "$PROMPT" | gemini -m "$MODEL" 2>/dev/null)"
 printf '%s' "$ANSWER" | python3 -c 'import sys,json; print(json.dumps({"text": sys.stdin.read()}))'

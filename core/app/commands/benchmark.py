@@ -396,10 +396,10 @@ def outcome_matrix(accepted: dict, run_model: dict) -> dict:
     """Full (claim, ref) × run outcome table — every pair that appeared in any run.
     Scope is dropped here: pairs are keyed by (claim_id, ref_id) and the outcome is
     the one from the highest-scope accepted verdict for that run (fulltext > rag >
-    abstract > preview_snippet > web_secondhand), falling back to any accepted row."""
+    abstract > preview_snippet), falling back to any accepted row."""
     SCOPE_RANK = {
         "fulltext_complete": 0, "fulltext_trimmed": 1, "rag": 2,
-        "abstract_only": 3, "preview_snippet": 4, "web_secondhand": 5,
+        "abstract_only": 3, "preview_snippet": 4,
     }
     # (run_id, claim_id, ref_id) -> (scope_rank, outcome)
     best: dict[tuple, tuple] = {}

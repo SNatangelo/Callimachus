@@ -9,6 +9,20 @@ from __future__ import annotations
 import importlib
 import re
 
+try:
+    from core.parse.citation_schemes._buried_reference import (
+        _find_buried_reference, _rescue_missegmented_sources)
+except ImportError:  # flat layout
+    from citation_schemes._buried_reference import (  # type: ignore[no-redef]
+        _find_buried_reference, _rescue_missegmented_sources)
+# One result-prose predicate for every table-row guard (plain-text and author-year).
+try:
+    from core.parse.format_handlers.plain_text import (
+        reads_as_result_prose as _reads_as_result_prose)
+except ImportError:  # flat layout
+    from format_handlers.plain_text import (  # type: ignore[no-redef]
+        reads_as_result_prose as _reads_as_result_prose)
+
 NAME = "author-year"
 
 # Table-row detection: common column labels and metrics, deliberately broad
@@ -74,81 +88,6 @@ def _resolve_parsing_common():
         return importlib.import_module("core.parse.parsing_common")
     except ImportError:
         return importlib.import_module("parsing_common")
-
-
-def _find_buried_reference(references, surname, year):
-    """Locate a mis-segmented sub-reference for (surname, year) buried inside an
-    entry whose own head key is something else.
-
-    Anchored on the *known* surname+year, right after a previous entry's terminal
-    year ("… 2020. Alex Krizhevsky. … 2009."), so it only fires where the source
-    is literally present in the bibliography — never inventing a match for a
-    citation with no textual trace (those must stay orphans)."""
-    esc = re.escape(surname)
-    # author block (Capitalised start) that contains the surname within its
-    # first ~60 chars, then anything up to the target year on the same line.
-    pat = re.compile(
-        r"(?<=\d{4}[.)])\s+"
-        r"([A-Z][\w.'’,&\- ]{0,60}?\b(?i:" + esc + r")\b[^\n]*?\b"
-        + re.escape(str(year)) + r"\b[.)]?)"
-    )
-    for r in references:
-        if (r.get("ay_surname"), r.get("ay_year")) == (surname, year):
-            continue  # already this entry's own head — not buried
-        m = pat.search(r.get("raw_entry") or "")
-        if m:
-            return r, m
-    return None, None
-
-
-def _rescue_missegmented_sources(sentences, references, by_sy, manuscript_id,
-                                 authoryear_mod):
-    """Split out sources the segmentation buried inside another entry.
-
-    Demand-driven: only citations that are otherwise ORPHAN and whose
-    (surname, year) is literally present (buried) in the bibliography are
-    rescued.  A citation with no textual trace anywhere stays an orphan — that
-    is the fabricated/absent-source signal the verifier must keep flagging.
-
-    The buried span becomes its own reference with correct metadata (title, year
-    via ``_make_reference``) and the *known* key assigned directly, sidestepping
-    the single-author surname heuristic.  Mutates ``references`` in place and
-    returns the provenance records of what was recovered."""
-    pc = _resolve_parsing_common()
-    wanted: dict[tuple, str] = {}
-    for sent in sentences:
-        for c in authoryear_mod.find_intext(sent):
-            key = (c["surname"], c["year"])
-            if key not in by_sy:
-                wanted.setdefault(key, c.get("suffix", ""))
-    if not wanted:
-        return []
-    recovered = []
-    next_num = max((r.get("ref_number") or 0 for r in references), default=0)
-    for (surname, year), suffix in wanted.items():
-        host, m = _find_buried_reference(references, surname, year)
-        if host is None:
-            continue  # genuinely absent -> stays an orphan
-        buried = m.group(1).strip()
-        next_num += 1
-        new_ref = pc._make_reference(next_num, buried)
-        new_ref["manuscript_id"] = manuscript_id
-        # Assign the known cited key rather than re-deriving it (the buried
-        # single-author "First Last." would key on the first name otherwise).
-        new_ref["ay_surname"] = surname
-        new_ref["ay_year"] = year
-        new_ref["ay_suffix"] = suffix
-        new_ref["provenance"] = "split_missegmented"
-        new_ref["split_from_ref_number"] = host.get("ref_number")
-        # Trim the buried tail off the host; its head-derived metadata is intact.
-        host["raw_entry"] = (host.get("raw_entry") or "")[:m.start(1)].rstrip()
-        references.append(new_ref)
-        recovered.append({
-            "surname": surname, "year": year, "ref_number": next_num,
-            "split_from_ref_number": host.get("ref_number"),
-            "title": new_ref.get("title"),
-        })
-    return recovered
 
 
 def _link_norm(s: str) -> str:
@@ -233,13 +172,41 @@ def _fuzzy_existing_for(surname, year, references):
     return None
 
 
+def _names_resolved_mention(cite, resolved, authoryear_mod) -> bool:
+    """True when this forward orphan is a word of the author phrase of a cite of the
+    same sentence that resolved to an entry, in the same year.
+
+    "Tjong Kim Sang and De Meulder 2003" reads forward as "tjong" or "meulder" and
+    reverse as "sang": one mention, two keys, and only the reverse one is an entry.
+    The year alone cannot tell that from a second source cited next to a real one in
+    the same year ("(Smith 2019; Fakeman 2019)"), so the orphan must be NAMED in the
+    resolved cite's own marker.
+
+    Two readings of one name that the review reproduced are NOT one mention.  A resolved
+    cite of the SAME surname is not a mis-keyed word of a compound name (that always has
+    a different key): "(Smith 2019a, b)" with only 2019a listed leaves 2019b an orphan.
+    And an orphan whose own marker carries just that one name ("(Jones 2019)") is a cite
+    in its own right even when it follows "Smith and Jones 2019" in the same group; a
+    word of a compound surname is read out of a marker of several words."""
+    word_re = r"[^\W\d_]+(?:['’-][^\W\d_]+)*"
+    if len(re.findall(word_re, cite.get("own_text") or cite.get("marker_raw") or "")) == 1:
+        return False
+    for other in resolved:
+        if other["year"] != cite["year"] or other["surname"] == cite["surname"]:
+            continue
+        words = re.findall(word_re, other.get("own_text") or other.get("marker_raw") or "")
+        if any(authoryear_mod._surname_key(w) == cite["surname"] for w in words):
+            return True
+    return False
+
+
 def _orphan_wanted(sentences, references, by_sy, authoryear_mod):
     """(surname, year) -> suffix for citations that are genuine orphans.
 
-    Mirrors build()'s per-sentence suppression, on both counts: a forward cite whose
-    year is already resolved by another cite in the same sentence (e.g. the
-    reverse-lookup match for a compound surname — "Tjong Kim Sang" keys on "sang" but
-    reads as "tjong"), or that the reverse pass resolved within its own span (see
+    Mirrors build()'s per-sentence suppression (bar _opener_reads): a forward cite that is
+    a word of the author phrase of a same-year cite resolved in the same sentence (e.g.
+    the reverse-lookup match for a compound surname — "Tjong Kim Sang" keys on "sang"
+    but reads as "tjong"), or that the reverse pass resolved within its own span (see
     _is_forward_miskey), is NOT an orphan.  A rescue must not treat it as one and
     invent an entry for a surname the manuscript never cited.  Shared by the link and
     boilerplate rescues."""
@@ -247,10 +214,8 @@ def _orphan_wanted(sentences, references, by_sy, authoryear_mod):
     for sent in sentences:
         forward = authoryear_mod.find_intext(sent)
         reverse = authoryear_mod.find_intext_reverse(sent, references)
-        resolved_years = set()
-        for c in forward + reverse:
-            if authoryear_mod.match(c, by_sy)[0] == "unique":
-                resolved_years.add(c["year"])
+        resolved = [c for c in forward + reverse
+                    if authoryear_mod.match(c, by_sy)[0] == "unique"]
         resolved_reverse_spans = [
             tuple(c["key_span"]) for c in reverse
             if c.get("key_span") and authoryear_mod.match(c, by_sy)[0] == "unique"]
@@ -260,9 +225,9 @@ def _orphan_wanted(sentences, references, by_sy, authoryear_mod):
             span_count[span] = span_count.get(span, 0) + 1
         for c in forward:
             key = (c["surname"], c["year"])
-            if key in by_sy or c["year"] in resolved_years:
-                continue
-            if _is_forward_miskey(c, span_count, resolved_reverse_spans):
+            if (key in by_sy or authoryear_mod.entries_of_particle_name(c, by_sy)
+                    or _names_resolved_mention(c, resolved, authoryear_mod)
+                    or _is_forward_miskey(c, span_count, resolved_reverse_spans)):
                 continue
             wanted.setdefault(key, c.get("suffix", ""))
     return wanted
@@ -434,6 +399,22 @@ def _is_forward_miskey(cite, span_count, resolved_reverse_spans) -> bool:
                for r_start, r_end in resolved_reverse_spans)
 
 
+def _opener_reads(cite, reverse, by_sy, authoryear_mod, det) -> list:
+    """Spans of the ambiguous reverse cites that read the name right after the "Until"/
+    "Till" opening this forward orphan ("Until May and Smith (1976) showed"; May is
+    reported).  Not a co-author's ("Till and Smith (2019)"), nor where the word is written
+    twice: the forward pass keeps one cite of the two (build only; rescues seek the key)."""
+    key = cite["surname"]
+    names = [authoryear_mod._surname_key(t) for t in re.findall(authoryear_mod.NAME, det)]
+    if key not in authoryear_mod.narrative_signal_words() or names.count(key) != 1:
+        return []
+    start, raw = (cite.get("span") or (0, 0))[0], cite.get("marker_raw") or ""
+    return [tuple(c["key_span"]) for c in reverse if c.get("key_span")
+            and (w := re.fullmatch(r"([^\W\d_]+)\s+", raw[:c["key_span"][0] - start]))
+            and authoryear_mod._surname_key(w.group(1)) == key
+            and authoryear_mod.match(c, by_sy)[0] == "ambiguous"]
+
+
 def _already_read_forward(cite, forward_hits, by_sy, authoryear_mod) -> bool:
     """True when the forward pass already read THIS mention, of THIS work.
 
@@ -458,9 +439,8 @@ def _already_read_forward(cite, forward_hits, by_sy, authoryear_mod) -> bool:
 
 
 def detect(body: str, sentences: list[str], references: list[dict]) -> float:
-    del references
     authoryear_mod = _resolve_authoryear_module()
-    return float(authoryear_mod.looks_authoryear(body, sentences))
+    return float(authoryear_mod.looks_authoryear(body, sentences, references))
 
 
 def _is_ay_table_row(sentence: str) -> bool:
@@ -482,9 +462,11 @@ def _is_ay_table_row(sentence: str) -> bool:
     total = len(sentence) or 1
     n_dec = len(_DECIMAL_RE.findall(sentence))
 
-    # Signal A: >=2 decimal numbers.
+    # Signal A: >=2 decimal numbers (unless the line reads as prose).
     # Tiered alpha thresholds — more decimals → more confident it's a table.
-    if n_dec >= 5:
+    if n_dec >= 2 and _reads_as_result_prose(sentence):
+        pass
+    elif n_dec >= 5:
         # Dense decimal cluster: nearly always a table, even with longer
         # text labels (column headers, model names, approach descriptions).
         if alpha / total < 0.70:
@@ -577,30 +559,33 @@ def _rescue_uncited_via_links(references, citations, by_sy, link_layer):
 
 
 def build(sentences, references, window, manuscript_id, fmt=None, link_layer=None,
-          boilerplate_refs=None):
+          boilerplate_refs=None, *, verify_tables=None):
     parse_mod = _resolve_parse_module()
+    if verify_tables is None:
+        verify_tables = parse_mod.verify_table_citations()
     authoryear_mod = _resolve_authoryear_module()
-    by_sy = authoryear_mod.build_index(references)
+    acronyms = authoryear_mod.org_acronym_definitions(sentences)
+    by_sy = authoryear_mod.build_index(references, acronyms)
     # Rescue sources the two-column segmentation buried inside another entry
     # (present-but-mis-segmented), then rebuild the index.  Citations with no
     # textual trace remain orphans below.
     recovered = _rescue_missegmented_sources(
         sentences, references, by_sy, manuscript_id, authoryear_mod)
     if recovered:
-        by_sy = authoryear_mod.build_index(references)
+        by_sy = authoryear_mod.build_index(references, acronyms)
     # Recover orphans a watermark/running-header glued into another entry, using
     # a boilerplate-cleaned re-segmentation as the source.  No-op without one.
     boiler_recovered = _rescue_via_boilerplate(
         sentences, references, by_sy, manuscript_id, authoryear_mod, boilerplate_refs)
     if boiler_recovered:
-        by_sy = authoryear_mod.build_index(references)
+        by_sy = authoryear_mod.build_index(references, acronyms)
         recovered = recovered + boiler_recovered
     # Last resort: when the PDF carries a hyperlink layer, resolve remaining
     # orphans by following its pointers (also catches mistyped/garbled names).
     link_recovered = _rescue_via_links(
         sentences, references, by_sy, manuscript_id, authoryear_mod, link_layer)
     if link_recovered:
-        by_sy = authoryear_mod.build_index(references)
+        by_sy = authoryear_mod.build_index(references, acronyms)
         recovered = recovered + link_recovered
     claims, citations, rows = [], [], []
     ambiguities, orphans, suppressed = [], [], []
@@ -619,8 +604,8 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
         # forward pass, so we fill gaps without creating duplicates.
         forward_keys = {(c["surname"], c["year"]) for c in cites}
         extra = authoryear_mod.find_intext_reverse(sent, references)
-        # Keep only reverse cites that add new (surname, year) pairs.
-        extra = [c for c in extra if (c["surname"], c["year"]) not in forward_keys]
+        extra = [c for c in extra if (c["surname"], c["year"]) not in forward_keys
+                 and not authoryear_mod.rereads_particle_name(c, cites, by_sy)]
         # The forward pass now reads for itself the names this reverse pass was written
         # to rescue: "Frantz Fanon (2008)" keys on the forename, and the entry's own
         # surname answers for it (authoryear._own_name_keys).  The two passes then read
@@ -654,10 +639,27 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
                     c["span"] = (fs, fe)
                     break
         cites = cites + extra
+        # A stop-name entry's surname and year left unread ("(May 1976)", "complete by
+        # May (1976)") is a date or a citation the page cannot tell apart: recorded —
+        # unless a cite read above already covers it ("Smith and May (1976)").
+        recorded = [
+            {"marker_raw": u["marker_raw"], "sentence_index": idx + 1,
+             "reason": "stop_name_read_as_date", "ref_numbers": [u["ref_number"]]}
+            for u in authoryear_mod.unread_stop_name_years(sent, references, cites)]
+        # "(…; see also In, 2020)": a citation keyed on a word that is no surname — recorded.
+        recorded += [
+            {"marker_raw": raw, "sentence_index": idx + 1, "reason": "stop_name_as_author"}
+            for raw in authoryear_mod.unread_stop_name_cites(sent, references, cites)]
+        # "The Italian group (2017)": the word names no author, so no cite — recorded.
+        recorded += [
+            {"marker_raw": raw, "sentence_index": idx + 1, "reason": "group_descriptor"}
+            for raw in authoryear_mod.group_descriptor_mentions(sent, cites)]
+        # One record per mention: "(…; In, 2020; In, 2020)" says the same thing twice.
+        suppressed.extend(r for i, r in enumerate(recorded) if r not in recorded[:i])
         # Table-row detection: suppress all citations in lines that look like
         # tabular data (benchmark scores, LaTeX column separators with low alpha).
         # With --verify-table-citations the row is kept and verified like prose.
-        if cites and _is_ay_table_row(sent) and not parse_mod.verify_table_citations():
+        if cites and _is_ay_table_row(sent) and not verify_tables:
             parsing_common = _resolve_parsing_common()
             ambiguous_table = (
                 parsing_common.STRUCTURAL_AMBIGUOUS_TABLE_SENTINEL in sent
@@ -704,16 +706,13 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
         if not split and len(groups) > 1 and comparative_shell:
             groups = [[cite for group in groups for cite in group]]
             frags = [det]
-        # Pre-scan: collect years resolved by ANY cite in this sentence.
-        # Forward orphans (e.g. surname="tjong") and reverse-resolved cites
-        # (e.g. surname="sang") can land in different span groups; per-sentence
-        # tracking ensures an orphan whose year is resolved elsewhere in the
-        # same sentence is suppressed.
-        sentence_resolved_years: set[int] = set()
-        for cite in cites:
-            kind, res = authoryear_mod.match(cite, by_sy)
-            if kind == "unique":
-                sentence_resolved_years.add(cite["year"])
+        # Pre-scan: the cites of this sentence that resolve to an entry.  Forward
+        # orphans (e.g. surname="tjong") and reverse-resolved cites (e.g.
+        # surname="sang") can land in different span groups, so the orphan is
+        # checked against the whole sentence — but only for being a word of the
+        # resolved cite's own author phrase (see _names_resolved_mention).
+        sentence_resolved = [cite for cite in cites
+                             if authoryear_mod.match(cite, by_sy)[0] == "unique"]
         for group_index, (group, frag) in enumerate(zip(groups, frags)):
             matched_nums, cit_rows = [], []
             grp_amb, grp_orph = [], []
@@ -731,7 +730,7 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
                 # name is corrected without inventing a match.
                 if kind != "unique":
                     retraced = authoryear_mod.retrace_surname(
-                        cite["marker_raw"], cite["year"])
+                        cite.get("own_text") or cite["marker_raw"], cite["year"])
                     if retraced is not None:
                         rk, rr = authoryear_mod.match(retraced, by_sy)
                         if rk == "unique":
@@ -743,6 +742,7 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
                 elif kind == "ambiguous":
                     cit_rows.append({"ref_id": None, "ref_number": None,
                                      "marker_raw": cite["marker_raw"],
+                                     "surname": cite["surname"], "year": cite["year"],
                                      "candidate_ref_ids": [r["id"] for r in res]})
                     kept_raw.append(cite["marker_raw"])
                     grp_amb.append({
@@ -751,20 +751,21 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
                         "candidates": [{"ref_number": r["ref_number"],
                                         "raw_entry": r["raw_entry"][:160]} for r in res]})
                 else:
-                    # Suppress forward orphans whose year is already resolved
-                    # by a reverse-lookup citation elsewhere in the same
-                    # sentence.  Compound surnames (e.g. "Tjong Kim Sang")
-                    # produce both a forward orphan for the first word and a
-                    # reverse-resolved match for the last word — they share
-                    # the same year so we suppress the orphan.
-                    if cite["year"] in sentence_resolved_years:
+                    # Suppress a forward orphan that is a word of the author phrase
+                    # of a reverse-resolved cite of the same mention.  Compound
+                    # surnames (e.g. "Tjong Kim Sang") produce both a forward orphan
+                    # for one word and a reverse-resolved match for another; a
+                    # different source that merely shares the year is NOT this.
+                    if _names_resolved_mention(cite, sentence_resolved, authoryear_mod):
                         continue
                     # Same idea, for a mis-key the year test cannot see because the
                     # two readings of the mention disagree on the year too.
-                    if _is_forward_miskey(cite, span_count, resolved_reverse_spans):
+                    if _is_forward_miskey(cite, span_count, resolved_reverse_spans + _opener_reads(
+                            cite, extra, by_sy, authoryear_mod, det)):
                         continue
                     cit_rows.append({"ref_id": None, "ref_number": None,
-                                     "marker_raw": cite["marker_raw"], "candidate_ref_ids": []})
+                                     "marker_raw": cite["marker_raw"], "candidate_ref_ids": [],
+                                     "surname": cite["surname"], "year": cite["year"]})
                     kept_raw.append(cite["marker_raw"])
                     grp_orph.append({"marker_raw": cite["marker_raw"],
                                      "surname": cite["surname"], "year": cite["year"]})
@@ -775,10 +776,10 @@ def build(sentences, references, window, manuscript_id, fmt=None, link_layer=Non
                 manuscript_id, sentences, idx, window,
                 "; ".join(kept_raw),
                 sorted(set(matched_nums)), len(cit_rows) > 1,
-                sentence_text=frag if split else None,
-                scope="sentence_fragment" if split else "sentence",
-                marker_group_index=group_index,
-                marker_group_count=len(groups))
+                sentence_text=frag if split else None, scope="sentence_fragment" if split else "sentence",
+                marker_group_index=group_index, marker_group_count=len(groups),
+                marker_group_text=(det[slice(*group_spans[group_index])] if len(group_spans) == len(groups)
+                                   and group_spans[group_index] in group_map else None))
             claims.append(claim)
             for row in cit_rows:
                 row["claim_id"] = claim["id"]

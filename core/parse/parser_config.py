@@ -46,7 +46,9 @@ DEFAULT_SCHEMES = {
 }
 
 DEFAULT_REFERENCE_READER_ORDER = [
-    "bluebook", "apa-journal", "vancouver-fields", "semicolon-journal", "dated-book", "generic-text",
+    "bluebook", "apa-journal", "vancouver-fields", "nlm-journal", "semicolon-journal", "astro-short", "dated-book", "undotted-year", "lncs-chapter", "quoted-chapter",
+    "harvard-quoted", "mla-entry", "chicago-note", "closed-byline",
+    "author-date", "collective-author", "quoted-title", "colon-byline", "plain-title", "generic-text",
 ]
 DEFAULT_REFERENCE_READERS = {
     name: {"enabled": True} for name in DEFAULT_REFERENCE_READER_ORDER

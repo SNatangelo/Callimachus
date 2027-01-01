@@ -44,14 +44,31 @@ python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
 python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
   --text-file article.txt
 
-# Candidate URL; the pipeline still retrieves and validates it
+# Record where a supplied file or text came from (--url alone is refused)
 python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
-  --url https://example.org/article.pdf
+  --file-path article.pdf --url https://example.org/article.pdf
 
 # Explicitly report that no source was found
 python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
   --not-found
 ```
+
+A task takes one answer. The first stored answer is final: a second
+`answer-fetch` on the same task is refused with `task already answered`. To
+change an answer, [withdraw it](#withdraw-an-answer) first.
+`--text-file` and `--item-text-file` must name existing files, and
+`--not-found` cannot be combined with `--file-path` or `--text-file`. A
+browser challenge is answered per reference with `--item-file`,
+`--item-text-file` or `--item-not-found`, and one reference cannot be both
+supplied and not found.
+
+Every `tasks answer-*`, `skip-*`, `withdraw-answer` and `guided-proceed`
+command refuses a completed run: a completed run is immutable and is never resumed, so the
+answer would never be applied. In a run launched by an agent, an answer given
+without `--agent-identity` is recorded as the human operator's own, so the
+command asks the human to confirm on an interactive terminal and refuses
+without one. An agent must pass its `--agent-identity`. The terminal
+confirmation is a procedural check, not proof that a human answered.
 
 To deliberately stop chasing every remaining ordinary Fetch task and continue
 with Resolve evidence only:
@@ -77,12 +94,91 @@ python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
 
 The answer is admitted with producer provenance. On resume, the pipeline hashes, extracts, associates, and identity-checks the supplied material. A file is not trusted merely because it was named in a task answer.
 
+## Answer a Research task
+
+Only `standard_web` creates these, after Verify, for a source whose text could
+not be read or whose abstract did not settle the citation. The desktop app, and
+`--autonomous` runs with a Verify provider, answer them without you; a task they
+leave open holds the reason the search was not performed, and is tried again if
+the run passes through this phase again. In the other runs you answer:
+
+```bash
+python run.py tasks answer-research --run runs/<id> --task research:<ref-id> \
+  --finding 'c3|https://example.org/page|supports|passage copied from the page'
+python run.py tasks answer-research --run runs/<id> --task research:<ref-id> \
+  --not-found
+```
+
+The task lists the citing sentences with their claim ids (`tasks show`). A
+finding starts with the ids of the claims its passage bears on, comma-separated
+(`c3,c7`); its stance is about those claims only, so claims that say different
+things need findings of their own. A finding with no claim id, or with one the
+task does not list, is refused.
+
+The stance is `supports` or `contradicts`. `--finding` may be repeated, and the
+passage may also be the path of a text file. Resume reads each page again: a
+passage that is not on it, a page that does not name the source, the source's
+own page, a page that prints the citing sentence, and a passage about something
+else or that only names the source are recorded as refused. So is a passage
+reported both for and against the same sentence.
+
+## Withdraw an answer
+
+An answer given by mistake can be taken back while nothing has been built on
+it. The task then waits for an answer again:
+
+```bash
+python run.py tasks withdraw-answer --run runs/<id> --task <task-id> \
+  --reason "Wrong file"
+```
+
+In Guided Fetch, select the source and use **Withdraw answer**.
+
+| Answer | Can it be withdrawn? |
+|---|---|
+| Any answer that Resume has not used yet | Yes. |
+| A Fetch answer already used, run still paused in Fetch | Yes. The source that came from it leaves the run. |
+| A Fetch answer already used, run past Fetch | No: citations may already have been checked against that text. |
+| A Fetch text that was read by OCR, took the place of an earlier text, was replaced later, or has an identity review | No. Supply the right source in Guided Fetch, or answer the identity review with `keep-unverified`. |
+| A Parse review, source-identity or Research answer already used | No: later results are built on it. |
+
+If the message says that the answer is withdrawn but the integrity record was
+not completed, resume the run and check the task before you answer it again:
+that resume can put the answer back.
+
+When an answer cannot be withdrawn, the command changes nothing and says what
+to do instead. To start again from the same document use
+`python run.py --run runs/<id> --fresh-start`; to correct a completed run use
+`--remediate-completed`. A new run takes a text you supplied from the Library
+again: delete it there first if the new run must not use it.
+
+- An answer to a grouped browser challenge is withdrawn for all its references.
+- The command refuses while the run is in use. If the last session was
+  interrupted, resume the run first.
+- Nothing is erased. The answer stays in the run database, and
+  `sources/answer_withdrawals/<answer-id>/record.json` says what was withdrawn,
+  when, by whom and why. `tasks show` lists the withdrawn answers.
+- A file already saved in the Library stays there, but this run and the
+  corrections made from it do not take the withdrawn text back for that
+  reference. Another Library text of the same work can still be used, and you
+  can supply the same file again.
+- If the Guided Fetch draft of the answer cannot be closed, the answer is
+  withdrawn all the same and a note says so: discard that draft, or confirm the
+  right source, before **Continue / skip remaining**.
+- The withdrawal leaves your files where they are. If `user_sources/fulltexts`
+  or `user_sources/abstracts` of the run folder holds a file that resume would
+  take again for that reference, as a full text or an abstract respectively, the
+  command and Guided Fetch name it: remove it before you resume, or the
+  withdrawal is undone. The check stops after a few seconds per folder; on a big
+  folder they then say that it was not checked to the end.
+- With `--agent-identity`, only an answer given by the agent can be withdrawn.
+  Withdrawing the user's answer in a run launched by an agent asks the human to
+  confirm on an interactive terminal, as answering does.
+
 ## Guided Fetch recovery (optional)
 
-After an interactive run pauses in Fetch, the driver asks whether to open the
-guided desktop workflow. If PySide6 or Playwright is missing, installation is a
-separate opt-in question; declining leaves the paused run unchanged. The same
-extra can be installed beforehand with:
+When a run pauses in Fetch, open Guided Fetch from the desktop. Install its
+optional interface dependencies beforehand with:
 
 ```bash
 python -m pip install -r requirements-gui.txt
@@ -95,18 +191,21 @@ text. Suspected fabrication is shown independently in red; selecting the row
 also shows the recorded reason. The contextual guidance states whether a Fetch
 answer can still be supplied and what leaving the reference unresolved will do.
 
-You can open the resolved URL or DOI in the system browser, drag or select one
-local file, choose `Full text` or `Abstract`, and confirm its reference. The
-assisted-browser option controls an already installed Google Chrome through
-Playwright. Chrome is not bundled or downloaded. The visible browser remains
-under user control so authentication or a CAPTCHA can be completed manually;
-Callimachus does not automate or bypass access controls. The current HTML or a
-PDF response/download can then be queued for the selected reference.
+For a pending source task, **Open in Chrome** opens its resolved source or
+configured search in Chrome. **Install extension** prepares native messaging,
+requests installation of the extension and opens its Chrome Web Store listing. If the extension is not connected, Guided
+Fetch offers **Yes**, **No**, and **Don’t ask again**. Choosing **Yes** starts
+the same setup; if automatic installation is unavailable or cancelled, choose
+**Add to Chrome** in the listing. The extension uses the normal
+Chrome profile. Review the captured source in the extension, then review the
+file, URL, hash, and bibliography in Guided Fetch before staging it. Chrome is
+installed separately. The extension also offers **Attach a file** and **Paste text** as
+explicit source choices.
 
 Supply only an authentic copy of the exact cited work after checking its title,
 authors, and identifier. Do not substitute a similar work, edit or reconstruct
 missing text, or invent source text. If the exact work cannot be verified, leave
-it unresolved and use **Proceed / skip remaining**; it remains unavailable to
+it unresolved and use **Continue / skip remaining**; it remains unavailable to
 Verify.
 
 The terminal prompt accepts `yes`, `no`, or `skip`. `yes` opens Guided Fetch;
@@ -130,16 +229,19 @@ fallback automation and never installs optional GUI components; install
 `requirements-gui.txt` first if requested. The agent merely starts the window:
 the human user still selects material, confirms the reference, and proceeds.
 A run invoked with `--agent-identity`, whether authority-protected or not,
-cannot accept Guided Fetch answers through that agent process: **Proceed / skip
+cannot accept Guided Fetch answers through that agent process: **Continue / skip
 remaining** fails before any task answer is written. Use a separately
 authenticated operator channel for that deployment. A standalone run invoked
 without an agent identity may record the local operator's Guided Fetch answer.
 
-Queued material is not yet accepted evidence. On **Proceed / skip remaining**,
+Queued material is not yet accepted evidence. On **Continue / skip remaining**,
 the workflow submits complete provenance-bearing Fetch task answers and records the other
 pending retrievals as explicitly waived by the user. Resume then applies the
 normal hashing, extraction, source-identity and quality gates. A failed gate
-remains visible and cannot be overridden by the GUI. Non-retrieval Fetch tasks,
+remains visible and cannot be overridden by the GUI, with one exception: an
+identity warning on a source the user supplied. The window asks, and the source
+is stored only if the user accepts every warning it raises (see
+[verification and evidence](06-verification-and-evidence.md)). Non-retrieval Fetch tasks,
 such as an outstanding OCR decision, must still be handled through their typed
 task contract.
 
@@ -212,31 +314,21 @@ python run.py tasks answer-review --run runs/<id> --task <task-id> \
 
 `no-sources` and `keep-ambiguous` exclude the target from Resolve and Fetch. Stale hashes, duplicate application, malformed splits, or fields that do not belong to the selected action fail closed.
 
-## Supply a folder of sources
+## Supply sources the user already has
 
-Use the provisioning commands when the user already has source files:
-
-```bash
-python run.py provide ingest --run runs/<id> --dir supplied-sources
-```
-
-`ingest` extracts the files and automatically maps only strongly corroborated identities. Ambiguous files remain in the typed ingest-review projection rather than being guessed.
-
-Map one file explicitly:
+Supply each file through the Fetch task of its reference, so the trusted
+authority authenticates and checkpoints the input:
 
 ```bash
-python run.py provide map --run runs/<id> \
-  --ref <ref-id> --file supplied-sources/article.pdf
+python run.py tasks list --run runs/<id> --slot fetch --status pending
+python run.py tasks answer-fetch --run runs/<id> --task <task-id> \
+  --file-path supplied-sources/article.pdf
+python run.py --run runs/<id> --resume
 ```
 
-The normal path requires DOI, PMID, title/author/year, or another identity corroboration. `--force` records a manual mapping and should be used only with a documented identity decision. It does not change an existing `not_found` existence result.
-
-Register text or a URL directly with explicit tier and origin:
-
-```bash
-python run.py provide record --run runs/<id> --ref <ref-id> \
-  --tier fulltext --origin user --text-file article.txt
-```
+`provide ingest`, `provide map`, and `provide record` are disabled: each refuses
+with "direct source mutation is disabled". Supplying a file does not change an
+existing `not_found` existence result.
 
 Find the currently registered path:
 
@@ -270,13 +362,31 @@ python run.py --run runs/<id> --resume
 
 On resume, the driver:
 
-1. acquires the run lock;
+1. acquires the run lock (a live driver, even a stuck one, keeps it: the
+   command then stops with exit code `3`);
 2. validates integrity and the current schema;
 3. applies admissible answered tasks;
 4. reconstructs the persisted phase/runtime state;
 5. advances only from the recorded phase.
 
+Only one driver writes to a run. If another process takes the run over, for
+example from a second computer that shares the folder while this one sleeps, the
+first driver can save nothing more: it stops with exit code `4` and names the
+new owner. If it is stuck in a step it is ended after 30 seconds, together with
+the command-line tools it started. What it saved before the takeover is kept.
+
 Already completed work is not erased. Earlier failures and retries remain in the audit trail.
+
+A run whose status is `failed` (a phase stopped on an error) is resumed the
+same way once the cause is fixed: the failure stays recorded and the driver
+continues from the recorded phase. Resuming a `completed` run does not run
+its phases again; use a fresh start or one of the child runs below for that.
+
+Once Verify has started, a run is judged by one runtime. A resume whose code
+revision, Verify settings or full-text requirement differ from the ones the
+run recorded when Verify started refuses to judge further pairs and names the
+fields that differ: resume with the original code and settings, or start a
+child run with `--fresh-start`.
 
 ## Start over without losing lineage
 
@@ -294,7 +404,8 @@ they are explicitly supplied again on the new command.
 
 ## Remediate a completed report
 
-A completed run is immutable. To apply a manual correction, create a fresh
+A completed run is immutable: `--resume` with `--no-fetch` or
+`--references-only` is refused on it. To apply a manual correction, create a fresh
 Parse child with the exact command prefix:
 
 ```bash
@@ -401,10 +512,36 @@ effective Parse overlay. Pending, cancelled, and unapplied review work is not
 copied. The child therefore preserves the reviewed deterministic Parse result
 without inheriting any prior Verify work.
 
+Source-identity decisions follow the same line. A decision applied during
+Fetch is copied with its task, answer and provenance. A decision taken on a
+Verify-stage identity review is Verify work: the child asks it again as a
+pending Verify task, so the new Verify pass never admits a source on an
+answer given to another pass.
+
 In the desktop application, select the completed run in **Cronologia**, choose
 **Rifai Verify…**, then select one or more of the currently configured
 backend/model lanes. The selection applies only to the child process; it does
 not edit `.env` or reopen the historical run.
+
+## Continue a references-only run with Fetch
+
+A run completed with `--references-only` (from the start, or switched with
+`--resume --references-only` while paused) can continue with full-text Fetch in
+a new child:
+
+```bash
+python run.py --run runs/<new-child> \
+  --fork-reference-only-fetch runs/<references-only-parent>
+```
+
+The child reuses the parent's Parse/Resolve evidence, the source texts and
+Fetch attempts the parent recorded, and every Fetch task of the parent with its
+recorded answers, operator provenance and authenticated answer files. If the
+parent stopped at a Fetch pause, the child resumes that pause: answers already
+recorded are applied without being asked again and only unanswered tasks
+remain. A parent that never reached Fetch starts from automatic retrieval. The
+child inherits the parent's policy; policy options (`--accuracy`, `--style`,
+`--model`, ...) are refused. The parent stays read-only.
 
 ## Never edit the database to recover a run
 
@@ -451,9 +588,7 @@ This is **not** a request to write a semantic verdict. Inspect the task's target
 SHA-256 and use `tasks answer-review` with `attest-identity` or `keep-unverified`,
 a reason, and that target hash, then resume the driver.
 
-Schema 86 admits `verify` and `parse_review` pause slots alongside `fetch` and
-`research`. Schema 85 remains readable and resumable. The first new pause event
-upgrades only this constraint inside the phase writer's transaction (and, for
-protected runs, its integrity transition). Old events and append-only triggers
-are retained. Read-only commands do not migrate the database. This is not a
-general migration of schema 81 or other incompatible historical run formats.
+A run records the pause slots `fetch`, `research`, `verify` and `parse_review`.
+A run database can be opened only by a version that uses the same run schema:
+runs with an earlier schema are refused, not migrated or deleted. Start a fresh
+run instead.

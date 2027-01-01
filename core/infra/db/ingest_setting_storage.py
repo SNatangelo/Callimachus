@@ -10,6 +10,8 @@ import json
 import math
 from typing import Any
 
+from core.infra.db import user_source_audit_optional as audit_optional
+
 RELATIONAL_INGEST_SETTING_KEYS = frozenset(
     {"user_source_ingest", "ingest_review", "frozen_fetch_provenance"}
 )
@@ -95,6 +97,7 @@ CREATE TABLE IF NOT EXISTS user_source_ingest_item (
   provided_as TEXT,
   identity_status TEXT,
   identity_note TEXT,
+  renamed_from TEXT,
   PRIMARY KEY(tier,item_order)
 );
 CREATE TABLE IF NOT EXISTS ingest_review_setting (
@@ -312,13 +315,17 @@ def _normalize_audit_item(item: Any) -> dict[str, Any]:
     return dict(item)
 
 
+_STRICT_AUDIT = audit_optional.StrictAudit(
+    _audit_variant, _AUDIT_FIELDS_BY_VARIANT, _normalize_audit_item, _text)
+
+
 def normalize_user_source_ingest(value: Any) -> dict[str, list[dict[str, Any]]]:
     root = _exact(value, {"fulltext", "abstract"}, "user_source_ingest")
     result: dict[str, list[dict[str, Any]]] = {}
     for tier in _USER_SOURCE_TIERS:
         if type(root[tier]) is not list:
             raise ValueError("user source audit tier must be list")
-        result[tier] = [_normalize_audit_item(item) for item in root[tier]]
+        result[tier] = [audit_optional.normalize_item(item, _STRICT_AUDIT) for item in root[tier]]
         for item in result[tier]:
             if (
                 item["outcome"].startswith("accepted_")
@@ -594,6 +601,7 @@ _AUDIT_COLUMNS = (
     "provided_as",
     "identity_status",
     "identity_note",
+    "renamed_from",
 )
 _REVIEW_COLUMNS = (
     "outcome",
@@ -656,7 +664,7 @@ def replace_user_source_ingest(conn, value: Any) -> None:
                 (
                     tier,
                     item_order,
-                    _audit_variant(item),
+                    audit_optional.audit_variant(item, _STRICT_AUDIT),
                     *_row_item(item, _AUDIT_COLUMNS),
                 )
                 for item_order, item in enumerate(normalized[tier])
@@ -688,11 +696,10 @@ def read_user_source_ingest(conn):
             raise RuntimeError("user source ingest storage is inconsistent")
         raw = dict(zip(_AUDIT_COLUMNS, row[3:]))
         item = _restore_fields(
-            raw,
-            _AUDIT_FIELDS_BY_VARIANT[variant],
+            raw, audit_optional.stored_fields(variant, raw, _STRICT_AUDIT),
             label="user source ingest item",
         )
-        if _audit_variant(item) != variant:
+        if audit_optional.audit_variant(item, _STRICT_AUDIT) != variant:
             raise RuntimeError("user source ingest variant is inconsistent")
         result[tier].append(item)
         orders[tier].append(item_order)

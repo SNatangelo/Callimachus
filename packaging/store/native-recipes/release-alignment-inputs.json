@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "purpose": "Active desktop-release inputs that replace historical Store receipt rows; every hash was recomputed on the downloaded file and matched the hash its publisher lists.",
+  "python_source_overrides": [
+    {
+      "name": "numpy",
+      "historical_version": "2.5.3",
+      "version": "2.5.5",
+      "filename": "numpy-2.5.5.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz",
+      "sha256": "5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf",
+      "size_bytes": 20873892
+    },
+    {
+      "name": "opencv-python",
+      "package": "opencv-python-headless",
+      "historical_version": "5.0.0.93",
+      "version": "5.0.0.93",
+      "filename": "opencv_python_headless-5.0.0.93.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/1d/99/76b7c80252aa83c1af16393454aafd125a0287101afe8deb0a6821af0e30/opencv_python_headless-5.0.0.93.tar.gz",
+      "sha256": "b82f9831daab90b725c7c1ee1b36cb5732c367096ac76d119e64e14eb70d5f3c",
+      "size_bytes": 81817738
+    },
+    {
+      "name": "pymupdf",
+      "historical_version": "1.28.0",
+      "version": "1.28.2",
+      "filename": "pymupdf-1.28.2.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/a3/fb/b6761fa2d5266f2cdb24c3b91f4023070ab7848381417678e7a289a1d52a/pymupdf-1.28.2.tar.gz",
+      "sha256": "5e0be7908a715aa20333caddd73f1d6f01e4cd0c26e869fa2dd0b7f344da2249",
+      "size_bytes": 87903557
+    }
+  ],
+  "original_wheel_overrides": [
+    {
+      "name": "pymupdf",
+      "historical_version": "1.28.0",
+      "version": "1.28.2",
+      "filename": "pymupdf-1.28.2-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/4a/61/d563bbccba262f9dd6d2d35ccb72593648184d886188efb12d9ce8f34dd6/pymupdf-1.28.2-cp310-abi3-win_amd64.whl",
+      "sha256": "ebd244918798502d7b4504c90410d1711a4d7675a32584ca30f1bab419ecbffe",
+      "size_bytes": 19826532
+    }
+  ],
+  "archive_replacements": [
+    {
+      "historical_filename": "mupdf-1.28.0-source.tar.gz",
+      "filename": "mupdf-1.28.2-source.tar.gz",
+      "url": "https://github.com/ArtifexSoftware/mupdf-downloads/releases/download/1.28.2/mupdf-1.28.2-source.tar.gz",
+      "sha256": "44075a84e329db55b9bef5f342a70fd26d69e48ad1d33cb89d9664581c641156",
+      "size_bytes": 68898646,
+      "sha256_provenance": "GitHub release asset digest, same value as packaging/release-sources.json",
+      "destination": "."
+    }
+  ],
+  "lingua_source": {
+    "name": "lingua-language-detector",
+    "version": "2.2.0",
+    "repository": "pemistahl/lingua-rs",
+    "tag": "v1.8.0",
+    "commit": "77e94d1a2a8e49bed873a7c502bcb51ba803ef0f",
+    "filename": "lingua-rs-77e94d1a2a8e49bed873a7c502bcb51ba803ef0f.tar.gz",
+    "url": "https://github.com/pemistahl/lingua-rs/archive/77e94d1a2a8e49bed873a7c502bcb51ba803ef0f.tar.gz",
+    "sha256": "eb2927abbbb9621f6271a550e4952149458b0c3d862b3ec6420c66f7178517f3",
+    "size_bytes": 173026627,
+    "archive_root": "lingua-rs-77e94d1a2a8e49bed873a7c502bcb51ba803ef0f",
+    "sha256_provenance": "GitHub publishes no digest for commit archives: computed on the 2026-12-12 download, whose pax header records the commit and whose 6758 files match that commit's git tree blob for blob",
+    "destination": ".",
+    "extracted_by_stage": "Lingua"
+  }
+}

@@ -12,16 +12,19 @@ from .jury1_decisions import (
     ContraryGateDecision,
     ExplanationEvidenceDecision,
     FullSupportGateDecision,
+    OverclaimGateDecision,
     Jury1FlowError,
     SOURCE_NON_DECIDABLE_REASONS,
     SupportGateDecision,
     TopicGateDecision,
 )
+from .explanation_fields import decision_labels, decision_explanation_values
 from .types import Jury1Decision
 
 
 JURY1_FLOW_STAGES = (
     "support_gate",
+    "overclaim_gate",
     "full_support_gate",
     "contrary_gate",
     "topic_gate",
@@ -29,13 +32,14 @@ JURY1_FLOW_STAGES = (
 )
 Jury1FlowStage = Literal[
     "support_gate",
+    "overclaim_gate",
     "full_support_gate",
     "contrary_gate",
     "topic_gate",
     "explanation_evidence",
 ]
 DeterminedOutcome = Literal[
-    "supports", "partial", "contradicts", "related", "off_topic"
+    "supports", "overclaim", "partial", "contradicts", "related", "off_topic"
 ]
 
 
@@ -49,7 +53,6 @@ class MappedJury1Decision:
 class Jury1FlowEvaluation:
     next_stage: Jury1FlowStage | None
     mapped: MappedJury1Decision | None
-    rejection_cause: Literal["stage_disagreement"] | None
     determined_outcome: DeterminedOutcome | None = None
 
 
@@ -58,7 +61,7 @@ def evaluate_jury1_flow(
     answers: Mapping[str, object],
 ) -> Jury1FlowEvaluation:
     """Return the next independent call or one deterministic terminal candidate."""
-    claim, spans, mode = _projection_inputs(payload)
+    spans, mode = _projection_inputs(payload)
     if not isinstance(answers, Mapping) or set(answers) - set(JURY1_FLOW_STAGES):
         raise Jury1FlowError("Jury1 flow answers contain an unknown stage")
 
@@ -67,42 +70,49 @@ def evaluate_jury1_flow(
         _require_answer_keys(answers, set())
         return _pending("support_gate")
     _validate_support(support)
-    if getattr(support, "provider_uncertain", False):
-        return _non_decidable(mode, "provider_uncertain", None, support.provider_confidence)
 
     if support.source_supports_any:
-        return _support_branch(claim, spans, mode, answers)
-    return _no_support_branch(claim, spans, mode, answers)
+        return _support_branch(spans, mode, answers)
+    return _no_support_branch(spans, mode, answers)
 
 
 def _support_branch(
-    claim: str,
     spans: Mapping[str, str],
     mode: str,
     answers: Mapping[str, object],
 ) -> Jury1FlowEvaluation:
+    overclaim = answers.get("overclaim_gate")
+    if overclaim is None:
+        _require_answer_keys(answers, {"support_gate"})
+        return _pending("overclaim_gate")
+    _validate_overclaim(overclaim)
+    if overclaim.answer:
+        return _explanation_branch(
+            spans=spans,
+            mode=mode,
+            answers=answers,
+            allowed_before={"support_gate", "overclaim_gate"},
+            outcome="overclaim",
+        )
+
     full = answers.get("full_support_gate")
     if full is None:
-        _require_answer_keys(answers, {"support_gate"})
+        _require_answer_keys(answers, {"support_gate", "overclaim_gate"})
         return _pending("full_support_gate")
     _validate_full_support(full)
-    if getattr(full, "provider_uncertain", False):
-        return _non_decidable(mode, "provider_uncertain", None, full.provider_confidence)
     outcome: DeterminedOutcome = (
         "supports" if full.source_supports_fully else "partial"
     )
     return _explanation_branch(
-        claim=claim,
         spans=spans,
         mode=mode,
         answers=answers,
-        allowed_before={"support_gate", "full_support_gate"},
+        allowed_before={"support_gate", "overclaim_gate", "full_support_gate"},
         outcome=outcome,
     )
 
 
 def _no_support_branch(
-    claim: str,
     spans: Mapping[str, str],
     mode: str,
     answers: Mapping[str, object],
@@ -112,12 +122,9 @@ def _no_support_branch(
         _require_answer_keys(answers, {"support_gate"})
         return _pending("contrary_gate")
     _validate_contrary(contrary)
-    if getattr(contrary, "provider_uncertain", False):
-        return _non_decidable(mode, "provider_uncertain", None, contrary.provider_confidence)
 
     if contrary.paper_demonstrates_opposite:
         return _explanation_branch(
-            claim=claim,
             spans=spans,
             mode=mode,
             answers=answers,
@@ -130,13 +137,10 @@ def _no_support_branch(
         _require_answer_keys(answers, {"support_gate", "contrary_gate"})
         return _pending("topic_gate")
     _validate_topic(topic)
-    if getattr(topic, "provider_uncertain", False):
-        return _non_decidable(mode, "provider_uncertain", None, topic.provider_confidence)
     outcome: DeterminedOutcome = (
         "related" if topic.same_specific_subject else "off_topic"
     )
     return _explanation_branch(
-        claim=claim,
         spans=spans,
         mode=mode,
         answers=answers,
@@ -147,7 +151,6 @@ def _no_support_branch(
 
 def _explanation_branch(
     *,
-    claim: str,
     spans: Mapping[str, str],
     mode: str,
     answers: Mapping[str, object],
@@ -159,10 +162,15 @@ def _explanation_branch(
         _require_answer_keys(answers, allowed_before)
         return _pending("explanation_evidence", determined_outcome=outcome)
 
+    # An overclaim is a partial for every later rule; only its name is kept.
+    overclaim = outcome == "overclaim"
+    if overclaim:
+        outcome = "partial"
+
     _require_answer_keys(answers, allowed_before | {"explanation_evidence"})
     _validate_explanation(value, spans, outcome)
     if value.non_decidable_reason is not None:
-        return _non_decidable(mode, value.non_decidable_reason, value.reason, value.provider_confidence)
+        return _non_decidable(mode, value.non_decidable_reason, value.reason)
 
     supported_part = (
         value.supported_content
@@ -172,17 +180,17 @@ def _explanation_branch(
     incompatible = (
         value.incompatible_proposition if outcome == "contradicts" else None
     )
-    probability_only = _confidence(value.provider_confidence)
-    explanation = None if probability_only else _format_explanation(outcome, value)
     evidence = tuple(spans[span_id] for span_id in value.evidence_span_ids)
     decision = Jury1Decision(
         outcome,
         evidence,
-        explanation,
-        None if probability_only else supported_part,
-        None if probability_only else incompatible,
+        _format_explanation(outcome, value),
+        supported_part,
+        incompatible,
         None,
-        _minimum_confidence(answers),
+        *decision_explanation_values(value.unsupported_content, value.reason, outcome),
+        *decision_labels(value, outcome),
+        overclaim=overclaim,
     )
     return _complete(decision, value.evidence_span_ids)
 
@@ -212,7 +220,7 @@ def _format_explanation(
 
 def _projection_inputs(
     payload: Mapping[str, Any],
-) -> tuple[str, dict[str, str], str]:
+) -> tuple[dict[str, str], str]:
     expected = {
         "claim",
         "claim_context",
@@ -245,7 +253,7 @@ def _projection_inputs(
         or not _text(task["instructions"])
     ):
         raise Jury1FlowError("base Jury1 task is invalid")
-    return payload["claim"], _source_spans(payload["source_spans"]), mode
+    return _source_spans(payload["source_spans"]), mode
 
 
 def _source_spans(value: object) -> dict[str, str]:
@@ -269,16 +277,22 @@ def _validate_support(value: object) -> None:
     if (
         not isinstance(value, SupportGateDecision)
         or type(value.source_supports_any) is not bool
-        or not _valid_provider_uncertainty(value)
     ):
         raise Jury1FlowError("support gate answer is invalid")
+
+
+def _validate_overclaim(value: object) -> None:
+    if (
+        not isinstance(value, OverclaimGateDecision)
+        or type(value.answer) is not bool
+    ):
+        raise Jury1FlowError("overclaim gate answer is invalid")
 
 
 def _validate_full_support(value: object) -> None:
     if (
         not isinstance(value, FullSupportGateDecision)
         or type(value.source_supports_fully) is not bool
-        or not _valid_provider_uncertainty(value)
     ):
         raise Jury1FlowError("full-support gate answer is invalid")
 
@@ -287,7 +301,6 @@ def _validate_contrary(value: object) -> None:
     if (
         not isinstance(value, ContraryGateDecision)
         or type(value.paper_demonstrates_opposite) is not bool
-        or not _valid_provider_uncertainty(value)
     ):
         raise Jury1FlowError("contrary gate answer is invalid")
 
@@ -296,7 +309,6 @@ def _validate_topic(value: object) -> None:
     if (
         not isinstance(value, TopicGateDecision)
         or type(value.same_specific_subject) is not bool
-        or not _valid_provider_uncertainty(value)
     ):
         raise Jury1FlowError("topic gate answer is invalid")
 
@@ -308,14 +320,7 @@ def _validate_explanation(
 ) -> None:
     if not isinstance(value, ExplanationEvidenceDecision):
         raise Jury1FlowError("explanation/evidence answer is invalid")
-    if (
-        not _valid_provider_uncertainty(value)
-        or value.provider_uncertain
-        != (value.non_decidable_reason == "provider_uncertain")
-    ):
-        raise Jury1FlowError("provider uncertainty is invalid")
-    probability_only = _confidence(value.provider_confidence)
-    if not probability_only and not _text(value.reason):
+    if not _text(value.reason):
         raise Jury1FlowError("explanation/evidence answer is invalid")
     _validate_non_decidable(value.non_decidable_reason)
     if not _span_ids(value.evidence_span_ids, spans):
@@ -338,10 +343,10 @@ def _validate_explanation(
         raise Jury1FlowError("explanation evidence exceeds six spans")
 
     if outcome in {"supports", "partial"}:
-        if not probability_only and not _text(value.supported_content):
+        if not _text(value.supported_content):
             raise Jury1FlowError("supported explanation is incomplete")
         if outcome == "partial":
-            if not probability_only and not _text(value.unsupported_content):
+            if not _text(value.unsupported_content):
                 raise Jury1FlowError("partial explanation is incomplete")
         elif value.unsupported_content is not None:
             raise Jury1FlowError("unsupported content does not match outcome")
@@ -349,7 +354,7 @@ def _validate_explanation(
         raise Jury1FlowError("support fields do not match outcome")
 
     if outcome == "contradicts":
-        if not probability_only and not _text(value.incompatible_proposition):
+        if not _text(value.incompatible_proposition):
             raise Jury1FlowError("contrary explanation is incomplete")
     elif value.incompatible_proposition is not None:
         raise Jury1FlowError("incompatible proposition does not match outcome")
@@ -363,25 +368,9 @@ def _span_ids(value: object, spans: Mapping[str, str]) -> bool:
     )
 
 
-def _valid_provider_uncertainty(value: object) -> bool:
-    uncertain = getattr(value, "provider_uncertain", None)
-    confidence = getattr(value, "provider_confidence", None)
-    return type(uncertain) is bool and (not uncertain or _confidence(confidence))
-
-
 def _validate_non_decidable(value: object) -> None:
     if value is not None and value not in SOURCE_NON_DECIDABLE_REASONS:
         raise Jury1FlowError("non_decidable_reason is invalid")
-
-
-def _confidence(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
-
-
-def _minimum_confidence(answers: Mapping[str, object]) -> float | None:
-    values = [getattr(answer, "provider_confidence", None) for answer in answers.values()]
-    valid = [float(value) for value in values if _confidence(value)]
-    return min(valid) if valid else None
 
 
 def _require_answer_keys(
@@ -397,21 +386,20 @@ def _pending(
     *,
     determined_outcome: DeterminedOutcome | None = None,
 ) -> Jury1FlowEvaluation:
-    return Jury1FlowEvaluation(stage, None, None, determined_outcome)
+    return Jury1FlowEvaluation(stage, None, determined_outcome)
 
 
 def _complete(
     decision: Jury1Decision,
     span_ids: tuple[str, ...],
 ) -> Jury1FlowEvaluation:
-    return Jury1FlowEvaluation(None, MappedJury1Decision(decision, span_ids), None)
+    return Jury1FlowEvaluation(None, MappedJury1Decision(decision, span_ids))
 
 
 def _non_decidable(
     mode: str,
     reason: str,
-    detail: str | None,
-    confidence: float | None = None,
+    detail: str,
 ) -> Jury1FlowEvaluation:
     _validate_non_decidable(reason)
     if reason == "retrieval_limit" and mode != "extractive_rag":
@@ -419,11 +407,11 @@ def _non_decidable(
     decision = Jury1Decision(
         "non_decidable",
         (),
-        None if _confidence(confidence) else detail,
+        detail,
         None,
         None,
         reason,
-        confidence,
+        *decision_explanation_values(None, detail, "non_decidable"),
     )
     return _complete(decision, ())
 

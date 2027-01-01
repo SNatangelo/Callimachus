@@ -21,6 +21,26 @@ def is_verifiable_source_entry(entry: dict) -> bool:
     )
 
 
+def dropped_text_note(dropped: dict) -> str:
+    """Say which stored text a resume discarded, and why."""
+    tier = {"fulltext": "full text", "web": "web text"}.get(dropped["tier"], dropped["tier"])
+    cause = "was missing" if dropped["reason"] == "file_missing" else "had changed"
+    return (f"the {tier} saved for this source was discarded on resume, "
+            f"because its file {cause}; nothing has replaced it")
+
+
+def library_skip_note(reason: str) -> str:
+    """Say why a text obtained in this run was not saved to the Library."""
+    cause = {
+        "no_stable_identity": "this reference has no confirmed identifier, web address "
+                              "or complete enough details to file it under",
+        "identity_conflict": "its details contradict a work already in your Library",
+        "identity_warning_accepted": "you accepted identity warnings for it; a later run "
+                                     "would have reused it as the cited work without showing them",
+    }[reason]
+    return f"not saved to your Library, only kept in this run, because {cause}"
+
+
 def usable_source_refs(run_dir, manifest, *, cancel_check=None):
     """Return usable ref IDs and deterministic diagnostics for bad source entries.
 
@@ -108,3 +128,24 @@ def usable_verification_source_refs(run_dir, manifest, *, cancel_check=None):
         {"entries": verification_entries()},
         cancel_check=cancel_check,
     )
+
+
+def fetch_completed_reference_ids(rows, reference_ids=None):
+    """Return reference IDs with a consecutive, identity-valid Fetch completion."""
+    allowed = None if reference_ids is None else set(reference_ids)
+    completion_counts = {}
+    completed = set()
+    for row in rows or ():
+        payload = row.get("payload") if isinstance(row, dict) else None
+        ref_id = payload.get("ref_id") if isinstance(payload, dict) else None
+        unit_id = row.get("unit_id") if isinstance(row, dict) else None
+        if not isinstance(ref_id, str) or not ref_id or not isinstance(unit_id, str):
+            continue
+        prior_count = completion_counts.get(ref_id, 0)
+        expected_unit_id = ref_id if prior_count == 0 else f"{ref_id}#{prior_count + 1}"
+        if unit_id != expected_unit_id:
+            continue
+        completion_counts[ref_id] = prior_count + 1
+        if allowed is None or ref_id in allowed:
+            completed.add(ref_id)
+    return frozenset(completed)

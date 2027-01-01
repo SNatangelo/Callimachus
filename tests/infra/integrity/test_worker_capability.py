@@ -44,11 +44,11 @@ class _RecordingAuthority:
         self.calls.append((run_dir, caller_role))
         return {"caller_role": caller_role}
 
-    def check(self, run_dir: str, *, authenticated_caller: str):
+    def check(self, run_dir: str, *, authenticated_caller: str, authenticated_process: str):
         self.calls.append((f"check:{run_dir}", authenticated_caller))
         return {"status": "clean"}
 
-    def check_content_store(self, *, authenticated_caller: str):
+    def check_content_store(self, *, authenticated_caller: str, authenticated_process: str):
         self.calls.append(("content_store_check", authenticated_caller))
         return {"status": "clean"}
 

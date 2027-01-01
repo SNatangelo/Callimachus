@@ -7,6 +7,8 @@ import hashlib
 import json
 from typing import Mapping, Sequence
 
+from core.shared.claim_evidence_contract import CONTRACT_ID
+
 from .capabilities import resolve_confidence_policy
 from .context_config import ConfigError, resolve_context_settings
 from .domain.types import ProviderLane, ProviderPolicy
@@ -14,7 +16,6 @@ from .contracts.jury1_flow import JURY1_PROMPT_SPEC
 from .contracts.jury2 import JURY2_PROMPT_SPEC
 
 
-CONTRACT_ID = "verify-claim-evidence-v10"
 GENERIC_MODEL_ENV = "CITATION_VERIFIER_MODEL"
 SELECTOR_ALGORITHM = "sha256-counter-v1"
 SEED_DERIVATION = "sha256-run-contract-policy-v1"
@@ -198,6 +199,19 @@ RawProvider = tuple[str, tuple[str, ...], tuple[str | None, ...], tuple[str, ...
 RuntimeValues = tuple[tuple[object, ...], tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], CooldownPolicy]
 
 
+def check_provider_keys(
+    environ: Mapping[str, str], provider_specs: Sequence[ProviderEnvSpec], stored_backends: str | None = None
+) -> None:
+    """Raise, writing nothing, the refusal a run would get for a backend with no API key.
+
+    *stored_backends* are those the run keeps for when the environment names none."""
+    specs = {spec.name: spec for spec in provider_specs}
+    names = (environ.get("CITATION_VERIFIER_VERIFY_BACKENDS") or "").strip() or stored_backends or ""
+    for name in map(str.strip, names.split(",")):
+        if name in specs and not specs[name].credentialless:
+            _csv(environ.get(specs[name].key_env), specs[name].key_env)
+
+
 def _provider_inputs(
     env: Mapping[str, str],
     specs: Mapping[str, ProviderEnvSpec],
@@ -290,6 +304,17 @@ def _policy_identity(
     return hashlib.sha256(final_policy.encode()).hexdigest(), seed
 
 
+def imported_policy_environment(environ: Mapping[str, str], frozen: object) -> dict[str, str]:
+    """Reconstruct a parent's exact selection policy for admitted reuse."""
+    effective = dict(environ)
+    seed = frozen.get("selection_seed") if isinstance(frozen, dict) else None
+    supplied = effective.get("CITATION_VERIFIER_VERIFY_SELECTION_SEED")
+    if not isinstance(seed, str) or not seed or (supplied and supplied != seed):
+        raise ConfigError("source-correction reuse requires the parent selection seed")
+    effective["CITATION_VERIFIER_VERIFY_SELECTION_SEED"] = seed
+    return effective
+
+
 def _runtime_values(
     env: Mapping[str, str],
     known: frozenset[str],
@@ -365,7 +390,7 @@ def resolve_config(
     providers = _apply_roles(raw_providers, jury1_only, jury2_only)
     values, pacing, overrides, cooldown = _runtime_values(env, known, providers)
     threshold, confidence_policy_id = resolve_confidence_policy(
-        env, providers, specs, values[0]
+        env, providers, specs
     )
     policy: dict[str, object] = {
         "contract_id": CONTRACT_ID,

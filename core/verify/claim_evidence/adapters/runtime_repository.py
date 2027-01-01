@@ -23,7 +23,7 @@ from core.verify.claim_evidence.domain.pacing import PacingState
 from core.verify.claim_evidence.domain.selection import SelectionState
 from core.verify.claim_evidence.domain.types import ProviderPolicy, SchedulerState
 
-from .scheduler_controls import configured_controls
+from .scheduler_controls import configured_controls, current_dispatch_history, current_key_controls
 
 _PROVIDER_EVENTS = frozenset({"started", "completed", "failed", "abandoned"})
 _CONTROL_EVENTS = frozenset({"completed", "failed", "abandoned"})
@@ -65,6 +65,10 @@ class RuntimeRepository:
             JOIN llm_logical_requests r
               ON r.logical_request_id = e.logical_request_id
             WHERE e.event_type IN ('started','completed','failed','abandoned')
+              AND NOT EXISTS (
+                SELECT 1 FROM source_correction_imported_dispatch_events imported
+                WHERE imported.event_id=e.event_id
+              )
             ORDER BY e.created_at, e.event_id
             """
             ).fetchall()
@@ -83,9 +87,13 @@ class RuntimeRepository:
                 raise ValueError("run connection is required for replay")
             rows = self._run_conn.execute(
             """
-            SELECT * FROM llm_dispatch_events
-            WHERE event_type IN ('completed','failed','abandoned')
-            ORDER BY created_at, event_id
+            SELECT event.* FROM llm_dispatch_events event
+            WHERE event.event_type IN ('completed','failed','abandoned')
+              AND NOT EXISTS (
+                SELECT 1 FROM source_correction_imported_dispatch_events imported
+                WHERE imported.event_id=event.event_id
+              )
+            ORDER BY event.created_at, event.event_id
             """
             ).fetchall()
             controls = (
@@ -112,11 +120,13 @@ class RuntimeRepository:
     def scheduler_controls(self) -> dict[str, Any]:
         """Return only non-secret shared controls for scheduler reconstruction."""
         snapshot = self._repo.debug_snapshot()
-        disabled = frozenset(
-            (_provider(row["credential_id"]), row["credential_id"])
-            for row in snapshot["state"]
-            if row["disabled"]
-        )
+        # A rejected key is quarantined for the current execution only (the
+        # scheduler's in-memory set): a new run or a rotated key always tries
+        # the credential again, so no shared credential is ever disabled.
+        # An unavailable lane is scoped the same way: the shared lane rows
+        # stay an audit, and a new run tries the lane again.
+        disabled: frozenset[tuple[str, str]] = frozenset()
+        lanes: frozenset[tuple[str, str, str]] = frozenset()
         eligibility = tuple(
             (
                 (_provider(row["credential_id"]), row["credential_id"]),
@@ -124,15 +134,6 @@ class RuntimeRepository:
             )
             for row in snapshot["state"]
             if row["next_eligible_at"] is not None
-        )
-        lanes = frozenset(
-            (
-                _provider(row["credential_id"]),
-                row["credential_id"],
-                row["model_id"],
-            )
-            for row in snapshot["lanes"]
-            if not row["available"]
         )
         rows = self._conn.execute(
             """
@@ -166,21 +167,19 @@ class RuntimeRepository:
     ) -> SchedulerState:
         """Combine run cursors/pacing with authoritative shared controls."""
         controls = self.scheduler_controls()
+        controls = current_key_controls(controls, {
+            (provider.name, self._shared_id(alias, fingerprint)): alias
+            for provider in providers
+            for alias, fingerprint in zip(
+                provider.credential_aliases, provider.credential_fingerprints, strict=True)
+        })
         controls = configured_controls(controls, providers)
-        attempts = snapshot["dispatch_attempts"]
-        last = max(
-            attempts,
-            key=lambda row: int(row["dispatch_attempt_id"].rsplit(":", 1)[1]),
-        ) if attempts else {}
-        started_ids = {
-            row["dispatch_attempt_id"] for row in snapshot["dispatch_events"]
-            if row["event_type"] == "started"
-        }
-        starts = [
-            row for row in attempts
-            if row["dispatch_attempt_id"] in started_ids
-            and row.get("queued_at") is not None
-        ]
+        imported = {
+            row[0] for row in self._run_conn.execute(
+                "SELECT event_id FROM source_correction_imported_dispatch_events"
+            )
+        } if self._run_conn is not None else set()
+        last, starts, counter = current_dispatch_history(snapshot, imported)
         by_model: dict[str, int] = {}
         for row in starts:
             key, started = f"{row['provider_id']}:{row['model_id']}", int(row["queued_at"])
@@ -203,7 +202,7 @@ class RuntimeRepository:
             tuple(controls["key_eligibility_ms"]),
             controls["disabled_credentials"],
             controls["disabled_lanes"],
-            int(last["dispatch_attempt_id"].rsplit(":", 1)[1]) if last else 0,
+            counter,
         )
 
     def close(self) -> None:
@@ -225,8 +224,8 @@ class RuntimeRepository:
             model_id=model_id,
             lane_id=lane_id,
         )
-        self._register_source(source)
-        return self._repo.apply_lane(source_run_id=source["run_id"], source_event_id=run_event_id, credential_id=credential_id, model_id=model_id, lane_id=lane_id, available=available, updated_at=source["created_at"])
+        shared = self._register_source(source)
+        return self._repo.apply_lane(source_run_id=source["run_id"], source_event_id=run_event_id, credential_id=shared, model_id=model_id, lane_id=lane_id, available=available, updated_at=source["created_at"])
 
     def project_cooldown(
         self,
@@ -246,8 +245,8 @@ class RuntimeRepository:
             credential_id=credential_id,
             model_id=model_id,
         )
-        self._register_source(source)
-        return self._repo.apply_cooldown(source_run_id=source["run_id"], source_event_id=run_event_id, credential_id=credential_id, model_id=model_id, observed_at=source["created_at"], next_eligible_at=next_eligible_at, status=status, disabled=disabled, reason=reason, payload=payload)
+        shared = self._register_source(source)
+        return self._repo.apply_cooldown(source_run_id=source["run_id"], source_event_id=run_event_id, credential_id=shared, model_id=model_id, observed_at=source["created_at"], next_eligible_at=next_eligible_at, status=status, disabled=disabled, reason=reason, payload=payload)
 
     def project_backoff_profile(
         self,
@@ -275,20 +274,26 @@ class RuntimeRepository:
     def _replay_observation(self, row: dict[str, Any]) -> int:
         if row["event_type"] not in _PROVIDER_EVENTS:
             raise ValueError("run event is not provider-visible")
-        self._register_source(row)
+        shared = self._register_source(row)
         payload = llm_dispatches.decode_event(row, conn=self._run_conn)["payload"]
         runtime_payload = {
             key: value
             for key, value in payload.items()
             if key not in {"protocol_error_code", "response_hash"}
         }
+        control = runtime_payload.get("scheduler_control")
+        if shared != row["credential_id"] and control is not None:
+            runtime_payload["scheduler_control"] = {
+                key: ({**value, "credential_id": shared}
+                      if key in ("cooldown", "lane") and value is not None else value)
+                for key, value in control.items()}
         _, applied = self._repo.record_model_observation_status(
             source_run_id=row["run_id"], source_event_id=row["event_id"],
             logical_request_id=row["logical_request_id"],
             candidate_id=row["candidate_id"],
             provider_id=row["provider_id"],
             model_id=row["model_id"],
-            credential_id=row["credential_id"],
+            credential_id=shared,
             event_type=row["event_type"],
             payload=runtime_payload,
             created_at=row["created_at"],
@@ -314,14 +319,44 @@ class RuntimeRepository:
             raise ValueError("control projection lacks a terminal run event")
         return row
 
-    def _register_source(self, source: sqlite3.Row) -> None:
+    def _register_source(self, source: sqlite3.Row) -> str:
+        """Register the event's key and return its shared identity.
+
+        A slot's shared identity is its alias, bound to the first key seen
+        there. A key later rotated into the slot gets ``alias#fingerprint``:
+        a new run accepts it and never inherits the earlier key's controls,
+        while each identity stays immutable. Refusing a changed key on the
+        resume of the same run is the frozen Verify config's job (A7 R10).
+        """
+        alias, fingerprint = source["credential_id"], source["credential_fingerprint"]
+        shared = self._shared_id(alias, fingerprint)
+        try:
+            self._register(source, shared)
+        except ValueError:
+            # Another run bound the slot to a different key concurrently.
+            if shared != alias or self._shared_id(alias, fingerprint) == alias:
+                raise
+            shared = self._shared_id(alias, fingerprint)
+            self._register(source, shared)
+        return shared
+
+    def _register(self, source: sqlite3.Row, shared: str) -> None:
         self._repo.register_credential(
-            credential_id=source["credential_id"],
+            credential_id=shared,
             provider_id=source["provider_id"],
-            credential_alias=source["credential_id"],
+            credential_alias=shared,
             credential_fingerprint=source["credential_fingerprint"],
             created_at=source["created_at"],
         )
+
+    def _shared_id(self, alias: str, fingerprint: str | None) -> str:
+        row = self._conn.execute(
+            "SELECT credential_fingerprint FROM credentials WHERE credential_id = ?",
+            (alias,),
+        ).fetchone()
+        if row is None or row[0] == fingerprint or fingerprint is None:
+            return alias
+        return f"{alias}#{fingerprint}"
 
     @staticmethod
     def _assert_source(source: sqlite3.Row, **expected: object) -> None:
@@ -358,12 +393,7 @@ def _scheduler_control(
     payload: dict[str, Any] = {
         "source_event_id": f"{assignment.dispatch_attempt_id}:terminal",
         "cooldown": None, "lane": None, "profile": None}
-    if cause == "credential_invalid":
-        payload["cooldown"] = {
-            "credential_id": assignment.credential_alias,
-            "model_id": assignment.model, "next_eligible_at": None,
-            "status": "quarantined", "disabled": True, "reason": cause}
-    elif cause == "lane_unavailable":
+    if cause == "lane_unavailable":
         payload["lane"] = {
             "credential_id": assignment.credential_alias,
             "model_id": assignment.model, "lane_id": ":".join(

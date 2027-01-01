@@ -1,0 +1,14 @@
+{
+  "_comment": "Names of the address parameters that carry an email or a credential. Their value never appears in a report.",
+  "anywhere": [
+    "api_key", "api-key", "apikey", "access_token", "access-token", "insttoken", "token",
+    "password", "client_secret", "client-secret", "email", "mailto"
+  ],
+  "only_on_hosts": [
+    {
+      "_comment": "Google calls its credential only \"key\", a name that elsewhere is part of public links.",
+      "host": "googleapis.com",
+      "parameters": ["key"]
+    }
+  ]
+}

@@ -23,13 +23,19 @@ def replace_once(text: str, pattern: str, replacement: str) -> str:
 
 
 def main(tag: str) -> None:
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+    latest = tag == "latest"
+    if not latest and not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ValueError(f"expected a stable release tag (vMAJOR.MINOR.PATCH), got {tag!r}")
 
-    url = f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{quote(tag)}"
+    release_path = "latest" if latest else f"tags/{quote(tag)}"
+    url = f"https://api.github.com/repos/{REPOSITORY}/releases/{release_path}"
     request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "Callimachus-Snapcraft"})
     with urlopen(request, timeout=30) as response:
         release = json.load(response)
+    if latest:
+        tag = release.get("tag_name", "")
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            raise RuntimeError("the latest release has no stable version tag")
     if release.get("draft") or release.get("prerelease") or release.get("tag_name") != tag:
         raise RuntimeError("the requested tag is not a published stable release")
     assets = [asset for asset in release.get("assets", []) if asset.get("name") == ASSET_NAME]
@@ -52,5 +58,5 @@ def main(tag: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        raise SystemExit("usage: python packaging/prepare_snap_release.py vX.Y.Z")
+        raise SystemExit("usage: python packaging/prepare_snap_release.py vX.Y.Z|latest")
     main(sys.argv[1])

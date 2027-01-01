@@ -15,7 +15,7 @@ body:
     attributes:
       label: Callimachus version
       description: Enter the release version or commit SHA if running from source.
-      placeholder: e.g. v1.0.0
+      placeholder: e.g. v3.0.0
     validations:
       required: true
   - type: input
@@ -31,7 +31,7 @@ body:
     attributes:
       label: Package or installation method
       description: Enter the downloaded filename, or explain how you installed from source.
-      placeholder: e.g. Callimachus-Setup.exe, Callimachus-macos-arm64.tar.gz, or source checkout
+      placeholder: e.g. Callimachus-Setup.exe, Callimachus-macos-arm64.dmg, Callimachus-linux-x64.tar.gz, Microsoft Store, Snap, or source checkout
     validations:
       required: true
   - type: textarea

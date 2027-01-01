@@ -263,6 +263,7 @@ class HostLimiter:
         retry_after: float = 0.0,
         *,
         admission_token: int | None = None,
+        escalate_open_episode: bool = True,
     ) -> None:
         """Pause a host after a 429, escalating on a repeat within the same episode.
 
@@ -270,6 +271,12 @@ class HostLimiter:
         floor, not the whole story: a first 429 waits at least the baseline, and each
         further 429 before the host recovers doubles the previous wait up to the
         ceiling, so a host that keeps refusing is backed off instead of hammered.
+        Semantic Scholar has a lower ceiling for the waits it did not state.
+
+        A caller that holds no admission token for ``host`` (a redirect target it
+        never admitted) passes ``escalate_open_episode=False``: while the host is
+        still cooling, a further 429 only raises the server floor, like a late
+        429 from an already-admitted wave.
         """
         normalized = normalize_host(host)
         if not normalized:
@@ -280,6 +287,12 @@ class HostLimiter:
             )
             return
         floor = max(0.0, float(retry_after or 0.0))
+        from core.fetch.transport import semantic_scholar_pacing
+
+        unstated_max = (
+            semantic_scholar_pacing.UNSTATED_WAIT_MAX_SECONDS
+            if semantic_scholar_pacing.applies(normalized) else _ADAPTIVE_MAX_SECONDS
+        )
         with self._lock:
             now = self._time()
             state = self._states.get(normalized)
@@ -287,7 +300,11 @@ class HostLimiter:
                 state = _BucketState(tokens=self.rule_for(normalized).capacity, last_refill=now)
                 self._states[normalized] = state
             self._refill(state, self.rule_for(normalized), now)
-            if admission_token is not None and admission_token <= state.cooldown_admission_cutoff:
+            late_wave = (
+                admission_token is not None
+                and admission_token <= state.cooldown_admission_cutoff
+            ) or (not escalate_open_episode and now < state.cooldown_until)
+            if late_wave:
                 # A late 429 from an already-admitted wave is not a retry.  It
                 # may raise the server floor, but never starts a fresh episode.
                 if floor > state.last_applied_seconds:
@@ -296,13 +313,14 @@ class HostLimiter:
                     self._save_shared_cooldown(normalized, state, now)
                 return
             if state.in_cooldown and state.last_applied_seconds > 0.0:
-                escalated = min(state.last_applied_seconds * _ADAPTIVE_MULTIPLIER, _ADAPTIVE_MAX_SECONDS)
+                escalated = min(state.last_applied_seconds * _ADAPTIVE_MULTIPLIER, unstated_max)
                 applied = max(escalated, floor)
             else:
                 # First 429 of an episode: honour Retry-After, but never start below
                 # the wait this host taught us last time, and keep the baseline floor
                 # so an absent Retry-After still pauses.
-                applied = max(floor, state.learned_seconds) or _ADAPTIVE_BASELINE_SECONDS
+                learned = min(state.learned_seconds, unstated_max)
+                applied = max(floor, learned, _ADAPTIVE_BASELINE_SECONDS)
             applied = min(applied, _ADAPTIVE_MAX_SECONDS)
             if applied <= 0.0:
                 return
@@ -415,8 +433,12 @@ class HostLimiter:
         seconds: float = 0.0,
         *,
         admission_token: int | None = None,
+        escalate_open_episode: bool = True,
     ) -> None:
-        self.cooldown(host_for_url(url), seconds, admission_token=admission_token)
+        self.cooldown(
+            host_for_url(url), seconds, admission_token=admission_token,
+            escalate_open_episode=escalate_open_episode,
+        )
 
     def report_success_for_url(self, url: str | None) -> None:
         self.report_success(host_for_url(url))

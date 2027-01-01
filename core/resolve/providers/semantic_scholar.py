@@ -13,8 +13,13 @@ import time
 import urllib.error
 import urllib.parse
 
+from core.selected_metadata_receipt import build_selected_metadata_receipt
+
 from core.fetch.transport import host_limiter
 from core.resolve import http as resolve_http
+from ._article_search import supports_article_search as supports
+from ._batch_binding import BatchBinding
+from ._batch_diagnostics import with_batch_note
 
 NAME = "semantic_scholar_search"
 CREDENTIAL_SPECS = ({
@@ -216,15 +221,11 @@ class SemanticScholarBatchSession:
         return completed
 
     def _append_ref_mapping_once(self, entry, operation_id, ref_id) -> None:
-        if not ref_id or not operation_id:
-            return
-        with self._lock:
-            if ref_id in entry.mapped_ref_ids:
-                return
-            entry.mapped_ref_ids.add(ref_id)
         from core.resolve import transport_telemetry
 
-        transport_telemetry.append_ref_mapping(operation_id, ref_id)
+        transport_telemetry.append_ref_mapping_once(
+            self._lock, entry.mapped_ref_ids, operation_id, ref_id,
+        )
 
     def _dispatch(self, *, post_fn, normalize_doi, headers) -> None:
         active_chunk: list[_BatchEntry] = []
@@ -378,26 +379,8 @@ def new_batch_session(**kwargs) -> SemanticScholarBatchSession:
     return SemanticScholarBatchSession(**kwargs)
 
 
-class _BatchBinding:
-    def __init__(self, session): self._session, self._previous = session, None
-    def __enter__(self):
-        self._previous = getattr(_BATCH_LOCAL, "session", None)
-        _BATCH_LOCAL.session = self._session
-        return self._session
-    def __exit__(self, *_exc): _BATCH_LOCAL.session = self._previous
-
-
 def bind_batch_session(session):
-    return _BatchBinding(session)
-
-
-def supports(ref: dict) -> bool:
-    from core.resolve import service as resolve_mod
-
-    return (
-        not ref.get("url")
-        and resolve_mod._article_like_resolution_candidate(ref)
-    )
+    return BatchBinding(session, _BATCH_LOCAL)
 
 
 def _headers(resolve_mod) -> dict[str, str] | None:
@@ -440,19 +423,82 @@ def _fulltext_meta(resolve_mod, rec: dict) -> dict:
     pdf_url = pdf.get("url")
     if pdf_url:
         out_links.append({"url": pdf_url, "content_type": "pdf", "availability": pdf.get("status")})
-    if out_links:
-        return {
-            "fulltext_exists": True,
-            "oa_status": "open" if rec.get("isOpenAccess") or pdf_url else "unknown",
-            "work_type": ((rec.get("publicationTypes") or [None])[0] or "").lower() or None,
-            "fulltext_links": out_links,
-        }
-    return {
-        "fulltext_exists": "unknown",
-        "oa_status": "unknown",
-        "work_type": ((rec.get("publicationTypes") or [None])[0] or "").lower() or None,
+    publication_types = rec.get("publicationTypes") or []
+    work_type = publication_types[0].lower() if publication_types and isinstance(publication_types[0], str) else None
+    out = {
+        "fulltext_exists": True if resolve_mod._links_have_fulltext(out_links) else "unknown",
+        "oa_status": "open" if rec.get("isOpenAccess") or pdf_url else "unknown",
+        "work_type": work_type,
         "fulltext_links": out_links,
     }
+    source_authors = rec.get("authors")
+    author_array_present = isinstance(source_authors, list)
+    authors = source_authors if author_array_present else []
+    retained_source_indexes = []
+    if isinstance(authors, list):
+        records = []
+        for source_index, author in enumerate(authors):
+            name = author.get("name") if isinstance(author, dict) else author
+            if isinstance(name, str) and name.strip():
+                clean_name = " ".join(name.split())
+                records.append({"name": clean_name, "literal": clean_name})
+                retained_source_indexes.append(source_index)
+        if records:
+            out["matched_author_records"] = records
+            out["matched_authors"] = [row["name"] for row in records]
+    year = rec.get("year")
+    if isinstance(year, int) and not isinstance(year, bool):
+        out["matched_year"] = year
+    elif isinstance(year, str) and year.isdigit() and len(year) == 4:
+        out["matched_year"] = int(year)
+
+    journal = rec.get("journal") or {}
+    journal = journal if isinstance(journal, dict) else {}
+    venue = rec.get("venue") or journal.get("name") or journal.get("title")
+    if isinstance(venue, str) and venue.strip():
+        out["_library_venue"] = " ".join(venue.split())
+    for key, value in (
+        ("matched_volume", rec.get("volume") or journal.get("volume")),
+        ("matched_issue", rec.get("issue") or journal.get("issue")),
+        ("matched_page", rec.get("pages") or rec.get("pageRange") or journal.get("pages")),
+    ):
+        if isinstance(value, (str, int)) and str(value).strip():
+            out[key] = str(value).strip()
+
+    selected_doi = _doi(resolve_mod, rec)
+    title = rec.get("title")
+    title_is_receipt_value = title is None or (
+        isinstance(title, str) and bool(title.strip())
+    )
+    if selected_doi and title_is_receipt_value:
+        venue_source_field = None
+        if isinstance(venue, str) and venue.strip():
+            if rec.get("venue"):
+                venue_source_field = "venue"
+            elif journal.get("name"):
+                venue_source_field = "journal.name"
+            else:
+                venue_source_field = "journal.title"
+        venue_variants = []
+        if venue_source_field is not None:
+            venue_variants.append({
+                "metadata_field": "matched_venue",
+                "source_field": venue_source_field,
+                "value": out["_library_venue"],
+            })
+        out["selected_metadata_receipt"] = build_selected_metadata_receipt(
+            provider="semantic_scholar",
+            record_identity={"scheme": "doi", "value": selected_doi},
+            selected_title=title,
+            selected_identifiers=[{"scheme": "doi", "value": selected_doi}],
+            author_source_field="authors",
+            author_source_array_present=author_array_present,
+            author_source_item_count=(len(authors) if author_array_present else None),
+            retained_source_indexes=retained_source_indexes,
+            matched_author_records=records,
+            venue_variants=venue_variants,
+        )
+    return out
 
 
 def _enrichment_result(resolve_mod, rec: dict, *, reason=None) -> dict:
@@ -498,13 +544,6 @@ def enrich(ref: dict) -> dict | None:
             batch_note = "batch omitted declared DOI; scalar fallback"
         elif outcome == "unavailable":
             batch_note = "batch unavailable; scalar fallback"
-    def with_batch_note(result: dict) -> dict:
-        if batch_note is None:
-            return result
-        out = dict(result)
-        reason = str(out.get("reason") or "").strip()
-        out["reason"] = f"{reason}; {batch_note}" if reason else batch_note
-        return out
     params = {"fields": _BATCH_FIELDS}
     try:
         url = (
@@ -536,26 +575,26 @@ def enrich(ref: dict) -> dict | None:
             )
         rec = json.loads(body) or {}
         if not isinstance(rec, dict) or not rec:
-            return with_batch_note({
+            return with_batch_note(batch_note, {
                 "status": "unverified",
                 "via": "semantic_scholar",
                 "reason": "no match on Semantic Scholar enrichment",
             })
-        return with_batch_note(_enrichment_result(resolve_mod, rec))
+        return with_batch_note(batch_note, _enrichment_result(resolve_mod, rec))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            return with_batch_note({
+            return with_batch_note(batch_note, {
                 "status": "unverified",
                 "via": "semantic_scholar",
                 "reason": "no match on Semantic Scholar enrichment",
             })
         if exc.code == 429:
-            return with_batch_note({
+            return with_batch_note(batch_note, {
                 "status": "unresolved",
                 "via": "semantic_scholar",
                 "reason": "rate_limited (HTTP 429) - NOT fabrication",
             })
-        return with_batch_note({
+        return with_batch_note(batch_note, {
             "status": "unresolved",
             "via": "semantic_scholar",
             "reason": f"HTTP {exc.code}",
@@ -566,7 +605,7 @@ def enrich(ref: dict) -> dict | None:
     except resolve_http.SemanticScholarCooldownDeferred:
         raise
     except Exception as exc:
-        return with_batch_note({
+        return with_batch_note(batch_note, {
             "status": "unresolved",
             "via": "semantic_scholar",
             "reason": f"network: {type(exc).__name__}",

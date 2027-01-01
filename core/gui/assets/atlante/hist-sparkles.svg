@@ -1,0 +1,4 @@
+<!-- core/gui/assets/atlante/hist-sparkles.svg -->
+<!-- Copyright (C) 2026 Stefano Natangelo -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4 1.8 5.200L19 11l-5.200 1.800L12 18l-1.800-5.200L5 11l5.200-1.800zM19 3v4M17 5h4M5 17v4M3 19h4"/></svg>

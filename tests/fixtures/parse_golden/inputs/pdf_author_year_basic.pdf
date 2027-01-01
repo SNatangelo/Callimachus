@@ -13,14 +13,20 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
 endobj
 5 0 obj
-<< /Length 463 >>
+<< /Length 505 >>
 stream
 BT
 /F1 12 Tf
 72 760 Td
-(Prior work supports this conclusion \(Taylor 2017\) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.) Tj
+(Prior work supports this conclusion \(Taylor 2017\) and the surrounding paragraph) Tj
 0 -18 Td
-(More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.) Tj
+(is intentionally verbose so the generated PDF has a healthy amount of readable) Tj
+0 -18 Td
+(text.) Tj
+0 -18 Td
+(More explanatory prose follows to satisfy the extraction quality gate while) Tj
+0 -18 Td
+(keeping the case semantically simple and stable for the golden fixture.) Tj
 0 -18 Td
 () Tj
 0 -18 Td
@@ -41,5 +47,5 @@ xref
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-831
+873
 %%EOF

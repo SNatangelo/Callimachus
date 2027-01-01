@@ -12,7 +12,7 @@ import struct
 import time
 from typing import Any
 
-from .authority import AUTHORITY_PROTOCOL_VERSION, AuthorityError
+from .authority import AUTHORITY_PROTOCOL_VERSION, AuthorityError, AuthorityInterrupted, AuthorityInUse
 
 
 MAX_FRAME_BYTES = 64 * 1024 * 1024
@@ -24,6 +24,11 @@ class AuthorityUnavailable(AuthorityError):
 
 class AuthorityRejected(AuthorityError):
     pass
+
+
+_CODED_REJECTIONS = {
+    error.code: error for error in (AuthorityInUse, AuthorityInterrupted)
+}
 
 
 def _recv_exact(
@@ -120,7 +125,8 @@ class IntegrityAuthorityClient:
             raise AuthorityUnavailable("integrity authority protocol version is invalid")
         if response.get("ok") is not True:
             message = response.get("message")
-            raise AuthorityRejected(
+            error = _CODED_REJECTIONS.get(response.get("code"), AuthorityRejected)
+            raise error(
                 message if isinstance(message, str) and message else "integrity authority rejected request"
             )
         result = response.get("result")

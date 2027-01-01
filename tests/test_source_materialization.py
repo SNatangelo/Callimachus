@@ -13,6 +13,7 @@ import pytest
 
 from core.infra.db import RunRepository
 from core.infra.db import repository as db_repository
+from core.infra.db.fetch.source_text_store import dropped_source_texts
 from core.resolve import sources
 
 
@@ -34,7 +35,7 @@ def _repo(run):
 def _pending_store(run, text="body", *, flags=None):
     with mock.patch.object(sources, "_after_materialization_replace", side_effect=RuntimeError("stop")):
         with pytest.raises(RuntimeError, match="stop"):
-            sources.store_text(run, REF, "abstract", "crossref", text, source_ref="doi:10/x", extraction_flags=flags)
+            sources.store_text(run, REF, "abstract", "crossref", text, source_ref="doi:10/x", extraction_flags=flags, library_ref=REF)
 
 
 @pytest.mark.parametrize(
@@ -160,6 +161,7 @@ def test_arxiv_document_version_survives_materialization_and_manifest_roundtrip(
             sources.store_text(
                 run, REF, "fulltext", "arxiv", text,
                 source_ref="https://arxiv.org/pdf/2604.23478",
+                library_ref=REF,
             )
 
     repo = RunRepository.open(run)
@@ -236,6 +238,7 @@ def test_arxiv_latest_version_requires_exact_unversioned_id_list_observation(tmp
         source_ref="https://arxiv.org/pdf/2604.23478",
         arxiv_latest_version=4,
         arxiv_latest_observation=observation,
+        library_ref=REF,
     )
     assert entry["arxiv_version"]["latest_version"] == 4
     assert entry["arxiv_version"]["latest_observation"] == observation
@@ -254,7 +257,7 @@ def test_arxiv_latest_version_requires_exact_unversioned_id_list_observation(tmp
 def test_intent_uses_existing_empty_flag_normalization(tmp_path):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "seed")
+    sources.store_text(run, REF, "abstract", "crossref", "seed", library_ref=REF)
     for source_id, path, flags in (
         ("src-null", "sources/parsed/null.txt", None),
         ("src-empty", "sources/parsed/empty.txt", []),
@@ -290,7 +293,7 @@ def test_store_text_raises_when_its_own_intent_is_not_registered(tmp_path):
 
     with mock.patch.object(sources, "_after_materialization_replace", tamper_after_publish):
         with pytest.raises(RuntimeError, match="file_hash_mismatch"):
-            sources.store_text(run, REF, "abstract", "crossref", "body")
+            sources.store_text(run, REF, "abstract", "crossref", "body", library_ref=REF)
     repo = RunRepository.open(run)
     try:
         assert repo.list_source_texts() == []
@@ -304,8 +307,8 @@ def test_store_text_raises_when_its_own_intent_is_not_registered(tmp_path):
 def test_normal_same_tier_origin_replacement_remains_last_write_wins(tmp_path):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "first")
-    sources.store_text(run, REF, "abstract", "crossref", "second")
+    sources.store_text(run, REF, "abstract", "crossref", "first", library_ref=REF)
+    sources.store_text(run, REF, "abstract", "crossref", "second", library_ref=REF)
     repo = RunRepository.open(run)
     try:
         rows = repo.list_source_texts()
@@ -318,7 +321,7 @@ def test_normal_same_tier_origin_replacement_remains_last_write_wins(tmp_path):
 def test_replace_parse_payload_clears_materialization_history_before_references(tmp_path):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "body")
+    sources.store_text(run, REF, "abstract", "crossref", "body", library_ref=REF)
     repo = RunRepository.open(run)
     try:
         repo.replace_parse_payload(claims=[], references=[REF], citations=[])
@@ -354,7 +357,7 @@ def test_restart_clears_pending_intent_so_reconcile_cannot_restore_it(tmp_path):
 def test_reconcile_invalidates_missing_or_tampered_registered_source_once(tmp_path, replacement):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "body")
+    sources.store_text(run, REF, "abstract", "crossref", "body", library_ref=REF)
     path = tmp_path / "sources" / "parsed" / "1_abstract_crossref.txt"
     if replacement is None:
         path.unlink()
@@ -375,11 +378,48 @@ def test_reconcile_invalidates_missing_or_tampered_registered_source_once(tmp_pa
         repo.close()
 
 
+@pytest.mark.parametrize(("damage", "reason"), [
+    (None, "file_missing"), ("tampered", "file_hash_mismatch"),
+])
+def test_a_text_dropped_on_resume_is_reported_until_it_is_replaced(tmp_path, damage, reason):
+    run = str(tmp_path)
+    _repo(run).close()
+    path = tmp_path / "sources" / "parsed" / "1_abstract_crossref.txt"
+    sources.store_text(run, REF, "abstract", "crossref", "body", library_ref=REF)
+    path.unlink() if damage is None else path.write_text(damage, encoding="utf-8")
+    sources.reconcile_materialized_texts(run)
+    repo = RunRepository.open(run)
+    try:
+        assert dropped_source_texts(repo) == {REF["id"]: {"tier": "abstract", "reason": reason}}
+    finally:
+        repo.close()
+    sources.store_text(run, REF, "abstract", "crossref", "fetched again", library_ref=REF)
+    repo = RunRepository.open(run)
+    try:
+        assert dropped_source_texts(repo) == {}
+    finally:
+        repo.close()
+
+
+def test_a_dropped_full_text_is_reported_although_the_abstract_remains(tmp_path):
+    run = str(tmp_path)
+    _repo(run).close()
+    sources.store_text(run, REF, "abstract", "crossref", "body", library_ref=REF)
+    sources.store_text(run, REF, "fulltext", "unpaywall", "whole text", library_ref=REF)
+    next((tmp_path / "sources" / "parsed").glob("*fulltext*")).unlink()
+    sources.reconcile_materialized_texts(run)
+    repo = RunRepository.open(run)
+    try:
+        assert dropped_source_texts(repo)[REF["id"]]["tier"] == "fulltext"
+    finally:
+        repo.close()
+
+
 def test_reconcile_keeps_valid_current_source_and_ignores_replaced_history(tmp_path):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "first")
-    sources.store_text(run, REF, "abstract", "crossref", "second")
+    sources.store_text(run, REF, "abstract", "crossref", "first", library_ref=REF)
+    sources.store_text(run, REF, "abstract", "crossref", "second", library_ref=REF)
     assert sources.reconcile_materialized_texts(run) == 0
     repo = RunRepository.open(run)
     try:
@@ -396,7 +436,7 @@ def test_reconcile_keeps_valid_current_source_and_ignores_replaced_history(tmp_p
 def test_failed_new_intent_preserves_matching_existing_source_and_is_idempotent(tmp_path):
     run = str(tmp_path)
     _repo(run).close()
-    sources.store_text(run, REF, "abstract", "crossref", "first")
+    sources.store_text(run, REF, "abstract", "crossref", "first", library_ref=REF)
     repo = RunRepository.open(run)
     try:
         original = repo.list_source_texts()[0]
@@ -422,7 +462,7 @@ def test_two_separate_registered_source_losses_append_two_invalidations(tmp_path
     _repo(run).close()
     path = tmp_path / "sources" / "parsed" / "1_abstract_crossref.txt"
     for text in ("body", "body"):
-        sources.store_text(run, REF, "abstract", "crossref", text)
+        sources.store_text(run, REF, "abstract", "crossref", text, library_ref=REF)
         path.unlink()
         assert sources.reconcile_materialized_texts(run) == 0
         assert sources.reconcile_materialized_texts(run) == 0

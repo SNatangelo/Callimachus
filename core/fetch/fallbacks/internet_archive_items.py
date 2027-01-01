@@ -12,14 +12,12 @@ catalogue miss or transport failure as proof that the work is absent.
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 import urllib.parse
 
 from core.fetch import hosts as _hosts
 from core.fetch.refdata import _normalize_doi, _title_key
-from core.fetch.transport import host_limiter as _host_limiter
 from core.fetch.transport.http import FetchAdmissionDeferred
 from core.resolve import sources as _sources
 
@@ -123,15 +121,7 @@ def _json_response(url: str, *, fetch_url) -> dict:
     except (TypeError, ValueError):
         status = 0
     if status == 429:
-        host = _host_limiter.host_for_url(url)
-        until = _hosts._shared_host_limiter().cooldown_until(host)
-        if (
-            isinstance(until, bool)
-            or not isinstance(until, (int, float))
-            or not math.isfinite(until)
-            or until <= 0
-        ):
-            raise RuntimeError("Internet Archive HTTP 429 did not produce a finite host cooldown")
+        host, until = _hosts.answered_429_cooldown(url, result)
         deferred = FetchAdmissionDeferred(host, max(0.0, until - time.monotonic()))
         deferred.reason_code = "rate_limit_response"
         deferred.url = url

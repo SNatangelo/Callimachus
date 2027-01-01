@@ -160,12 +160,24 @@ def _load_themes(
     return dict(sorted(themes.items()))
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # A key defined twice would silently keep only its last text.
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise AssetValidationError(f"duplicate key {key!r}")
+        seen[key] = value
+    return seen
+
+
 def _read_json(path: Path, label: str) -> dict[str, Any]:
     try:
         with path.open(encoding="utf-8") as stream:
-            value = json.load(stream)
+            value = json.load(stream, object_pairs_hook=_unique_keys)
     except (OSError, json.JSONDecodeError) as exc:
         raise AssetValidationError(f"cannot read {label}: {path.name}") from exc
+    except AssetValidationError as exc:
+        raise AssetValidationError(f"{label} {path.name}: {exc}") from exc
     if not isinstance(value, dict):
         raise AssetValidationError(f"{label} must be a JSON object")
     return value

@@ -1,23 +1,26 @@
 {
   "status": "candidate; requires native build and package qualification",
   "qt": {
-    "version": "6.12.0",
-    "url": "https://download.qt.io/archive/qt/6.12/6.12.0/single/qt-everywhere-src-6.12.0.tar.xz",
-    "checksum_url": "https://download.qt.io/archive/qt/6.12/6.12.0/single/qt-everywhere-src-6.12.0.tar.xz.sha256",
-    "sha256": "98ff4f44bac6ec3e1e62ee2a4316ae0e3d15badb015d753cc0268a20db52f165"
+    "version": "6.12.1",
+    "url": "https://download.qt.io/archive/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz",
+    "checksum_url": "https://download.qt.io/archive/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz.sha256",
+    "sha256": "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f",
+    "size_bytes": 444372928
   },
   "pyside": {
-    "version": "6.12.0",
-    "url": "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz",
-    "checksum_url": "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz.sha256",
-    "sha256": "099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751"
+    "version": "6.12.1",
+    "url": "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz",
+    "checksum_url": "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz.sha256",
+    "sha256": "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300",
+    "size_bytes": 18260624
   },
   "qtwebengine_pdf": {
-    "version": "6.140.0",
-    "url": "https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6120/61400/src_doc_examples/extensions.qtwebengine.6120.61400.src/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz",
-    "checksum_url": "https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6120/61400/src_doc_examples/extensions.qtwebengine.6120.61400.src/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz.sha1",
-    "sha1": "0c0fddbfb4daf3da64d9c323ff1d81db53152901",
-    "sha256": "141e9b230e5ec9ee65a7357ca4b87d702e4badc515289eeade1047a788bb96e7",
+    "version": "6.140.1",
+    "url": "https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6121/61401/src_doc_examples/extensions.qtwebengine.6121.61401.src/6.12.1-0-202612090532qtwebengine-everywhere-src-6.140.1.tar.xz",
+    "checksum_url": "https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6121/61401/src_doc_examples/extensions.qtwebengine.6121.61401.src/6.12.1-0-202612090532qtwebengine-everywhere-src-6.140.1.tar.xz.sha1",
+    "sha1": "3b3edd7a6deb204e637a8f4d3d39120055a25a13",
+    "sha256": "1ddde61ceee587b40f309f85ca36d4c5171a5bc1a2085bcaffdcfb390dd736ef",
+    "size_bytes": 587544704,
     "sha256_provenance": "computed after matching Qt published SHA-1; not a separately published upstream SHA-256"
   }
 }

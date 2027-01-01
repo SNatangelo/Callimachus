@@ -1,0 +1,16 @@
+Systemic therapy of non-small-cell lung cancer: a short review
+
+This short review summarises the evidence that currently guides the management of lung cancer. Lung cancer remains the leading cause of cancer death in both sexes worldwide [1]. The molecular biology of non-small-cell lung cancer is increasingly well understood [2].
+
+Pembrolizumab improved survival compared with chemotherapy in tumours expressing PD-L1 [3]. The addition of pembrolizumab to chemotherapy prolonged overall survival [4]. Osimertinib is the preferred first-line treatment of EGFR-mutated disease [5].
+
+Alectinib proved superior to crizotinib as first-line therapy of ALK-rearranged tumours [6].
+
+References
+
+1 Siegel RL, Miller KD, Wagle NS, Jemal A. Cancer statistics, 2023. CA Cancer J Clin. 2023;73(1):17-48. doi:10.3322/caac.21763
+2 Herbst RS, Morgensztern D, Boshoff C. The biology and management of non-small cell lung cancer. Nature. 2018;553(7689):446-454. doi:10.1038/nature25183
+3 Reck M, Rodriguez-Abreu D, Robinson AG, et al. Pembrolizumab versus chemotherapy for PD-L1-positive non-small-cell lung cancer. N Engl J Med. 2016;375(19):1823-1833. doi:10.1056/NEJMoa1606774
+4 Gandhi L, Rodriguez-Abreu D, Gadgeel S, et al. Pembrolizumab plus chemotherapy in metastatic non-small-cell lung cancer. N Engl J Med. 2018;378(22):2078-2092. doi:10.1056/NEJMoa1801005
+5 Soria JC, Ohe Y, Vansteenkiste J, et al. Osimertinib in untreated EGFR-mutated advanced non-small-cell lung cancer. N Engl J Med. 2018;378(2):113-125. doi:10.1056/NEJMoa1713137
+6 Peters S, Camidge DR, Shaw AT, et al. Alectinib versus crizotinib in untreated ALK-positive non-small-cell lung cancer. N Engl J Med. 2017;377(9):829-838. doi:10.1056/NEJMoa1704795

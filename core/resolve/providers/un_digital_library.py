@@ -30,6 +30,7 @@ try:
     from core.resolve import http as _http
 except ImportError:  # direct execution
     from resolve import http as _http
+from ..word_lists import any_of, word_list
 
 NAME = "un_digital_library"
 RESOLVE_NAME = "un_digital_library"
@@ -55,7 +56,7 @@ _CLIENT_UA = "Python-urllib/3.11"
 # match would stop at "A/HRC/47" — a whole session, 50 documents, none of them
 # the one cited. The whitespace is stripped back out before use.
 _UN_SYMBOL_RE = re.compile(
-    r"\b(?:A|E|S|ST|DP|TD|CCPR|CEDAW|CRC|CAT|CERD|CMW|CRPD|HRI|FCCC|UNEP)"
+    rf"\b(?:{any_of(word_list('venue_words', 'un_bodies'))})"
     r"(?:\s*/\s*[A-Za-z0-9][A-Za-z0-9.\-]*){2,}")
 
 

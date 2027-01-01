@@ -18,9 +18,9 @@ from core.app.settings.backup import transfer_settings
 
 
 _BACKEND_MODULES = {
-    "Windows": ("keyring.backends.Windows", "WinVaultKeyring"),
-    "Darwin": ("keyring.backends.macOS", "Keyring"),
-    "Linux": ("keyring.backends.SecretService", "Keyring"),
+    "Windows": "core.infra.platforms.credentials.windows",
+    "Darwin": "core.infra.platforms.credentials.macos.backend",
+    "Linux": "core.infra.platforms.credentials.linux",
 }
 
 
@@ -45,12 +45,12 @@ def _fake_vault(monkeypatch, system="Windows", *, failure=None, reads=None):
         def delete_password(self, service, username):
             values.pop((service, username), None)
 
-    module_name, class_name = _BACKEND_MODULES[system]
+    module_name = _BACKEND_MODULES[system]
 
     def import_module(name):
         if name != module_name:
             raise ImportError(name)
-        return SimpleNamespace(**{class_name: FakeBackend})
+        return SimpleNamespace(create_backend=FakeBackend)
 
     monkeypatch.setattr(credential_store, "platform", SimpleNamespace(system=lambda: system))
     monkeypatch.setattr(
@@ -59,9 +59,9 @@ def _fake_vault(monkeypatch, system="Windows", *, failure=None, reads=None):
         SimpleNamespace(import_module=import_module),
     )
     if system == "Darwin":
-        from core.app.settings import macos_keychain
+        from core.infra.platforms.credentials.macos import keychain as macos_keychain
         from contextlib import nullcontext
-        from core.app.settings import macos_vault
+        from core.app.settings.platforms.macos import vault as macos_vault
         monkeypatch.setattr(macos_keychain, "read_without_ui", FakeBackend().get_password)
         def read_item(service, account, *, interactive=False, reference=None):
             value=FakeBackend().get_password(service,account)
@@ -95,6 +95,11 @@ def _frozen(monkeypatch, bundle: Path, data: Path) -> None:
     monkeypatch.setattr(runtime_paths, "is_frozen", lambda: True)
     monkeypatch.setattr(runtime_paths, "resource_root", lambda: bundle)
     monkeypatch.setattr(desktop, "is_frozen", lambda: True)
+    # Remove only values that still match dotenv's recorded contribution.
+    # A changed or untracked value is a genuine process override.
+    for name, loaded_value in runtime_paths._LOADED_ENV_VALUES.items():
+        if os.environ.get(name) == loaded_value:
+            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CALLIMACHUS_DATA_DIR", str(data))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("CITATION_VERIFIER_SIGNING_KEY", raising=False)
@@ -263,7 +268,21 @@ def test_frozen_desktop_startup_reuses_vault_snapshot_only_during_construction(
 
     bundle = tmp_path / "bundle"
     data = tmp_path / "data"
+    # Model dotenv contamination before this frozen startup boundary.
+    monkeypatch.setenv("OLLAMA_MODEL", "synthetic-startup-model")
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+    monkeypatch.setenv("CALLIMACHUS_TEST_TRACKED_OVERRIDE", "dotenv-value")
+    monkeypatch.setenv("CALLIMACHUS_TEST_UNTRACKED", "untracked-value")
+    loaded_values = dict(runtime_paths._LOADED_ENV_VALUES)
+    loaded_values.update({
+        "OLLAMA_MODEL": "synthetic-startup-model",
+        "CALLIMACHUS_TEST_TRACKED_OVERRIDE": "dotenv-value",
+    })
+    monkeypatch.setattr(runtime_paths, "_LOADED_ENV_VALUES", loaded_values)
+    monkeypatch.setenv("CALLIMACHUS_TEST_TRACKED_OVERRIDE", "process-value")
     _frozen(monkeypatch, bundle, data)
+    assert os.environ["CALLIMACHUS_TEST_TRACKED_OVERRIDE"] == "process-value"
+    assert os.environ["CALLIMACHUS_TEST_UNTRACKED"] == "untracked-value"
     (bundle / "settings.defaults").write_text(
         "OPENAI_API_KEY=\n"
         "ANTHROPIC_API_KEY=\n"
@@ -657,12 +676,12 @@ def test_frozen_signing_key_generator_saves_inline_key_to_vault(
         def delete_password(self, service, username):
             vault.pop((service, username), None)
 
-    module_name, class_name = _BACKEND_MODULES["Windows"]
+    module_name = _BACKEND_MODULES["Windows"]
 
     def write_failing_import(name):
         if name != module_name:
             raise ImportError(name)
-        return SimpleNamespace(**{class_name: WriteFailingBackend})
+        return SimpleNamespace(create_backend=WriteFailingBackend)
 
     monkeypatch.setattr(
         credential_store, "importlib",

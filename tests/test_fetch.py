@@ -3,15 +3,11 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 """Fetch, source provenance, and retrieval pipeline tests."""
+
 from tests._bootstrap import *  # noqa: F401,F403
 import gzip
 import zlib
-from pathlib import Path
 from unittest import mock
-from core.fetch.queue import _ocr_backends_available, _suspicious_text_identity_fail
-
-
-
 
 
 class TestContentEncodingDecode(unittest.TestCase):
@@ -215,14 +211,9 @@ class TestContentEncodingDecode(unittest.TestCase):
                     handled["attempt"]["reason_code"],
                     "content_encoding_decode_failed",
                 )
-                self.assertEqual(handled["attempt"]["content_encoding"], "br")
+                self.assertNotIn("content_encoding", handled["attempt"])
                 self.assertEqual(failures[0]["reason_code"], "content_encoding_decode_failed")
                 self.assertEqual(failures[0]["content_encoding"], "br")
-
-
-
-
-
 
 class TestSourcesProvenance(unittest.TestCase):
     REF = {"id": "ref-1", "ref_number": 1, "doi": "10.1000/abcd.1234", "pmid": None,
@@ -385,9 +376,9 @@ class TestSourcesProvenance(unittest.TestCase):
     def test_store_and_best_for(self):
         with tempfile.TemporaryDirectory() as run:
             sources.store_text(run, self.REF, "abstract", "crossref", "an abstract",
-                               mapping="web", signal="tokens", score=0.4)
+                               mapping="web", signal="tokens", score=0.4, library_ref=self.REF)
             sources.store_text(run, self.REF, "fulltext", "user", "the full text",
-                               mapping="deterministic", signal="doi", score=1.0)
+                               mapping="deterministic", signal="doi", score=1.0, library_ref=self.REF)
             man = sources.load_manifest(run)
             self.assertEqual(len(man["entries"]), 2)
             best = sources.best_for(man, "ref-1")
@@ -396,8 +387,8 @@ class TestSourcesProvenance(unittest.TestCase):
 
     def test_dedup_same_tier_origin(self):
         with tempfile.TemporaryDirectory() as run:
-            sources.store_text(run, self.REF, "fulltext", "user", "v1")
-            sources.store_text(run, self.REF, "fulltext", "user", "v2")
+            sources.store_text(run, self.REF, "fulltext", "user", "v1", library_ref=self.REF)
+            sources.store_text(run, self.REF, "fulltext", "user", "v2", library_ref=self.REF)
             man = sources.load_manifest(run)
             self.assertEqual(len(man["entries"]), 1)          # last write wins
             stored = os.path.join(run, "sources", man["entries"][0]["stored_as"])
@@ -434,7 +425,8 @@ class TestSourcesProvenance(unittest.TestCase):
 
             def write_one(ref):
                 return sources.store_text(
-                    run, ref, "fulltext", "user", f"text for {ref['id']}"
+                    run, ref, "fulltext", "user", f"text for {ref['id']}",
+                    library_ref=ref,
                 )
 
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -478,14 +470,49 @@ class TestContentVersion(unittest.TestCase):
         self.assertEqual(sources.content_version_for("https://repo.edu/x.pdf", "preprint"),
                          "preprint")
 
+    def test_content_version_for_preserves_unknown_provider_version(self):
+        self.assertEqual(
+            sources.normalize_content_version("accepted_manuscript"), "accepted_manuscript"
+        )
+        self.assertEqual(sources.normalize_content_version("futureVersion"), "unknown")
+        self.assertEqual(
+            sources.content_version_for("https://repo.edu/x.pdf", "futureVersion"),
+            "unknown",
+        )
+        self.assertEqual(
+            sources.content_version_for("https://repo.edu/x.pdf", "unknown"),
+            "unknown",
+        )
+        self.assertEqual(
+            sources.content_version_for("https://arxiv.org/pdf/2305.1.pdf", "unknown"),
+            "unknown",
+        )
+
     def test_store_text_records_preprint_and_synthesises_note(self):
         with tempfile.TemporaryDirectory() as run:
             entry = sources.store_text(run, self.REF, "fulltext", "openalex", "the text",
-                                       content_version="preprint")
+                                       content_version="preprint", library_ref=self.REF)
             self.assertEqual(entry["content_version"], "preprint")
             self.assertIn("version of record", entry["identity_note"])
             man = sources.load_manifest(run)
             self.assertEqual(man["entries"][0]["content_version"], "preprint")
+
+    def test_store_text_persists_unknown_source_version_with_note(self):
+        with tempfile.TemporaryDirectory() as run:
+            entry = sources.store_text(
+                run,
+                self.REF,
+                "fulltext",
+                "openalex",
+                "the text",
+                content_version="unknown",
+                library_ref=self.REF,
+            )
+            self.assertEqual(entry["content_version"], "unknown")
+            self.assertIn("source version could not be determined", entry["identity_note"])
+            self.assertIn("provisional", entry["identity_note"])
+            man = sources.load_manifest(run)
+            self.assertEqual(man["entries"][0]["content_version"], "unknown")
 
     def test_infer_provenance_relation_marks_official_citation_path_copy(self):
         ref = dict(
@@ -518,6 +545,7 @@ class TestContentVersion(unittest.TestCase):
                 "the text",
                 content_version="preprint",
                 provenance_relation=sources.OFFICIALLY_SURFACED_COPY,
+                library_ref=self.REF,
             )
             self.assertEqual(entry["content_version"], "preprint")
             self.assertEqual(
@@ -534,7 +562,7 @@ class TestContentVersion(unittest.TestCase):
     def test_store_text_published_leaves_no_version_marker(self):
         with tempfile.TemporaryDirectory() as run:
             entry = sources.store_text(run, self.REF, "fulltext", "openalex", "the text",
-                                       content_version="published")
+                                       content_version="published", library_ref=self.REF)
             self.assertNotIn("content_version", entry)
 
     def test_openalex_candidate_items_carry_submitted_version(self):
@@ -687,6 +715,10 @@ class TestContentVersion(unittest.TestCase):
         self.assertTrue(sources.ref_is_preprint({"doi": "10.1101/833400"}))
         self.assertTrue(sources.ref_is_preprint({"doi": "10.48550/arXiv.2305.03589"}))
         self.assertTrue(sources.ref_is_preprint({"doi": "10.2139/ssrn.123456"}))
+        # since December 2025 openRxiv registers new preprints under its own prefix
+        self.assertTrue(sources.ref_is_preprint({"doi": "10.64898/2026.04.12.718026"}))
+        self.assertTrue(sources.ref_is_preprint({"doi": "https://doi.org/10.64898/2026.07.12.26357877"}))
+        self.assertFalse(sources.ref_is_preprint({"doi": "10.64898/report.7"}))
         # 10.1101 shared with Cold Spring Harbor journals: a journal DOI is NOT a preprint
         self.assertFalse(sources.ref_is_preprint({"doi": "10.1101/gad.123456"}))
         self.assertFalse(sources.ref_is_preprint({"doi": "10.1038/s41586-020-2286-9"}))
@@ -1931,31 +1963,3 @@ class TestContentVersion(unittest.TestCase):
             self.assertNotEqual(result["status"], "stored")
             self.assertNotEqual(result.get("reason_code"), "cited_url_route_mismatch")
             self.assertEqual(sources.load_manifest(run).get("entries"), [])
-
-
-
-
-
-
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# Tests: fetch.py  (no network â€” mock _get / Unpaywall / pdf.extract)
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-
-
-
-
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# Tests: resolve.py â€” OpenLibrary book resolver
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-# Tests: parse_manuscript stop on bibliography-only (no claims)
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-
-

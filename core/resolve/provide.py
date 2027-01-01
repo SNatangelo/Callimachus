@@ -40,6 +40,8 @@ from core.invocation import run_command
 
 try:
     from core.fetch.storage import content_store
+    from core.fetch.storage.content_store_library import LibraryIdentityConflict
+    from core.fetch.storage.fetch_library import _library_ref_for_resolution, library_resolution
     from core.fetch.extraction import fetch_html
     from core.parse import extract as extract_mod
     from . import sources
@@ -112,6 +114,37 @@ def _ref_by_id(refs, ref_id):
     return next((r for r in refs if r["id"] == ref_id), None)
 
 
+def _resolve_payloads(run: str) -> dict:
+    """The run's persisted resolve results by reference id (fail closed without a database)."""
+    repo = _repo_open_readonly(run)
+    if repo is None:
+        raise SystemExit(f"provide requires a DB-backed run: no sqlite run database found in {run}")
+    try:
+        return repo.resolve_payload_map()
+    finally:
+        repo.close()
+
+
+def _archive_original(run: str, path: str, ref: dict, library_ref: dict,
+                      file_format: str) -> tuple[dict | None, dict]:
+    """Move the user's original into the Library: (archived item, store_text arguments).
+
+    The Library is a side effect of the mapping the user confirmed: when it
+    refuses the work for an identity conflict, the text stays in this run and
+    its row records why.
+    """
+    try:
+        archived = content_store.archive_user_original(
+            run, path, ref=library_ref, supplied_via=f"user_{file_format}",
+            file_format=file_format, move=True,
+        )
+    except LibraryIdentityConflict as exc:
+        print(f"Library write refused for {ref.get('id')}: {exc}; the file is used "
+              "in this run only", file=sys.stderr)
+        return None, {"record_in_library": False, "library_skip_reason": "identity_conflict"}
+    return archived, {"library_item_id": (archived or {}).get("library_item_id")}
+
+
 def _ingest_identity_refs(run: str, refs: list[dict]) -> list[dict]:
     """Overlay resolver-validated identity onto parsed bibliography entries."""
     repo = _repo_open_readonly(run)
@@ -152,7 +185,10 @@ def cmd_ingest(args):
                                     **({"reason": "top_score_tie"} if top_tie else {})})
                     continue
                 score, signal, failure, ref = choices[0]
-                results.append(user_sources.ingest_file(args.run, ref, p, tier="abstract"))
+                results.append(user_sources.ingest_file(
+                    args.run, ref, p, tier="abstract",
+                    resolve_result=_resolve_payloads(args.run).get(ref.get("id")),
+                ))
         out = {"results": results, "tier": args.tier, "auto_threshold": args.auto_threshold}
         repo = _repo_open(args.run)
         if repo:
@@ -180,7 +216,7 @@ def cmd_ingest(args):
             # Unreadable (e.g. scan without OCR). KEEP the file and queue it for OCR;
             # it cannot be associated to a reference yet (association needs the text).
             kept = sources.park_unreadable(
-                args.run, None, p, origin="user",
+                args.run, None, p, origin="user", supplied_by="user",
                 reason=f"unreadable on ingest: {type(e).__name__}: {e}", move=False)
             unreadable.append({"file": p, "kept_as": kept,
                                "error": f"{type(e).__name__}: {e}",
@@ -236,24 +272,21 @@ def cmd_ingest(args):
     scored.sort(key=lambda x: -x[0])
     taken_ref, taken_file = set(), set()
     mapped, review = [], list(landing_review)
+    payloads = _resolve_payloads(args.run)
     for score, sig, p, r, text, fmt in scored:
         if score >= args.auto_threshold and r["id"] not in taken_ref and p not in taken_file:
+            # Declared identifiers nothing verified must not become Library aliases.
+            library_ref = _library_ref_for_resolution(
+                r, library_resolution(args.run, r["id"], payloads.get(r["id"])))
             # Keep the raw original in sources/provided/ (audit), store the parsed text.
             provided = sources.store_provided_raw(args.run, p, ref=r)
-            archived = content_store.archive_user_original(
-                args.run,
-                p,
-                ref=r,
-                supplied_via=f"user_{fmt}",
-                file_format=fmt,
-                move=True,
-            )
+            archived, library_row = _archive_original(args.run, p, r, library_ref, fmt)
             entry = sources.store_text(args.run, r, "fulltext", "user", text,
                                        source_ref=provided or os.path.abspath(p),
                                        mapping="deterministic", signal=sig, score=score,
                                        supplied_by="user", supplied_via=f"user_{fmt}",
                                        file_format=fmt,
-                                       library_item_id=(archived or {}).get("library_item_id"))
+                                       library_ref=library_ref, **library_row)
             mapped.append({"file": p, "ref_number": r["ref_number"],
                            "ref_id": r["id"], "signal": sig, "score": score,
                            "stored_as": entry["stored_as"], "provided_as": provided,
@@ -292,8 +325,10 @@ def cmd_map(args):
                 f"unsupported abstract input format {ext or '<none>'}; "
                 "expected .html, .htm, .txt, .md, or .markdown"
             )
+        resolve_result = _resolve_payloads(args.run).get(ref.get("id"))
         ref = _ingest_identity_refs(args.run, [ref])[0]
-        result = user_sources.ingest_file(args.run, ref, args.file, tier="abstract")
+        result = user_sources.ingest_file(
+            args.run, ref, args.file, tier="abstract", resolve_result=resolve_result)
         print(json.dumps({**result, "ref_number": ref["ref_number"]}, ensure_ascii=False))
         return
     try:
@@ -304,6 +339,7 @@ def cmd_map(args):
         # resulting .txt to the same ref and it will corroborate normally.
         kept = sources.park_unreadable(
             args.run, ref, args.file, origin=args.origin,
+            supplied_by="user" if args.origin in ("user", "ocr") else "script",
             reason=f"unreadable on map: {type(e).__name__}: {e}", move=False)
         print(json.dumps({
             "ok": False, "reason": "unreadable_pdf",
@@ -353,35 +389,66 @@ def cmd_map(args):
     # origin 'ocr' = the .txt produced from a parked scan: store the parsed text, then
     # retire the queued PDF (delete it, mark the queue entry done). Any other origin is
     # a user-supplied original → keep the raw in sources/provided/ for audit.
+    # Declared identifiers nothing verified must not become Library aliases.
+    library_ref = _library_ref_for_resolution(
+        ref, library_resolution(args.run, ref["id"], _resolve_payloads(args.run).get(ref["id"])))
+    supplied_by = "user" if args.origin == "user" else "script"
+    supplied_via = f"user_{_fmt}"
     if args.origin == "ocr":
+        supplied_by, supplied_via = _parked_scan_provenance(args.run, ref)
         provided, retired = None, sources.resolve_unreadable(
             args.run, ref_id=ref["id"], method="ocr")
-        archived = None
+        library_row = {}
     else:
         provided, retired = sources.store_provided_raw(
             args.run, args.file, ref=ref), False
-        archived = content_store.archive_user_original(
-            args.run,
-            args.file,
-            ref=ref,
-            supplied_via=f"user_{_fmt}",
-            file_format=_fmt,
-            move=True,
-        )
+        _archived, library_row = _archive_original(args.run, args.file, ref, library_ref, _fmt)
     entry = sources.store_text(args.run, ref, args.tier, args.origin, text,
                                source_ref=provided or os.path.abspath(args.file),
                                mapping=mapping, signal=sig, score=score,
                                identity_status=identity_status,
                                identity_note=identity_note,
-                               supplied_by="user" if args.origin in ("user", "ocr") else "script",
-                               supplied_via="user_ocr" if args.origin == "ocr" else f"user_{_fmt}",
+                               supplied_by=supplied_by,
+                               supplied_via=supplied_via,
                                file_format=_fmt,
-                               library_item_id=(archived or {}).get("library_item_id"))
+                               library_ref=library_ref, **library_row)
     print(json.dumps({"ok": True, "ref_number": ref["ref_number"],
                       "stored_as": entry["stored_as"], "mapping": mapping,
                       "provided_as": provided, "ocr_queue_retired": retired,
                       "signal": sig, "score": score,
                       "identity_status": identity_status}, ensure_ascii=False))
+
+
+def _parked_scan_provenance(run: str, ref: dict) -> tuple[str, str]:
+    """(supplied_by, supplied_via) for the OCR text of the scan parked for ``ref``.
+
+    The supplier is the one recorded when the scan was parked, never assumed:
+    the operator's own file ("user") stays an operator text, anything else a
+    supplier names is tool-fetched, and an entry that recorded none is unknown
+    (same classification as the automatic OCR path).  No parked scan, no text.
+    """
+    pending = [
+        entry for entry in sources.load_unreadable(run).get("entries", [])
+        if entry.get("ref_id") == ref["id"] and entry.get("ocr_status") != "done"
+    ]
+    if not pending:
+        raise SystemExit(json.dumps({
+            "ok": False, "reason": "no_parked_scan",
+            "ref_number": ref["ref_number"],
+            "hint": "no scan is parked for this reference, so the OCR text has no "
+                    "recorded supplier; map the scanned PDF to this reference first "
+                    "(provide map) or use --origin user for text you supply yourself"},
+            ensure_ascii=False))
+    kinds = {
+        "operator" if entry.get("supplied_by") == "user"
+        else "tool" if str(entry.get("supplied_by") or "").strip()
+        else "unknown"
+        for entry in pending
+    }
+    if kinds == {"operator"}:
+        return "user", "user_ocr"
+    scan_source = "tool" if "tool" in kinds else "unknown"
+    return "ocr", f"ocr_queue:{scan_source}:{pending[0].get('kept_as') or ''}"
 
 
 def cmd_record(args):
@@ -403,7 +470,11 @@ def cmd_record(args):
                                identity_status=identity_status,
                                identity_note=identity_note,
                                supplied_by="script",
-                               supplied_via=f"{args.origin}_{args.tier}")
+                               supplied_via=f"{args.origin}_{args.tier}",
+                               library_ref=_library_ref_for_resolution(
+                                   ref, library_resolution(
+                                       args.run, ref["id"],
+                                       _resolve_payloads(args.run).get(ref["id"]))))
     print(json.dumps({"ok": True, "ref_number": ref["ref_number"],
                       "tier": args.tier, "origin": args.origin,
                       "stored_as": entry["stored_as"], "signal": sig,

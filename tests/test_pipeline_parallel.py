@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 
 from tests._bootstrap import *  # noqa: F401,F403
 from core.fetch import service as fetch_mod
@@ -86,6 +87,35 @@ class _FakeResp:
 
 
 class PipelineParallelTests(unittest.TestCase):
+    def setUp(self):
+        # The run fixture declares only these synthetic DOIs. The authority-first
+        # preflight needs deterministic Handle/RA responses before the tests reach
+        # their mocked resolver or cooldown paths; leave every other URL on the
+        # existing transport so unrelated requests are not silently fabricated.
+        real_get = resolve_mod._get
+        declared_dois = {f"10.1000/example-{idx}" for idx in range(1, 5)}
+
+        def seeded_doi_authority_get(url, *args, **kwargs):
+            value = str(url)
+            handle_prefix = "https://doi.org/api/handles/"
+            agency_prefix = "https://doi.org/doiRA/"
+            for prefix, response in (
+                (handle_prefix, lambda doi: {"responseCode": 1, "handle": doi}),
+                (agency_prefix, lambda doi: [{"DOI": doi, "RA": "Crossref"}]),
+            ):
+                if value.startswith(prefix):
+                    doi = value.removeprefix(prefix)
+                    if doi in declared_dois:
+                        return 200, json.dumps(response(doi))
+                    break
+            return real_get(url, *args, **kwargs)
+
+        self._doi_authority_patch = mock.patch.object(
+            resolve_mod, "_get", side_effect=seeded_doi_authority_get,
+        )
+        self._doi_authority_patch.start()
+        self.addCleanup(self._doi_authority_patch.stop)
+
     def test_provider_cooldown_preflight_has_no_physical_429(self):
         deferred = http_mod.ProviderCooldownDeferred(not_before=10, provider="p")
         self.assertEqual(deferred.physical_429_count, 0)
@@ -447,7 +477,7 @@ class PipelineParallelTests(unittest.TestCase):
                 kind="discovery_fallback",
                 tasks=[(
                     http_mod.ProviderCooldownDeferred(
-                        not_before=0, provider="semantic_scholar", physical_429_count=3,
+                        not_before=0, provider="semantic_scholar", physical_429_count=8,
                     ),
                     cooling,
                 )],
@@ -582,7 +612,7 @@ class PipelineParallelTests(unittest.TestCase):
                 ref = repo.effective_parse_payload()["references"][0]
             finally:
                 repo.close()
-            module = mock.Mock(NAME="p")
+            module = SimpleNamespace(NAME="p", RESOLVE_NAME="p")
             work = resolve_mod.ProviderDeferredWork(
                 kind="enrichment_provider",
                 tasks=[(http_mod.ProviderCooldownDeferred(
@@ -597,7 +627,7 @@ class PipelineParallelTests(unittest.TestCase):
             )
             resumes = []
             exhausted_resolution = current_resolution(ref, {
-                "status": "resolved", "via": "doi", "doi": "10.1000/test",
+                "status": "resolved", "via": "doi",
                 "reason": "rate_limit_exhausted: provider returned more than two retry HTTP 429 responses",
                 "attempts": [{
                     "status": "unverified", "via": "p",
@@ -665,6 +695,409 @@ class PipelineParallelTests(unittest.TestCase):
         sleep.assert_not_called()
         self.assertIn("rate_limit_exhausted", persisted.reason)
         self.assertEqual(persisted.attempts[-1]["error_type"], "rate_limit")
+
+    def test_fresh_post_expiry_work_gets_one_shared_recovery_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                refs = repo.effective_parse_payload()["references"][:2]
+            finally:
+                repo.close()
+            module = SimpleNamespace(NAME="p", RESOLVE_NAME="p")
+            work_queue = resolve_mod.ProviderDeferredWork(
+                kind="discovery_provider",
+                tasks=[(http_mod.ProviderCooldownDeferred(
+                    not_before=620, provider="p", physical_429_count=2,
+                    physical_429_tokens=(object(), object()),
+                ), module)],
+                state={"ref": refs[1], "result": None, "attempts": [], "discovery_only": True},
+            )
+            works = {
+                refs[0]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(
+                        not_before=5000, provider="p", physical_429_count=3,
+                        physical_429_tokens=(object(), object(), object()),
+                    ), module)],
+                    state={"ref": refs[0], "result": None, "attempts": [], "discovery_only": True},
+                ),
+                refs[1]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(
+                        not_before=610, provider="p",
+                    ), module)],
+                    state={"ref": refs[1], "result": None, "attempts": [], "discovery_only": True},
+                ),
+            }
+            clock, sleeps, resumed, requests = [0.0], [], [], []
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                clock[0] += seconds
+
+            def discover(_run, ref, **_kwargs):
+                if ref["id"] == refs[1]["id"]:
+                    # This is fresh work arriving after the original 600s episode.
+                    clock[0] = 601.0
+                return works[ref["id"]]
+
+            def discover_provider(_ref):
+                resumed.append(("p", clock[0]))
+                status, _body = http_mod._get(
+                    f"https://api.example.test/recovery/{refs[1]['id']}"
+                )
+                self.assertEqual(status, 200)
+                return {"status": "unverified", "via": "p", "reason": "no match"}
+
+            module.supports = lambda _ref: True
+            module.discover = discover_provider
+
+            def pipeline(_st, _run, ref, _context, *, semantic_scholar_deferred=None, **_kwargs):
+                if semantic_scholar_deferred is not None:
+                    resumed.append(("work", clock[0]))
+                    replacement = resolve_mod.ProviderDeferredWork(
+                        kind="discovery_provider",
+                        tasks=[(http_mod.ProviderCooldownDeferred(
+                            not_before=700, provider="p", physical_429_count=1,
+                            physical_429_tokens=(object(),),
+                        ), module)],
+                        state=semantic_scholar_deferred.state,
+                    )
+                    return {"_semantic_scholar_deferred": replacement}
+                if ref["id"] == refs[1]["id"] and semantic_scholar_deferred is None:
+                    return {"_semantic_scholar_deferred": work_queue}
+                return {}
+
+            limiter = host_limiter.HostLimiter(
+                rules={"api.example.test": host_limiter.HostRate.per_second(1000.0)},
+                default_rate=host_limiter.HostRate.per_second(1000.0),
+                time_fn=lambda: clock[0], sleep_fn=sleep,
+            )
+            def open_request(req, timeout=None):
+                requests.append((req.full_url, clock[0]))
+                response = mock.Mock()
+                response.status = 200
+                response.headers = {"Content-Type": "application/json"}
+                response.geturl.return_value = req.full_url
+                response.__enter__ = lambda _self=None: response
+                response.__exit__ = lambda *_args: False
+                chunks = [b"{}", b""]
+                response.read.side_effect = lambda _size=-1: chunks.pop(0)
+                # The deadline read uses the instance's read1 when it has one, as
+                # real responses do (4020f82d): it reads the same body.
+                response.read1.side_effect = response.read.side_effect
+                return response
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": refs}))
+                stack.enter_context(mock.patch.object(resolve_phase, "cross_reference_map", return_value={}))
+                stack.enter_context(mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()))
+                stack.enter_context(mock.patch.object(resolve_phase, "_resolve_worker_count", return_value=1))
+                stack.enter_context(mock.patch.object(resolve_phase, "_discover_reference", side_effect=discover))
+                stack.enter_context(mock.patch.object(resolve_phase, "_persist_discovery_wave"))
+                stack.enter_context(mock.patch.object(resolve_phase, "_resolve_reference_pipeline", side_effect=pipeline))
+                stack.enter_context(mock.patch.object(
+                    resolve_phase._resolve, "_complete_discovery_after_optional",
+                    side_effect=lambda ref, result, attempts, **_kwargs: {
+                        "result": result, "attempts": attempts,
+                    },
+                ))
+                exhaust = stack.enter_context(mock.patch.object(
+                    resolve_phase._resolve, "exhaust_provider_cooldown",
+                    return_value={"result": {"status": "unverified", "via": "p"}, "attempts": []},
+                ))
+                stack.enter_context(mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"))
+                stack.enter_context(mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]))
+                stack.enter_context(mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep))
+                stack.enter_context(mock.patch.object(http_mod, "_shared_host_limiter", return_value=limiter))
+                stack.enter_context(mock.patch.object(http_mod, "open_request", side_effect=open_request))
+                stack.enter_context(mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=None))
+                stack.enter_context(mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=mock.Mock(close=mock.Mock())))
+                stack.enter_context(mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None))
+                stack.enter_context(mock.patch.object(resolve_phase._resolve, "new_pmc_idconv_batch_session", return_value=None))
+                stack.enter_context(mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=mock.Mock()))
+                stack.enter_context(mock.patch.dict(os.environ, {"CITATION_VERIFIER_HTTP_MEMO": "0"}))
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+        self.assertEqual(sleeps, [9.0, 10.0])
+        self.assertEqual(resumed, [("p", 610.0), ("work", 620.0)])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0][1], 610.0)
+        self.assertEqual(exhaust.call_count, 2)
+        self.assertIn("more than two retry", exhaust.call_args_list[0].kwargs["reason"])
+        self.assertIn("more than two retry", exhaust.call_args_list[1].kwargs["reason"])
+
+
+    def test_no_io_recovery_opportunity_is_consumed_across_discovery_and_work_queues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                refs = repo.effective_parse_payload()["references"][:2]
+            finally:
+                repo.close()
+            module = SimpleNamespace(NAME="p", RESOLVE_NAME="p")
+            next_work = resolve_mod.ProviderDeferredWork(
+                kind="discovery_provider",
+                tasks=[(http_mod.ProviderCooldownDeferred(not_before=700, provider="p"), module)],
+                state={"ref": refs[1], "result": None, "attempts": [], "discovery_only": True},
+            )
+            works = {
+                refs[0]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(not_before=5000, provider="p"), module)],
+                    state={"ref": refs[0], "result": None, "attempts": [], "discovery_only": True},
+                ),
+                refs[1]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(not_before=610, provider="p"), module)],
+                    state={"ref": refs[1], "result": None, "attempts": [], "discovery_only": True},
+                ),
+            }
+            clock, sleeps, resumes, requests = [0.0], [], [], []
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                clock[0] += seconds
+
+            def discover(_run, ref, **_kwargs):
+                if ref["id"] == refs[1]["id"]:
+                    clock[0] = 601.0
+                return works[ref["id"]]
+
+            def module_discover(_ref):
+                resumes.append(clock[0])
+                return {"status": "unverified", "via": "p", "reason": "no match"}
+
+            module.supports = lambda _ref: True
+            module.discover = module_discover
+
+            def pipeline(_st, _run, ref, _context, **_kwargs):
+                if ref["id"] == refs[1]["id"]:
+                    return {"_semantic_scholar_deferred": next_work}
+                return {}
+
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": refs}), \
+                 mock.patch.object(resolve_phase, "cross_reference_map", return_value={}), \
+                 mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()), \
+                 mock.patch.object(resolve_phase, "_resolve_worker_count", return_value=1), \
+                 mock.patch.object(resolve_phase, "_discover_reference", side_effect=discover), \
+                 mock.patch.object(resolve_phase, "_persist_discovery_wave"), \
+                 mock.patch.object(resolve_phase, "_resolve_reference_pipeline", side_effect=pipeline), \
+                 mock.patch.object(
+                     resolve_phase._resolve, "_complete_discovery_after_optional",
+                     side_effect=lambda ref, result, attempts, **_kwargs: {
+                         "result": result, "attempts": attempts,
+                     },
+                 ), \
+                 mock.patch.object(
+                     resolve_phase._resolve, "exhaust_provider_cooldown",
+                     return_value={"result": {"status": "unverified", "via": "p"}, "attempts": []},
+                 ) as exhaust, \
+                 mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"), \
+                 mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(http_mod, "open_request", side_effect=lambda req, **_kw: requests.append(req.full_url)), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=mock.Mock(close=mock.Mock())), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_pmc_idconv_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=mock.Mock()):
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+        self.assertEqual(sleeps, [9.0])
+        self.assertEqual(resumes, [610.0])
+        self.assertEqual(requests, [])
+        self.assertEqual(exhaust.call_count, 2)
+        self.assertIn("600 seconds", exhaust.call_args_list[0].kwargs["reason"])
+        self.assertIn("recovery probe did not receive HTTP 2xx", exhaust.call_args_list[1].kwargs["reason"])
+
+    def test_same_reference_provider_replacement_keeps_original_600_second_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                ref = repo.effective_parse_payload()["references"][0]
+            finally:
+                repo.close()
+            module = mock.Mock(NAME="p")
+            work = resolve_mod.ProviderDeferredWork(
+                kind="discovery_provider",
+                tasks=[(http_mod.ProviderCooldownDeferred(
+                    not_before=590, provider="p",
+                ), module)],
+                state={"ref": ref, "result": None, "attempts": [], "discovery_only": True},
+            )
+            clock, sleeps, resumed = [0.0], [], []
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                clock[0] += seconds
+
+            def resume(deferred, provider):
+                resumed.append((provider, clock[0]))
+                clock[0] = 611.0
+                replacement = resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(
+                        not_before=700, provider=provider,
+                    ), module)],
+                    state=deferred.state,
+                )
+                raise replacement
+
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": [ref]}), \
+                 mock.patch.object(resolve_phase, "cross_reference_map", return_value={}), \
+                 mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()), \
+                 mock.patch.object(resolve_phase, "_resolve_worker_count", return_value=1), \
+                 mock.patch.object(resolve_phase, "_discover_reference", return_value=work), \
+                 mock.patch.object(resolve_phase, "_persist_discovery_wave"), \
+                 mock.patch.object(resolve_phase, "_resolve_reference_pipeline", return_value={}), \
+                 mock.patch.object(resolve_phase._resolve, "resume_semantic_scholar_cooldown", side_effect=resume), \
+                 mock.patch.object(
+                     resolve_phase._resolve, "exhaust_provider_cooldown",
+                     return_value={"result": {"status": "unverified"}, "attempts": []},
+                 ) as exhaust, \
+                 mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"), \
+                 mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=mock.Mock(close=mock.Mock())), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_pmc_idconv_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=mock.Mock()):
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+        self.assertEqual(sleeps, [590.0])
+        self.assertEqual(resumed, [("p", 590.0)])
+        exhaust.assert_called_once()
+        self.assertIn("600 seconds", exhaust.call_args.kwargs["reason"])
+
+    def test_recovery_window_expires_at_one_shared_600_second_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                refs = repo.effective_parse_payload()["references"][:2]
+            finally:
+                repo.close()
+            module = mock.Mock(NAME="p")
+            works = {
+                refs[0]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(not_before=5000, provider="p"), module)],
+                    state={"ref": refs[0], "result": None, "attempts": [], "discovery_only": True},
+                ),
+                refs[1]["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(not_before=2000, provider="p"), module)],
+                    state={"ref": refs[1], "result": None, "attempts": [], "discovery_only": True},
+                ),
+            }
+            clock, sleeps, resumed = [0.0], [], []
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                clock[0] += seconds
+
+            def discover(_run, ref, **_kwargs):
+                if ref["id"] == refs[1]["id"]:
+                    clock[0] = 601.0
+                return works[ref["id"]]
+
+            def resume(*_args, **_kwargs):
+                resumed.append(clock[0])
+                return {"result": {"status": "unverified"}, "attempts": []}
+
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": refs}), \
+                 mock.patch.object(resolve_phase, "cross_reference_map", return_value={}), \
+                 mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()), \
+                 mock.patch.object(resolve_phase, "_resolve_worker_count", return_value=1), \
+                 mock.patch.object(resolve_phase, "_discover_reference", side_effect=discover), \
+                 mock.patch.object(resolve_phase, "_persist_discovery_wave"), \
+                 mock.patch.object(resolve_phase, "_resolve_reference_pipeline", return_value={}), \
+                 mock.patch.object(resolve_phase._resolve, "resume_semantic_scholar_cooldown", side_effect=resume), \
+                 mock.patch.object(
+                     resolve_phase._resolve, "exhaust_provider_cooldown",
+                     return_value={"result": {"status": "unverified"}, "attempts": []},
+                 ) as exhaust, \
+                 mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"), \
+                 mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=mock.Mock(close=mock.Mock())), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_pmc_idconv_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=mock.Mock()):
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+        self.assertEqual(sleeps, [600.0])
+        self.assertEqual(resumed, [])
+        self.assertEqual(exhaust.call_count, 2)
+        self.assertIn("600 seconds", exhaust.call_args_list[0].kwargs["reason"])
+        self.assertIn("recovery window exceeded 600 seconds", exhaust.call_args_list[1].kwargs["reason"])
+
+    def test_work_queue_rechecks_second_provider_deadline_after_first_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                refs = repo.effective_parse_payload()["references"][:2]
+            finally:
+                repo.close()
+            modules = {name: SimpleNamespace(NAME=name) for name in ("a", "b")}
+            deferred = {
+                ref["id"]: resolve_mod.ProviderDeferredWork(
+                    kind="discovery_provider",
+                    tasks=[(http_mod.ProviderCooldownDeferred(not_before=500, provider=provider), modules[provider])],
+                    state={"ref": ref, "result": None, "attempts": [], "discovery_only": True},
+                )
+                for ref, provider in zip(refs, ("a", "b"))
+            }
+            clock, sleeps, resumes = [0.0], [], []
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                clock[0] += seconds
+
+            def pipeline(_st, _run, ref, _context, *, semantic_scholar_deferred=None, **kwargs):
+                if semantic_scholar_deferred is not None:
+                    provider = semantic_scholar_deferred._resume_provider
+                    resumes.append(provider)
+                    if provider == "a":
+                        clock[0] = 601.0
+                    return {"result": {"status": "unverified"}, "attempts": []}
+                if kwargs.get("resolution") is not None:
+                    return {}
+                return {"_semantic_scholar_deferred": deferred[ref["id"]]}
+
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": refs}), \
+                 mock.patch.object(resolve_phase, "cross_reference_map", return_value={}), \
+                 mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()), \
+                 mock.patch.object(resolve_phase, "_resolve_worker_count", return_value=1), \
+                 mock.patch.object(resolve_phase, "_discover_reference", return_value={"result": {"status": "unverified"}, "attempts": []}), \
+                 mock.patch.object(resolve_phase, "_persist_discovery_wave"), \
+                 mock.patch.object(resolve_phase, "_resolve_reference_pipeline", side_effect=pipeline), \
+                 mock.patch.object(resolve_phase, "_finalize_resumed_semantic_scholar", side_effect=lambda _ref, outcome, _doi_authority_session=None: outcome), \
+                 mock.patch.object(
+                     resolve_phase._resolve, "exhaust_provider_cooldown",
+                     return_value={"result": {"status": "unverified"}, "attempts": []},
+                 ) as exhaust, \
+                 mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"), \
+                 mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=mock.Mock(close=mock.Mock())), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_pmc_idconv_batch_session", return_value=None), \
+                 mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=mock.Mock()):
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+        self.assertEqual(sleeps, [500.0])
+        self.assertEqual(resumes, ["a"])
+        exhaust.assert_called_once()
+        self.assertIn("600 seconds", exhaust.call_args.kwargs["reason"])
 
     def test_discovery_exhaustion_wakes_at_reference_600_second_bound(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -857,7 +1290,7 @@ class PipelineParallelTests(unittest.TestCase):
                  mock.patch.object(
                      resolve_phase,
                      "_finalize_resumed_semantic_scholar",
-                     side_effect=lambda ref, outcome: finalized.append(ref["id"]) or {
+                     side_effect=lambda ref, outcome, _doi_authority_session=None: finalized.append(ref["id"]) or {
                          "status": outcome["result"]["status"],
                          "attempts": outcome["attempts"],
                          "trace": [],
@@ -946,6 +1379,68 @@ class PipelineParallelTests(unittest.TestCase):
             self.assertEqual(resumed, ["p", "q"])
             sync_result.assert_called_once()
             process.assert_called_once()
+
+    def test_batch_resolve_finishes_when_the_last_cooldown_sibling_is_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_run(tmp)
+            repo = RunRepository.open(run)
+            try:
+                ref = repo.effective_parse_payload()["references"][0]
+            finally:
+                repo.close()
+
+            resolution = current_resolution(ref, {
+                "status": "resolved", "via": "crossref", "matched_title": ref["title"],
+                "attempts": [],
+            })
+            work = resolve_mod.ProviderDeferredWork(
+                kind="enrichment_provider",
+                tasks=[
+                    (http_mod.ProviderCooldownDeferred(not_before=5, provider="openalex_search"), object()),
+                    (http_mod.SemanticScholarCooldownDeferred(not_before=300), object()),
+                ],
+                state={"ref": ref, "result": resolution, "attempts": []},
+            )
+            clock, slept = [0.0], []
+
+            def sleep(seconds):
+                slept.append(seconds)
+                clock[0] += seconds
+
+            def resume(deferred):
+                self.assertEqual(deferred._resume_provider, "openalex_search")
+                deferred.terminal = True
+                return resolution
+
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": [ref]}), \
+                 mock.patch.object(resolve_phase, "_library_resolutions_for_refs", return_value={}), \
+                 mock.patch.object(resolve_phase, "_record_library_resolution"), \
+                 mock.patch.object(resolve_phase, "_discover_reference", return_value={"result": resolution, "attempts": []}), \
+                 mock.patch.object(resolve_phase, "_finalize_reference_discovery", side_effect=work), \
+                 mock.patch.object(resolve_mod, "resume_semantic_scholar_cooldown", side_effect=resume), \
+                 mock.patch.object(resolve_phase, "_prime_phase_batch_sessions"), \
+                 mock.patch.object(resolve_mod, "new_openalex_batch_session", return_value=mock.Mock(spec=["close"])), \
+                 mock.patch.object(resolve_phase._pipeline, "process_source", return_value=resolve_phase._pipeline.ProcessSourceResult(
+                     resolution=resolution, fetched=None, cached_source=None,
+                 )), \
+                 mock.patch.object(resolve_phase, "_repo_sync_resolve_result", wraps=resolve_phase._repo_sync_resolve_result) as sync_result, \
+                 mock.patch.object(resolve_phase.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(resolve_phase.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(resolve_phase, "_progress") as progress:
+                self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
+
+            self.assertEqual(slept, [5.0])
+            progress.assert_any_call(
+                "OpenAlex cooldown: reference 1 deferred during finalization; "
+                "retrying in 5s (2 deferred)"
+            )
+            sync_result.assert_called_once()
+            repo = RunRepository.open(run)
+            try:
+                self.assertEqual([(row.ref_id, row.status) for row in repo.list_resolve_results()],
+                                 [(ref["id"], "resolved")])
+            finally:
+                repo.close()
 
     def test_parallel_completion_preserves_corpus_order_in_provider_fifo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1514,6 +2009,15 @@ class PipelineParallelTests(unittest.TestCase):
         repo.close()
         return run
 
+    def _make_empty_parse_run(self, tmp: str) -> str:
+        run = self._make_run(tmp)
+        repo = RunRepository.open(run)
+        try:
+            repo.replace_parse_payload(claims=[], references=[], citations=[])
+        finally:
+            repo.close()
+        return run
+
     def _normalize(self, value):
         if isinstance(value, dict):
             cleaned = {}
@@ -1651,6 +2155,7 @@ class PipelineParallelTests(unittest.TestCase):
                     mapping="auto",
                     signal="doi",
                     score=1.0,
+                    library_ref=ref,
                 )
                 return {
                     "status": "stored",
@@ -1733,15 +2238,17 @@ class PipelineParallelTests(unittest.TestCase):
         semantic_session = Session()
         pubmed_session = Session()
         scholar_archive_session = Session()
-        with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
-             mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
-             mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
-             mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=semantic_session), \
-             mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=pubmed_session), \
-             mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=scholar_archive_session), \
-             mock.patch.object(resolve_phase, "_resolve_worker_count", side_effect=RuntimeError("boom")):
-            with self.assertRaisesRegex(RuntimeError, "boom"):
-                resolve_phase.phase_resolve({"run_dir": "ignored"})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_empty_parse_run(tmp)
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
+                 mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=semantic_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=pubmed_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_scholar_archive_circuit_session", return_value=scholar_archive_session), \
+                 mock.patch.object(resolve_phase, "_resolve_worker_count", side_effect=RuntimeError("boom")):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    resolve_phase.phase_resolve({"run_dir": run})
         self.assertTrue(openalex_session.closed)
         self.assertTrue(semantic_session.closed)
         self.assertTrue(pubmed_session.closed)
@@ -1909,6 +2416,24 @@ class PipelineParallelTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             run = self._make_run(tmp)
+            real_get = resolve_mod._get
+            discovered_dois = {"10.1/one", "10.1/two"}
+
+            def discovered_doi_authority_get(url, *args, **kwargs):
+                value = str(url)
+                for prefix, response in (
+                    ("https://doi.org/api/handles/",
+                     lambda doi: {"responseCode": 1, "handle": doi}),
+                    ("https://doi.org/doiRA/",
+                     lambda doi: [{"DOI": doi, "RA": "Crossref"}]),
+                ):
+                    if value.startswith(prefix):
+                        doi = value.removeprefix(prefix)
+                        if doi in discovered_dois:
+                            return 200, json.dumps(response(doi))
+                        break
+                return real_get(url, *args, **kwargs)
+
             with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": refs}), \
                  mock.patch.object(resolve_phase, "cross_reference_map", return_value={}), \
                  mock.patch.object(resolve_phase, "manuscript_pointer_ids", return_value=set()), \
@@ -1918,6 +2443,7 @@ class PipelineParallelTests(unittest.TestCase):
                  mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=Session()), \
                  mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=None), \
                  mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", return_value=None), \
+                 mock.patch.object(resolve_mod, "_get", side_effect=discovered_doi_authority_get), \
                  mock.patch.object(resolve_phase._resolve, "prime_openalex_batch_session", side_effect=lambda _session, prime_refs: waves.append([r.get("doi") for r in prime_refs])):
                 self.assertEqual(resolve_phase.phase_resolve({"run_dir": run}), "fetch")
         self.assertEqual(waves, [[None, None], ["10.1/one", "10.1/two"]])
@@ -2243,12 +2769,14 @@ class PipelineParallelTests(unittest.TestCase):
                 self.closed = True
 
         openalex_session = Session()
-        with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
-             mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
-             mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
-             mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", side_effect=RuntimeError("boom")):
-            with self.assertRaisesRegex(RuntimeError, "boom"):
-                resolve_phase.phase_resolve({"run_dir": "ignored"})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_empty_parse_run(tmp)
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
+                 mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", side_effect=RuntimeError("boom")):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    resolve_phase.phase_resolve({"run_dir": run})
         self.assertTrue(openalex_session.closed)
 
     def test_earlier_sessions_close_when_pubmed_setup_raises(self):
@@ -2260,13 +2788,15 @@ class PipelineParallelTests(unittest.TestCase):
 
         openalex_session = Session()
         semantic_session = Session()
-        with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
-             mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
-             mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
-             mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=semantic_session), \
-             mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", side_effect=RuntimeError("boom")):
-            with self.assertRaisesRegex(RuntimeError, "boom"):
-                resolve_phase.phase_resolve({"run_dir": "ignored"})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._make_empty_parse_run(tmp)
+            with mock.patch.object(resolve_phase, "_load_parse_payload", return_value={"references": []}), \
+                 mock.patch.object(resolve_phase, "_resolve_manuscript_title"), \
+                 mock.patch.object(resolve_phase._resolve, "new_openalex_batch_session", return_value=openalex_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_semantic_scholar_batch_session", return_value=semantic_session), \
+                 mock.patch.object(resolve_phase._resolve, "new_pubmed_batch_session", side_effect=RuntimeError("boom")):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    resolve_phase.phase_resolve({"run_dir": run})
         self.assertTrue(openalex_session.closed)
         self.assertTrue(semantic_session.closed)
 

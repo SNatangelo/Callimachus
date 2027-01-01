@@ -5,12 +5,22 @@
 
 from __future__ import annotations
 
+import html
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
+from core.resolve.evidence.front_matter_binding import (
+    normalised_doi as _normalised_doi,
+    validated_resolved_doi_in_front_matter as _validated_resolved_doi_in_front_matter,
+)
+from core.fetch.admission import identity_warnings as _identity_warnings
 from core.resolve import sources as _sources
+from core.resolve.evidence.title_records import selected_title_aliases
+from core.resolve.retraction_signals import retraction_unverifiable
 from core.resolve.matching import _title_match_score
 from core.resolve.providers.crossref_metadata import _titles_exactly_equivalent
+from core.shared.url_text import split_url, without_unreadable_url
 
 
 _IDENTITY_ENTRY_SIGNALS = frozenset({"doi", "pmid", "title", "identifier"})
@@ -31,78 +41,28 @@ _EXACT_FULLTEXT_ADMISSION_STATUSES = frozenset({
     "exact_official_curated_document_confirmed",
     "trusted_springer_jats_front_confirmed",
 })
-_DOI_IN_TEXT_RE = re.compile(r"\b10\.\d{4,9}/\S+", re.IGNORECASE)
-_ABSTRACT_HEADING_RE = re.compile(
-    r"(?im)^[ \t]*(?:(?:graphical|structured|visual)[ \t]+)?"
-    r"abstract[ \t]*[:.]?[ \t]*$"
-)
-_BODY_SECTION_HEADING_RE = re.compile(
-    r"(?im)^[ \t]*(?:(?:\d+(?:\.\d+)*)|[ivxlcdm]+)?[.)]?[ \t]*"
-    r"(?:introduction|materials[ \t]+and[ \t]+methods|methods?|results?|"
-    r"discussion|conclusions?|references|bibliography)[ \t]*[:.]?[ \t]*$"
-)
 
 
-def _normalised_doi(value: object) -> str | None:
-    """Return a comparable DOI value without accepting arbitrary identifiers."""
-    text = str(value or "").strip().lower()
-    text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text)
-    text = re.sub(r"^doi:\s*", "", text)
-    return text if text.startswith("10.") else None
-
-
-def _observed_doi_matches(expected: str, observed: object) -> bool:
-    """Compare text DOI punctuation without deleting identifier characters."""
-    candidate = _normalised_doi(observed)
-    if not candidate:
+def _coordinate_proof_admissible_for_verify(
+    reference: dict, resolve: dict, evidence: dict | None = None,
+) -> bool:
+    proof_state, _proof = _sources._coordinate_identity_proof_state(
+        reference, resolve,
+    )
+    if proof_state != "valid" or _resolve_has_hard_identity_conflict(resolve):
         return False
-    if candidate == expected:
-        return True
-    candidate = candidate.rstrip(".,;")
-    while candidate and candidate[-1] in ")]}":
-        closing = candidate[-1]
-        opening = {")": "(", "]": "[", "}": "{"}[closing]
-        if candidate.count(closing) <= candidate.count(opening):
-            break
-        candidate = candidate[:-1]
-    return candidate == expected
-
-
-def _validated_resolved_doi_in_front_matter(resolve: dict, source_text: str) -> bool:
-    """Require Resolve's validated DOI in the document's native front matter."""
-    identifier = resolve.get("resolved_identifier")
-    if (
-        str(resolve.get("status") or "").strip().lower() != "resolved"
-        or not isinstance(identifier, dict)
-        or str(identifier.get("type") or "").strip().lower() != "doi"
-        or not str(identifier.get("validated_via") or "").strip()
-    ):
+    if resolve.get("identity_context_conflict") is True:
         return False
-    expected = _normalised_doi(identifier.get("value"))
-    if not expected:
-        return False
-
-    head = (source_text or "")[:_sources.DOCUMENT_IDENTITY_HEAD_CHARS]
-    boundary = _ABSTRACT_HEADING_RE.search(head)
-    # Without an actual Abstract heading, this text region can include body
-    # prose.  An ordinary use of the word "abstract" is not a boundary.
-    if boundary is None:
-        return False
-    front_matter = head[:boundary.start()]
-    for match in _DOI_IN_TEXT_RE.finditer(front_matter):
-        if not _observed_doi_matches(expected, match.group(0)):
-            continue
-        # A DOI after a major body heading is a citation, not native
-        # front-matter identity evidence, even if a later Abstract heading is
-        # present in the extraction.
-        if _BODY_SECTION_HEADING_RE.search(front_matter[:match.start()]):
-            return False
-        return True
-    return False
+    relation = (evidence or {}).get("provenance_relation")
+    allowed_relation = getattr(
+        _sources, "OFFICIALLY_SURFACED_COPY", "officially_surfaced_copy",
+    )
+    return relation in (None, allowed_relation)
 
 
 def _validated_resolved_doi_identity_admitted(
     reference: dict, source_text: str, resolve: dict,
+    evidence: dict | None = None,
 ) -> bool:
     """Admit a resolved DOI only when independent citation evidence confirms it."""
     if not _validated_resolved_doi_in_front_matter(resolve, source_text):
@@ -113,11 +73,20 @@ def _validated_resolved_doi_identity_admitted(
         return False
     if not isinstance(probe, dict):
         return False
-    return (
+    if (
         str(probe.get("decision") or "").strip().lower() == "confirmed"
         and probe.get("author_ok") is True
-        and str(probe.get("expected_title_source") or "").startswith("citation")
-    )
+    ):
+        source = str(probe.get("expected_title_source") or "")
+        if source.startswith("citation"):
+            return True
+        return (
+            _coordinate_proof_admissible_for_verify(
+                reference, resolve, evidence,
+            )
+            and source in {"coordinate_record", "attested_title_alias"}
+        )
+    return False
 
 
 def _citation_owned_expected_title_matches_resolve(
@@ -142,6 +111,9 @@ def _citation_owned_expected_title_matches_resolve(
         usable = getattr(_sources, "probe_title_is_usable", None)
         if not callable(usable) or not usable(citation_title):
             return False
+    aliases = _bound_title_aliases(reference, resolve)
+    if any(_titles_exactly_equivalent(citation_title, alias["title"]) for alias in aliases):
+        return True
     title_key = getattr(_sources, "_title_key", None)
     if callable(title_key):
         return (
@@ -165,6 +137,8 @@ def _bibliographic_identity_corroborated(
     """
     ref = task.get("reference") or {}
     evidence = task.get("source_identity_evidence") or {}
+    if not _explicit_arxiv_revision_admitted(task, source_text):
+        return False
     resolve = evidence.get("resolve") or {}
     if not isinstance(resolve, dict):
         return False
@@ -190,16 +164,9 @@ def _bibliographic_identity_corroborated(
         or str(resolve.get("status") or "").strip().lower() != "resolved"
     ):
         return False
-    title_key = getattr(_sources, "_title_key", None)
-    if callable(title_key):
-        metadata_ok = (
-            title_key(reference_title) == title_key(resolved_title)
-            or _titles_exactly_equivalent(reference_title, resolved_title)
-        )
-    else:
-        normalise = lambda value: " ".join(  # noqa: E731
-            re.findall(r"[a-z0-9]+", value.lower()))
-        metadata_ok = normalise(reference_title) == normalise(resolved_title)
+    metadata_ok = _citation_title_exactly_matches_resolve(
+        ref, resolved_title, resolve,
+    )
     if (
         not metadata_ok
         and allow_citation_owned_title_alignment
@@ -208,7 +175,10 @@ def _bibliographic_identity_corroborated(
         )
     ):
         metadata_ok = True
-    if not metadata_ok:
+    coordinate_proof_admitted = _coordinate_proof_admissible_for_verify(
+        ref, resolve, evidence,
+    )
+    if not metadata_ok and not coordinate_proof_admitted:
         return False
 
     try:
@@ -221,7 +191,22 @@ def _bibliographic_identity_corroborated(
     # ``document_identity_probe`` deliberately returns a compatibility result
     # for it because there is no meaningful title phrase to locate.  It must
     # never be enough to corroborate an identity-only off_topic downgrade.
-    return probe.get("reason_code") != "identity_confirmed_no_expected_title"
+    if probe.get("reason_code") == "identity_confirmed_no_expected_title":
+        return False
+    if not metadata_ok:
+        return (
+            coordinate_proof_admitted
+            and probe.get("author_ok") is True
+            and (
+                probe.get("expected_title_source")
+                in {"coordinate_record", "attested_title_alias"}
+                or (
+                    str(probe.get("expected_title_source") or "").startswith("citation")
+                    and _validated_resolved_doi_in_front_matter(resolve, source_text)
+                )
+            )
+        )
+    return True
 
 
 def bibliographic_identity_corroborated(task: dict, source_text: str) -> bool:
@@ -298,6 +283,129 @@ def _resolve_has_hard_identity_conflict(resolve: dict) -> bool:
     return bool(resolve.get("identity_conflict") or resolve.get("metadata_conflict"))
 
 
+def _explicit_arxiv_revision_admitted(task: dict, source_text: str) -> bool:
+    """Require persisted Fetch evidence for an explicitly cited arXiv revision."""
+    reference = task.get("reference") if isinstance(task, dict) else None
+    if not isinstance(reference, dict):
+        return True
+    reference = without_unreadable_url(reference)
+    revisions = _sources._explicit_arxiv_citation_revisions(reference)
+    if not revisions:
+        return True
+    if len(revisions) != 1:
+        return False
+    cited_id, cited_version = next(iter(revisions))
+    evidence = task.get("source_identity_evidence")
+    if not isinstance(evidence, dict):
+        return False
+    stored = evidence.get("arxiv_version")
+    if not isinstance(stored, dict):
+        return False
+    if (
+        not isinstance(stored.get("arxiv_id"), str)
+        or stored["arxiv_id"].casefold() != cited_id.casefold()
+        or type(stored.get("version")) is not int
+        or stored["version"] <= 0
+        or stored.get("version_evidence") not in {
+            "document_header", "versioned_source_url",
+        }
+    ):
+        return False
+    analyzer = getattr(_sources, "_arxiv_version_for_source", None)
+    if not callable(analyzer):
+        return False
+    try:
+        observed = analyzer(reference, evidence.get("source_ref"), source_text)
+    except (TypeError, ValueError):
+        return False
+    source_ref = evidence.get("source_ref")
+    source_identifier = (
+        _sources._arxiv_identifier_from_url(source_ref)
+        if split_url(source_ref).netloc else None
+    )
+    source_identifier = source_identifier or _sources._arxiv_identifier(source_ref)
+    source_identifier = source_identifier or _sources._arxiv_identifier_from_doi(source_ref)
+    if source_identifier is not None and (
+        source_identifier[0] != cited_id
+        or source_identifier[1] is not None
+        and source_identifier[1] != cited_version
+    ):
+        return False
+    ref_ids = {
+        arxiv_id
+        for arxiv_id, _version in _sources._arxiv_ref_identifiers(reference)
+    }
+    if ref_ids and ref_ids != {cited_id}:
+        return False
+    header_area = _sources._bounded_arxiv_header_area(source_text)
+    header_prefixes = list(re.finditer(r"(?im)^\s*arxiv\s*:", header_area))
+    headers = list(_sources._ARXIV_HEADER_RE.finditer(header_area))
+    if len(header_prefixes) != len(headers):
+        return False
+    if headers:
+        header_revisions = {
+            (
+                match.group(1).casefold(),
+                int(match.group(2)) if match.group(2) else None,
+            )
+            for match in headers
+        }
+        if header_revisions != {(cited_id, cited_version)}:
+            return False
+    if isinstance(observed, dict):
+        return bool(
+            observed.get("arxiv_id") == stored.get("arxiv_id")
+            and observed.get("version") == stored.get("version")
+            and observed.get("version_evidence") in {
+                "document_header", "versioned_source_url",
+            }
+            and observed.get("arxiv_id") == cited_id
+            and observed.get("version") == cited_version
+        )
+    # A prepared source may drop a document header that Fetch already recorded.
+    # Keep that persisted proof only when the source route carries no version
+    # that could contradict it; a numbered route/header conflict stays closed.
+    return bool(
+        not headers
+        and stored.get("version_evidence") == "document_header"
+        and (source_identifier is None or source_identifier[1] is None)
+        and stored.get("version") == cited_version
+    )
+
+
+_IDENTITY_CONFLICT_BLOCK_REASONS = frozenset({
+    "identifier_or_fabrication_conflict",
+    "retraction_unverifiable",
+    "fabrication_risk",
+    "identity_conflict",
+    "identity_context_conflict",
+    "identifier_conflict",
+    "document_identity_conflict",
+})
+
+
+def attestation_block_terminal_cause(block_reason: str) -> str:
+    """Return the Verify terminal cause recorded for a hard-denied attestation.
+
+    A retracted source or a recorded identity conflict is a known fact, not a
+    missing corroboration: the cause names it so the report and remediation do
+    not offer an identity attestation that the gate would refuse anyway.
+    """
+    if block_reason == "retracted_source":
+        return "retracted_source"
+    if block_reason in _IDENTITY_CONFLICT_BLOCK_REASONS:
+        return "identity_conflict_blocked"
+    return "bibliographic_identity_not_corroborated"
+
+
+def _source_relation_supported(evidence: dict) -> bool:
+    relation = evidence.get("provenance_relation")
+    allowed_relation = getattr(
+        _sources, "OFFICIALLY_SURFACED_COPY", "officially_surfaced_copy",
+    )
+    return relation in (None, allowed_relation)
+
+
 def source_identity_attestation_block_reason(task: dict, source_text: str) -> str | None:
     """Return a stable hard-deny reason for an operator identity attestation."""
     if not isinstance(task, dict) or not isinstance(task.get("reference"), dict):
@@ -305,12 +413,18 @@ def source_identity_attestation_block_reason(task: dict, source_text: str) -> st
     evidence = task.get("source_identity_evidence")
     if not isinstance(evidence, dict) or not isinstance(evidence.get("resolve"), dict):
         return "missing_resolve_identity"
+    if not _explicit_arxiv_revision_admitted(task, source_text):
+        return "explicit_arxiv_revision_unproven_or_mismatched"
     resolve = evidence["resolve"]
     status = str(resolve.get("status") or "").strip().lower()
     if status in {"identifier_mismatch", "fabricated"}:
         return "identifier_or_fabrication_conflict"
     if resolve.get("retracted"):
         return "retracted_source"
+    if retraction_unverifiable(resolve):
+        # A record not admitted as the cited work is flagged retracted: the
+        # cited work may be retracted, so no attestation may admit it.
+        return "retraction_unverifiable"
     status_tag = str(resolve.get("reference_status_tag") or "").strip().lower()
     fabrication_risk = str(resolve.get("fabrication_risk") or "").strip().lower()
     if status_tag == "suspected_fabricated" or fabrication_risk == "high":
@@ -319,11 +433,7 @@ def source_identity_attestation_block_reason(task: dict, source_text: str) -> st
         return "identity_conflict"
     if resolve.get("identity_context_conflict"):
         return "identity_context_conflict"
-    relation = evidence.get("provenance_relation")
-    allowed_relation = getattr(
-        _sources, "OFFICIALLY_SURFACED_COPY", "officially_surfaced_copy",
-    )
-    if relation not in (None, allowed_relation):
+    if not _source_relation_supported(evidence):
         return "unsupported_source_relation"
     # Resolve abstracts have no document front matter.  Their independent
     # bibliographic proof is checked by the tier-specific admission predicate;
@@ -364,7 +474,14 @@ def _normalised_abstract_doi(value: object) -> str | None:
     normalized = _normalised_doi(value)
     if normalized and re.fullmatch(r"10\.\d{4,9}/\S+", normalized):
         return normalized
-    return None
+
+
+def _bound_title_aliases(reference: dict, resolve: dict) -> list[dict]:
+    """Return only selected-record aliases with validated native-record binding."""
+    try:
+        return selected_title_aliases(reference, resolve)
+    except (TypeError, ValueError):
+        return []
 
 
 def _resolved_abstract_identifier_matches_reference(
@@ -402,7 +519,7 @@ def _resolved_abstract_identifier_matches_reference(
 
 
 def _citation_title_exactly_matches_resolve(
-    reference: dict, resolved_title: str,
+    reference: dict, resolved_title: str, resolve: dict | None = None,
 ) -> bool:
     """Require the parsed citation title itself to match Resolve exactly."""
     citation_title = str(reference.get("title") or "").strip()
@@ -414,18 +531,100 @@ def _citation_title_exactly_matches_resolve(
         return False
     # Word-only keys discard scientific operators (CD4+ versus CD4-).
     # Keep Resolve's symbol-aware rejection before allowing typography aliases.
-    if _title_match_score(
-        _sources._identity_normalized_text(citation_title),
-        _sources._identity_normalized_text(resolved_title),
-    ) == 0.0:
+    def exact(candidate: str) -> bool:
+        if _title_match_score(
+            _sources._identity_normalized_text(citation_title),
+            _sources._identity_normalized_text(candidate),
+        ) == 0.0:
+            return False
+        title_key = getattr(_sources, "_title_key", None)
+        if callable(title_key):
+            return (
+                title_key(citation_title) == title_key(candidate)
+                or _titles_exactly_equivalent(citation_title, candidate)
+            )
+        return _titles_exactly_equivalent(citation_title, candidate)
+
+    if exact(resolved_title):
+        return True
+    return bool(
+        isinstance(resolve, dict)
+        and any(exact(alias["title"]) for alias in _bound_title_aliases(reference, resolve))
+    )
+
+
+# Block reasons a user-supplied text can override by accepting the warning
+# (core.fetch.admission.identity_warnings.resolve_warnings raises one for each).
+_WARNING_BLOCK_REASONS = frozenset({
+    None, "identifier_or_fabrication_conflict", "fabrication_risk",
+    "identity_conflict", "identity_context_conflict",
+})
+
+
+def _user_attested_text(evidence: dict) -> bool:
+    """A text the user supplied through a guided answer and attested as the cited work."""
+    try:
+        score = float(evidence.get("match_score"))
+    except (TypeError, ValueError):
         return False
-    title_key = getattr(_sources, "_title_key", None)
-    if callable(title_key):
-        return (
-            title_key(citation_title) == title_key(resolved_title)
-            or _titles_exactly_equivalent(citation_title, resolved_title)
+    return (
+        str(evidence.get("identity_status") or "").strip().lower() == "operator_attested"
+        and str(evidence.get("mapping") or "").strip() == "operator_attested"
+        and str(evidence.get("match_signal") or "").strip() == "operator_confirmation"
+        and score == 1.0
+        and evidence.get("supplied_by") == "user"
+        and str(evidence.get("supplied_via") or "").startswith("controlled_task_answer:")
+    )
+
+
+def user_text_admitted_on_resolve(task: dict) -> bool:
+    """Verify's admission of a user-attested text, as far as it rests on the
+    cited reference and on Resolve as they stand now.
+
+    Both tier gates decide a user text with it, and the report re-checks a text
+    Verify admitted with it: the text itself is bound by its hash, so its arXiv
+    revision proof is not repeated. An abstract also needs Resolve's identifiers
+    to agree with the reference, no retraction and a supported source relation:
+    accepting a warning lifts none of those.
+    """
+    if not isinstance(task, dict):
+        return False
+    evidence = task.get("source_identity_evidence")
+    reference = task.get("reference")
+    if not isinstance(evidence, dict) or not isinstance(reference, dict):
+        return False
+    resolve = evidence.get("resolve")
+    if not isinstance(resolve, dict) or not _user_attested_text(evidence):
+        return False
+    if task.get("source_tier") == "abstract":
+        _, identifier_conflict = _resolved_abstract_identifier_matches_reference(
+            reference, resolve,
         )
-    return _titles_exactly_equivalent(citation_title, resolved_title)
+        if (
+            identifier_conflict
+            or resolve.get("retracted")
+            or not _source_relation_supported(evidence)
+        ):
+            return False
+    return _identity_warnings.resolve_warnings_accepted(evidence, resolve)
+
+
+_MARKUP_TAG_RE = re.compile(r"</?[A-Za-z][\w:-]*(?:\s[^<>]*)?/?>")
+
+
+def _abstract_wording(text: str) -> str:
+    plain = unicodedata.normalize("NFKC", html.unescape(_MARKUP_TAG_RE.sub(" ", text)))
+    return "".join(char for char in plain.casefold() if char.isalnum()).removeprefix("abstract")
+
+
+def _same_abstract(first: str, second: str) -> bool:
+    """Whether two copies carry the same letters and digits in the same order.
+
+    One archive keeps "<h4>Purpose</h4>", another prints "Purpose:"; quotes,
+    dashes and spaces differ too. A missing or different sentence still differs.
+    """
+    wording = _abstract_wording(first)
+    return bool(wording) and wording == _abstract_wording(second)
 
 
 def bibliographic_abstract_identity_admitted(
@@ -438,37 +637,27 @@ def bibliographic_abstract_identity_admitted(
     reference = task.get("reference")
     if not isinstance(evidence, dict) or not isinstance(reference, dict):
         return False
+    if not _explicit_arxiv_revision_admitted(task, source_text):
+        return False
     resolve = evidence.get("resolve")
     if not isinstance(resolve, dict):
-        return False
-    if source_identity_attestation_block_reason(task, source_text) is not None:
         return False
     identifier_match, identifier_conflict = (
         _resolved_abstract_identifier_matches_reference(reference, resolve)
     )
     if identifier_conflict:
         return False
+    block_reason = source_identity_attestation_block_reason(task, source_text)
+    if _user_attested_text(evidence):
+        # The user supplied this text: Resolve's warnings bind only once accepted.
+        # The first block reason can hide a deny no acceptance lifts: the shared
+        # predicate checks those too.
+        return block_reason in _WARNING_BLOCK_REASONS and user_text_admitted_on_resolve(task)
+    if block_reason is not None:
+        return False
     if identity_attested:
         # Callers can set this only after re-reading and validating the
         # hash-bound operator decision against the current repository target.
-        return True
-
-    try:
-        operator_score = float(evidence.get("match_score"))
-    except (TypeError, ValueError):
-        operator_score = 0.0
-    if (
-        str(evidence.get("identity_status") or "").strip().lower()
-        == "operator_attested"
-        and str(evidence.get("mapping") or "").strip() == "operator_attested"
-        and str(evidence.get("match_signal") or "").strip()
-        == "operator_confirmation"
-        and operator_score == 1.0
-        and evidence.get("supplied_by") == "user"
-        and str(evidence.get("supplied_via") or "").startswith(
-            "controlled_task_answer:"
-        )
-    ):
         return True
 
     if (
@@ -480,14 +669,14 @@ def bibliographic_abstract_identity_admitted(
     if str(resolve.get("status") or "").strip().lower() != "resolved":
         return False
     abstract = resolve.get("abstract")
-    if not isinstance(abstract, str) or not abstract or source_text != abstract:
+    if not isinstance(abstract, str) or not abstract or not _same_abstract(source_text, abstract):
         return False
 
     if identifier_match:
         return True
 
     resolved_title = str(resolve.get("matched_title") or "").strip()
-    return _citation_title_exactly_matches_resolve(reference, resolved_title)
+    return _citation_title_exactly_matches_resolve(reference, resolved_title, resolve)
 
 
 def _document_identity_shortcut_accepted(
@@ -500,6 +689,15 @@ def _document_identity_shortcut_accepted(
         return False
     if not isinstance(probe, dict):
         return False
+    proof_state, _proof = _sources._coordinate_identity_proof_state(
+        reference, resolve,
+    )
+    if proof_state != "absent":
+        return (
+            proof_state == "valid"
+            and str(probe.get("decision") or "").lower() == "confirmed"
+            and probe.get("author_ok") is True
+        )
     return str(probe.get("decision") or "").lower() in {"confirmed", "inconclusive"}
 
 
@@ -522,33 +720,37 @@ def bibliographic_identity_admitted(
     resolve = evidence.get("resolve")
     if not isinstance(resolve, dict):
         return False
-    try:
-        operator_attested_score = float(evidence.get("match_score"))
-    except (TypeError, ValueError):
-        operator_attested_score = 0.0
-    if (
-        str(evidence.get("identity_status") or "").strip().lower() == "operator_attested"
-        and str(evidence.get("mapping") or "").strip() == "operator_attested"
-        and str(evidence.get("match_signal") or "").strip() == "operator_confirmation"
-        and operator_attested_score == 1.0
-        and evidence.get("supplied_by") == "user"
-        and str(evidence.get("supplied_via") or "").startswith("controlled_task_answer:")
-    ):
-        return True
+    if not _explicit_arxiv_revision_admitted(task, source_text):
+        return False
+    if _user_attested_text(evidence):
+        # The user supplied this text: Resolve's warnings bind only once accepted.
+        return user_text_admitted_on_resolve(dict(task, source_tier="fulltext"))
     if _resolve_has_hard_identity_conflict(resolve):
         return False
     if identity_attested:
         return source_identity_attestation_block_reason(task, source_text) is None
+    proof_state, _proof = _sources._coordinate_identity_proof_state(
+        reference, resolve,
+    )
+    if proof_state != "absent" and not _coordinate_proof_admissible_for_verify(
+        reference, resolve, evidence,
+    ):
+        return False
     entry_status = str(evidence.get("identity_status") or "").strip().lower()
     if entry_status == "cited_url_reachable":
         return _cited_url_identity_admitted(task, source_text)
+    if str(evidence.get("mapping") or "").strip() == "cited_url":
+        if source_identity_attestation_block_reason(task, source_text) is not None:
+            return False
     if _bibliographic_identity_corroborated(
         task,
         source_text,
         allow_citation_owned_title_alignment=True,
     ):
         return True
-    if _validated_resolved_doi_identity_admitted(reference, source_text, resolve):
+    if _validated_resolved_doi_identity_admitted(
+        reference, source_text, resolve, evidence,
+    ):
         return True
 
     entry_signal = str(evidence.get("match_signal") or "").strip().lower()

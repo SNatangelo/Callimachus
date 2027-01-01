@@ -1,0 +1,11 @@
+# Inputs of aqt-tool-lock.txt: the macOS Qt SDK download and CMake/Ninja tool venv
+# (prepare_bindings.sh, application Python 3.13). Regenerate the lock (from the
+# repository root) with the command in its header.
+-c ../release-constraints.txt
+aqtinstall==3.3.0
+cmake==4.4.4
+ninja==1.13.2
+py7zr==1.1.3
+packaging==26.3
+setuptools==84.2.1
+soupsieve==4.1.5

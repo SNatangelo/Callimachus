@@ -116,7 +116,7 @@ def _append_dispatch(
         else None,
     }
     if terminal == "completed":
-        answer = {"logical_request_id": request_id, "payload_fingerprint": conn.execute("SELECT prompt_hash FROM llm_logical_requests WHERE logical_request_id=?", (request_id,)).fetchone()[0], "decision": {"source_supports_any": False, "provider_confidence": None}}
+        answer = {"logical_request_id": request_id, "payload_fingerprint": conn.execute("SELECT prompt_hash FROM llm_logical_requests WHERE logical_request_id=?", (request_id,)).fetchone()[0], "decision": {"source_supports_any": False}}
         payload["answer"] = answer
         payload["answer_hash"] = answer_fingerprint(answer, version=FINGERPRINT_VERSION_V2)
     if scheduler_control is not None:
@@ -206,77 +206,32 @@ def test_replay_is_idempotent_secret_free_and_does_not_mutate_run():
     assert run.total_changes == before
 
 
-def test_replay_scheduler_controls_disables_credential_invalid_alias_idempotently(
-    tmp_path,
-):
-    run = _run_connection()
-    control = {
-        "source_event_id": "bad:attempt:terminal",
-        "cooldown": {
-            "credential_id": "provider:1",
-            "model_id": "model",
-            "next_eligible_at": None,
-            "status": "quarantined",
-            "disabled": True,
-            "reason": "credential_invalid",
-        },
-        "lane": None,
-        "profile": None,
-    }
-    _append_dispatch(
-        run,
-        prefix="bad",
-        provider="provider",
-        model="model",
-        credential_id="provider:1",
-        credential_fingerprint=_hash("credential"),
-        terminal="failed",
-        technical_result="credential_invalid",
-        retry_cause="credential_invalid",
-        scheduler_control=control,
+def test_credential_invalid_never_emits_a_shared_quarantine_control(tmp_path):
+    from types import SimpleNamespace
+
+    from core.verify.claim_evidence.domain.cooldown import CooldownSettings
+    from core.verify.claim_evidence.domain.types import TechnicalFailure
+
+    assignment = SimpleNamespace(
+        dispatch_attempt_id="bad:attempt", credential_alias="provider:1",
+        credential_fingerprint=_hash("credential"), model="model",
+        prior_cooldown=None, post_cooldown=False,
     )
-    runtime_path = tmp_path / "runtime.sqlite"
-    runtime_conn = sqlite3.connect(runtime_path)
-    adapter = RuntimeRepository(run, runtime_conn=runtime_conn)
+    result = TechnicalFailure(
+        "support_gate", "request", _hash("payload"), "credential_invalid",
+        http_status=401,
+    )
+    # A rejected key is quarantined in the scheduler's memory for one
+    # execution; nothing shared (and nothing resumable) records it.
+    assert RuntimeRepository.terminal_control(
+        assignment, result, CooldownSettings()) is None
+    run = _run_connection()
+    adapter = RuntimeRepository(
+        run, runtime_conn=sqlite3.connect(tmp_path / "runtime.sqlite"))
     try:
-        assert adapter.replay_scheduler_controls() == 1
-        assert adapter.replay_scheduler_controls() == 0
-        assert adapter.scheduler_controls()["disabled_credentials"] == frozenset(
-            {("provider", "provider:1")}
-        )
-        state = runtime_conn.execute(
-            """
-            SELECT next_eligible_at_ms AS next_eligible_at, disabled, reason
-            FROM credential_state
-            WHERE credential_id = ?
-            """,
-            ("provider:1",),
-        ).fetchone()
-        assert state["disabled"] == 1
-        assert state["reason"] == "credential_invalid"
-        assert state["next_eligible_at"] is None
-        credentials = runtime_conn.execute(
-            """
-            SELECT credential_id, provider_id, credential_alias,
-                   credential_fingerprint
-            FROM credentials ORDER BY credential_id
-            """
-        ).fetchall()
-        assert [tuple(row) for row in credentials] == [
-            ("provider:1", "provider", "provider:1", _hash("credential"))
-        ]
+        assert adapter.scheduler_controls()["disabled_credentials"] == frozenset()
     finally:
         adapter.close()
-    reopened = RuntimeRepository(
-        _run_connection(), runtime_conn=sqlite3.connect(runtime_path)
-    )
-    try:
-        assert reopened.scheduler_controls()["disabled_credentials"] == frozenset(
-            {("provider", "provider:1")}
-        )
-        assert reopened.replay_scheduler_controls() == 0
-    finally:
-        reopened.close()
 
 
 def test_control_projection_must_match_an_authoritative_terminal_event():
@@ -421,5 +376,130 @@ def test_scheduler_state_excludes_foreign_controls_and_preserves_active_controls
         assert state.disabled_lanes == frozenset({("provider", "provider:1", "model")})
         assert state.key_eligibility_ms == ((("provider", "provider:1"), 100),)
         assert state.cooldowns[0][0] == ("provider", "provider:1", "model")
+    finally:
+        adapter.close()
+
+
+def _run_connection_for(run_id):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    ensure_schema(conn)
+    manuscript = "run manuscript"
+    conn.execute("INSERT INTO manuscript_text VALUES(1,?,?,?)", (manuscript, _hash(manuscript), len(manuscript)))
+    conn.execute(
+        "INSERT INTO run VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, "t", "t", "active", "verify", "input", "a" * 64,
+         "standard", None, None, None, None, "b" * 64, None, "fresh"),
+    )
+    return conn
+
+
+def _rate_limited_run(run_id, key, next_eligible_at):
+    run = _run_connection_for(run_id)
+    _append_dispatch(
+        run, prefix="rate", provider="provider", model="model",
+        credential_id="provider:1", credential_fingerprint=_hash(key),
+        terminal="failed", technical_result="rate_limited", retry_cause="rate_limited",
+        scheduler_control={
+            "source_event_id": "rate:attempt:terminal", "lane": None, "profile": None,
+            "cooldown": {
+                "credential_id": "provider:1", "model_id": "model",
+                "next_eligible_at": next_eligible_at * 1000, "status": "cooldown",
+                "disabled": False, "reason": "rate_limited",
+                "payload": {"next_eligible_at": next_eligible_at, "last_applied_seconds": 5,
+                            "learned_seconds": None, "post_cooldown_successes": 0,
+                            "policy_version": "v1"}}},
+    )
+    return run
+
+
+def _keyed_policy(key):
+    return ProviderPolicy(
+        "provider", ("provider:1",), (_hash(key),), ("model",), "seeded_cross_product",
+        (ProviderLane("provider:1", _hash(key), "model", True, True),),
+    )
+
+
+def test_a_key_rotated_into_its_slot_gets_its_own_shared_identity_and_controls(tmp_path):
+    # B11-01: the slot alias stays bound to the first key; a rotated key is
+    # accepted under ``alias#fingerprint`` and never inherits the earlier
+    # key's cooldown, while each run's replay stays idempotent.
+    path = tmp_path / "runtime.sqlite"
+    for run_id, key, until in (("run-a", "key-one", 1760000005), ("run-b", "key-two", 1760000009)):
+        adapter = RuntimeRepository(_rate_limited_run(run_id, key, until), runtime_conn=sqlite3.connect(path))
+        try:
+            assert adapter.replay_dispatch_observations() == 2
+            assert adapter.replay_scheduler_controls() == 1
+            assert adapter.replay_dispatch_observations() == 0
+            assert adapter.replay_scheduler_controls() == 0
+        finally:
+            adapter.close()
+    adapter = RuntimeRepository(runtime_conn=sqlite3.connect(path))
+    empty = {"dispatch_attempts": [], "dispatch_events": []}
+    try:
+        identities = adapter._conn.execute(
+            "SELECT credential_id, credential_fingerprint FROM credentials ORDER BY credential_id").fetchall()
+        assert [tuple(row) for row in identities] == [
+            ("provider:1", _hash("key-one")),
+            (f"provider:1#{_hash('key-two')}", _hash("key-two"))]
+        for key, until in (("key-one", 1760000005), ("key-two", 1760000009), ("key-three", None)):
+            state = adapter.scheduler_state(empty, (_keyed_policy(key),))
+            expected = () if until is None else ((("provider", "provider:1"), until * 1000),)
+            assert state.key_eligibility_ms == expected
+            assert [c[1].next_eligible_at for c in state.cooldowns] == ([] if until is None else [until])
+    finally:
+        adapter.close()
+
+
+def test_shared_unavailable_lanes_never_disable_a_lane_for_a_later_run(tmp_path):
+    # B11-02 (D-3): a lane_unavailable control stays in the shared audit but
+    # scheduler state of any run never reads it back.
+    path = tmp_path / "runtime.sqlite"
+    run = _run_connection()
+    terminal_id, lane_id = _append_dispatch(
+        run, prefix="lane", provider="provider", model="model",
+        credential_id="provider:1", credential_fingerprint=_hash("credential"),
+        terminal="failed", technical_result="lane_unavailable", retry_cause="lane_unavailable",
+        scheduler_control={
+            "source_event_id": "lane:attempt:terminal", "cooldown": None, "profile": None,
+            "lane": {"credential_id": "provider:1", "model_id": "model",
+                     "lane_id": "provider:model:provider:1", "available": False}},
+    )
+    adapter = RuntimeRepository(run, runtime_conn=sqlite3.connect(path))
+    try:
+        adapter.replay_dispatch_observations()
+        assert adapter.replay_scheduler_controls() == 1
+        assert [tuple(row) for row in adapter._conn.execute("SELECT available FROM credential_models")] == [(0,)]
+        state = adapter.scheduler_state({"dispatch_attempts": [], "dispatch_events": []}, (_provider_policy(),))
+        assert state.disabled_lanes == frozenset()
+        assert adapter.scheduler_controls()["disabled_lanes"] == frozenset()
+    finally:
+        adapter.close()
+
+
+def test_a_slot_bound_by_a_concurrent_run_gives_the_key_its_own_identity(tmp_path):
+    # B11-01 race: another run binds the empty slot to its key between this
+    # run's lookup and its registration; the key then takes its scoped id.
+    adapter = RuntimeRepository(
+        _rate_limited_run("run-b", "key-two", 1760000009),
+        runtime_conn=sqlite3.connect(tmp_path / "runtime.sqlite"))
+    register = adapter._register
+    raced = []
+
+    def concurrent_bind(source, shared):
+        if not raced:
+            raced.append(shared)
+            adapter._repo.register_credential(
+                credential_id="provider:1", provider_id="provider", credential_alias="provider:1",
+                credential_fingerprint=_hash("key-one"), created_at="other-run")
+        register(source, shared)
+
+    adapter._register = concurrent_bind
+    try:
+        assert adapter.replay_dispatch_observations() == 2
+        assert raced == ["provider:1"]
+        assert [tuple(row) for row in adapter._conn.execute(
+            "SELECT DISTINCT credential_id FROM model_observations")] == [(f"provider:1#{_hash('key-two')}",)]
     finally:
         adapter.close()

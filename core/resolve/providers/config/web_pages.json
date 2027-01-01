@@ -1,0 +1,96 @@
+{
+  "_comment": "Words, sites and phrases met on web pages.",
+  "_comment_words_beside_authors": "Words of a byline that are no surname.",
+  "words_beside_authors": ["and", "et", "al", "eds", "ed", "editor", "editors", "jr", "sr", "nd"],
+  "_comment_shared_sites": "Sites where anybody publishes: the site says nothing about the author.",
+  "shared_sites": [
+    "academia", "blogger", "blogspot", "facebook", "github", "gitlab", "instagram", "issuu", "linkedin",
+    "medium", "quora", "reddit", "researchgate", "scribd", "slideshare", "substack", "tumblr", "twitter",
+    "weebly", "wixsite", "wordpress", "x", "youtube"
+  ],
+  "_comment_shared_subsites": "The same, for one part of a site.",
+  "shared_subsites": [
+    "archive.org", "docs.google.com", "drive.google.com", "sites.google.com", "web.archive.org"
+  ],
+  "_comment_second_level_domains": "'ac' in 'ox.ac.uk': the name of the site stands before it.",
+  "second_level_domains": ["ac", "co", "com", "edu", "go", "gob", "gov", "gouv", "net", "org", "or"],
+  "_comment_body_suffixes": "Words a body may leave out of the name of its site.",
+  "body_suffixes": ["center", "centre", "corporation", "foundation", "institute", "institution"],
+  "_comment_words_after_a_name": "The name of a body ends before them.",
+  "words_after_a_name": ["by", "for", "from", "to", "with"],
+  "_comment_words_before_a_date_in_text": "A date after one of these belongs to the text, not to the page.",
+  "words_before_a_date_in_text": ["after", "before", "between", "during", "in", "of", "since", "until"],
+  "_comment_access_check_phrases": "The page asks to prove one is human instead of giving the record.",
+  "access_check_phrases": [
+    "session verification", "checking your browser", "enable javascript", "verifying you are human",
+    "verifying your browser", "just a moment"
+  ],
+  "_comment_no_page_phrases": "A page whose title holds one of these is not the page that was cited: it is missing, or the address is for sale. English 'not found' is in cited_page.py.",
+  "no_page_phrases": [
+    "nothing found for", "no results for", "no results found", "nothing was found",
+    "pagina non trovata", "pagina non disponibile", "pagina inesistente", "nessun risultato per",
+    "nessun risultato trovato", "documento non trovato", "contenuto non trovato",
+    "contenuto non disponibile", "la pagina non esiste", "seite nicht gefunden", "seite nicht verfügbar",
+    "seite wurde nicht gefunden", "seite konnte nicht gefunden werden", "seite existiert nicht",
+    "page introuvable", "page non trouvée", "page n'existe pas", "page n'a pas été trouvée",
+    "página no encontrada", "página no disponible", "la página no existe",
+    "página não encontrada", "página não disponível", "página não existe", "pagina niet gevonden",
+    "sidan hittades inte", "siden blev ikke fundet", "siden ble ikke funnet", "sivua ei löydy",
+    "nie znaleziono strony", "strona nie została znaleziona", "страница не найдена",
+    "website expired", "website has expired", "site is under maintenance", "sito in manutenzione",
+    "pagina in manutenzione", "contenuto rimosso", "pagina non è più disponibile", "la pagina è stata spostata",
+    "page has moved", "qualcosa è andato storto", "something went wrong", "internal server error",
+    "service unavailable", "bad gateway", "gateway timeout", "welcome to nginx", "apache2 default page",
+    "access to this page has been denied", "accesso con spid",
+    "domain may be for sale", "domain is for sale", "domain name is for sale", "domain for sale",
+    "buy this domain", "domain is parked", "domain has expired", "dominio in vendita"
+  ],
+  "_comment_no_page_titles": "The same, when it is the whole title or stands beside the name of the site: pages that ask to log in or to accept something first.",
+  "no_page_titles": [
+    "oops", "whoops", "accedi", "entra", "it works", "site maintenance", "maintenance mode", "area riservata", "accesso negato", "accesso riservato", "errore",
+    "errore 404", "login", "log in or sign up", "sign in or sign up", "authentication required",
+    "login required", "members only", "restricted area", "restricted access", "anmelden", "anmeldung",
+    "zugriff verweigert", "fehler", "fehler 404", "connexion", "se connecter", "accès refusé", "accès interdit",
+    "erreur", "erreur 404", "iniciar sesión", "acceso denegado", "acceso restringido", "error 404",
+    "acesso negado", "inloggen", "before you continue", "cookie consent", "cookies required",
+    "privacy settings", "account suspended", "coming soon", "under construction", "in costruzione"
+  ],
+  "_comment_pages_about_a_work": "Beside the title of a work, the page speaks of it and is not the work. 'Review', 'Comment' and 'Letter' alone are left out: they also label the work itself.",
+  "pages_about_a_work": [
+    "book review", "book reviews", "review of", "review essay", "comment on", "comments on", "commentary on",
+    "response to", "reply to", "erratum", "errata", "corrigendum", "correction", "correction to",
+    "retraction notice", "summary of", "recensione", "recensione di", "commento a", "rezension",
+    "buchbesprechung", "kommentar zu", "compte rendu", "compte rendu de", "commentaire sur", "reseña",
+    "reseña de", "comentario sobre", "resenha", "comunicato stampa", "press release", "comunicado de prensa",
+    "communiqué de presse", "pressemitteilung", "presentazione del volume", "discussion of", "letter to the editor on",
+    "interview with the author", "intervista all'autore", "risposta a"
+  ],
+  "_comment_words_before_a_title": "Sites that show the text of a work write them before its title.",
+  "words_before_a_title": ["pdf", "view of", "full text of", "download", "vista de", "vista di", "vue de"],
+  "_comment_words_of_works_seldom_online": "With the words in web_title_search.py: talks and chapters, often on no page of their own.",
+  "words_of_works_seldom_online": [
+    "edited by", "a cura di", "atti del", "atti della", "atti dell", "atti di", "congresso nazionale", "convegno",
+    "actes du", "actes de", "actas del", "actas de", "anais do", "tagungsband", "comunicazione orale"
+  ],
+  "_comment_words_of_meeting_papers": "'In <one of these> (pp. 1-9)' is a paper read at a meeting, not a chapter of a book.",
+  "words_of_meeting_papers": [
+    "proc.", "advances in neural", "lecture notes", "conf.", "findings of", "transactions",
+    "journal", "association for", "ieee", "acm", "aaai"
+  ],
+  "_comment_languages_beside_a_reference": "The language of the text, in that language or abbreviated: 'Italiano.', 'Ger.'. English is left out.",
+  "languages_beside_a_reference": [
+    "italiano", "deutsch", "français", "español", "português", "nederlands", "polski", "ger", "fre", "ita", "spa",
+    "por", "rus", "chi", "jpn"
+  ],
+  "_comment_words_before_an_author": "After a title and before a name, they start the byline: '<title> by Ann Roe'.",
+  "words_before_an_author": ["by", "par", "von", "por", "di", "de"],
+  "_comment_words_beside_an_address": "With the months: words around a web address, no part of the title.",
+  "words_beside_an_address": [
+    "accessed", "at", "available", "from", "http", "https", "last", "link", "on", "online", "retrieved",
+    "see", "url", "viewed", "visited", "website"
+  ],
+  "_comment_address_endings_after_a_doi": "What the address of a page writes after the DOI, which does not hold it.",
+  "address_endings_after_a_doi": [".pdf", ".full", "/full", "/abstract", "/pdf", "/epdf", "/html", "/meta"],
+  "_comment_springer_refusal_phrases": "A SpringerLink page with one of these is a refusal, not an issue.",
+  "springer_refusal_phrases": ["access denied", "verify you are human", "captcha"]
+}

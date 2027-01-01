@@ -255,6 +255,14 @@ def _record_fetch_attempts(run_dir: str, ref_id: str, fetched: dict, resolve_res
                         row.get("frozen_candidate_id") == frozen_candidate_id
                         and row.get("outcome") == "deadline_exceeded"
                     ):
+                        # Who claimed a candidate records its end, and one fetched
+                        # again by a resumed run keeps the history it has.
+                        record = repo.get_frozen_fetch_candidate_record(frozen_candidate_id)
+                        if any(
+                            event["event_type"] != "admitted"
+                            for event in record["events"]
+                        ):
+                            break
                         repo.record_frozen_fetch_candidate_event(
                             frozen_candidate_id,
                             "deadline_skipped",

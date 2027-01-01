@@ -1,7 +1,9 @@
 # Microsoft Store preparation
 
 This contract concerns the separate Windows MSIX channel. It does not certify
-the app. NSIS, Linux and macOS archives remain separate channels.
+the app. NSIS, Linux and macOS packages remain separate channels.
+[Release channels](../maintainers/packaging/release-channels.md)
+says who builds each channel and how its installed app is updated.
 
 For the native runtime recipe, package identity and assembly commands, see
 [Microsoft Store build](microsoft-store-build.md).
@@ -21,7 +23,7 @@ For the native runtime recipe, package identity and assembly commands, see
   access without signing in and enter the live privacy URL in Partner Center.
   Bundled local documents alone do not provide a public submission URL.
 - Review credential storage and endpoint security for this distribution.
-  Compiled 2.0 stores saved API keys, tokens, passwords and its generated
+  The compiled app stores saved API keys, tokens, passwords and its generated
   report-signing key in Windows Credential Manager; non-secret settings use
   per-user `settings.conf`, with read-only `settings.defaults` bundled in the app.
   Vault failures do not fall back to plaintext. Source launches still use dotenv;
@@ -29,7 +31,7 @@ For the native runtime recipe, package identity and assembly commands, see
   Existing explicit signing-key-file references keep their file-based behavior.
   Process-environment overrides and external CLI logins remain separate inputs.
   Settings exports can contain secrets and are encrypted only when the user
-  chooses password encryption. See [Desktop settings and credentials](../user/en/09-desktop-packages.md#settings-and-credentials-in-20).
+  chooses password encryption. See [Desktop settings and credentials](../user/en/09-desktop-packages.md#settings-and-credentials).
   Native vault storage is not a claim that all local data or exports are encrypted,
   or that Store security requirements have been certified.
 - Provide AGPL-3.0-only terms, complete corresponding sources for the shipped
@@ -40,7 +42,7 @@ For the native runtime recipe, package identity and assembly commands, see
 
 ## Package contract
 
-Use `packaging/build_msix.py` on a tested Windows x64 onedir distribution.
+Use `packaging/windows/build_msix.py` on a tested Windows x64 onedir distribution.
 `--help` lists the mandatory inputs. It does not invoke PyInstaller or NSIS.
 It requires the real Store identity and a selected x64
 `Microsoft.VCLibs.140.00.UWPDesktop` framework package. The builder checks the
@@ -53,7 +55,7 @@ PowerShell prerequisite downloader or request administrator elevation. It uses
 the full-trust desktop capability needed by the Win32 app. Code, documentation
 and models are immutable installed resources; data and caches belong elsewhere.
 
-MakeAppx from the Windows SDK is needed when compilation is authorised. Store
+MakeAppx from the Windows SDK is needed to assemble the package. Store
 signs accepted MSIX submissions. A local installation trial needs a signed test
 package and a trusted test certificate; never ship development signing keys.
 Keep build metadata, notices and source revision aligned with the payload.
@@ -74,9 +76,10 @@ Completing a run does not certify every citation as correct. Reports can contain
 personal information and copyrighted passages: review them before publication.
 
 Python, the GUI and OCR models are included. Browser capture in Guided Fetch
-requires Google Chrome installed separately. Optional Claude, Codex and Gemini
-CLI backends require their respective external installation and login; the app
-does not install them. A bibliography-only workflow works without selecting a
+requires Google Chrome installed separately. Optional Claude, Codex and
+Antigravity CLI backends are external programs that need your own account: the
+app can install or update them when you ask, and you complete their login. A
+bibliography-only workflow works without selecting a
 semantic LLM but still uses online services.
 
 Privacy information and AI reporting are available in Info. Reporting opens a
@@ -99,8 +102,9 @@ contenere dati personali e passaggi protetti: controllali prima di pubblicarli.
 
 Python, GUI e modelli OCR sono inclusi. La cattura nel fetch assistito richiede
 Google Chrome installato separatamente. I backend CLI opzionali di Claude,
-Codex e Gemini richiedono la relativa installazione esterna e il login;
-Callimachus non li installa. La modalità bibliografica funziona senza LLM
+Codex e Antigravity sono programmi esterni che richiedono un tuo account:
+Callimachus può installarli o aggiornarli su richiesta e il login lo completi
+tu. La modalità bibliografica funziona senza LLM
 selezionate ma continua a utilizzare servizi online.
 
 In Info sono disponibili privacy e segnalazioni IA. Si apre un modulo pubblico
@@ -132,12 +136,12 @@ must have a way to exercise the full functionality.
 - New analysis, manual review, deferred review, assisted fetch, file supply,
   identity attestation, OCR queue, Stop and Resume.
 - Verify with the supplied backend, inspect verdicts/provenance, generate and
-  export HTML, and open it in a separate browser. MSIX AppData virtualisation
-  can affect external access to report files.
+  export HTML, and open it in a separate browser. The data root is
+  `%USERPROFILE%\Callimachus`, outside MSIX AppData virtualisation.
 - Console paging/export, file dialogs, Guided Fetch capture, missing Chrome /
   CLI messages, and optional external CLI login with packaged child execution.
 - Update using the same identity/publisher and a higher version; check retained
-  configuration/runs and uninstall behavior. Run Windows App Certification Kit
+  configuration/runs and that uninstall leaves `%USERPROFILE%\Callimachus`. Run Windows App Certification Kit
   and resolve its findings before submission.
 - Live public privacy, reporting and corresponding-source links.
 

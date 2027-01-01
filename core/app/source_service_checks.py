@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 
+from core.infra.tls import trusted_tls_context
+
 
 REQUEST_TIMEOUT_SECONDS = 6
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -68,6 +70,11 @@ _GOOGLE_BOOKS_REASON_ERRORS = {
     "API_KEY_HTTP_REFERRER_BLOCKED": "The API key's HTTP-referrer restriction blocks this desktop request.",
     "API_KEY_IP_ADDRESS_BLOCKED": "The API key's IP-address restriction blocks this desktop request.",
 }
+
+_RATE_LIMITED_ERROR = "The service is rate-limiting this check; the key was not validated."
+_CREDIT_EXHAUSTED_ERROR = (
+    "The service reports no remaining credit or a plan limit; the key was not validated."
+)
 
 
 def _request_for_key(name: str, key: str) -> tuple[urllib.request.Request, frozenset[int]] | None:
@@ -157,8 +164,21 @@ def _request_for_key(name: str, key: str) -> tuple[urllib.request.Request, froze
             method="POST",
         ), frozenset({200})
     elif name == "TAVILY_API_KEY":
+        # One minimal search proves the key can actually search; /usage only
+        # proves the key authenticates and does not reflect remaining credit.
         headers["Authorization"] = f"Bearer {key}"
-        url = "https://api.tavily.com/usage"
+        headers["Content-Type"] = "application/json"
+        body = json.dumps({
+            "query": "citation verification",
+            "max_results": 1,
+            "search_depth": "basic",
+        }).encode("utf-8")
+        return urllib.request.Request(
+            "https://api.tavily.com/search",
+            data=body,
+            headers=headers,
+            method="POST",
+        ), frozenset({200})
     elif name == "MOJEEK_API_KEY":
         params = {
             "q": "citation verification",
@@ -189,7 +209,10 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _perform(request: urllib.request.Request) -> tuple[int, bytes]:
     try:
-        opener = urllib.request.build_opener(_NoRedirectHandler())
+        opener = urllib.request.build_opener(
+            _NoRedirectHandler(),
+            urllib.request.HTTPSHandler(context=trusted_tls_context()),
+        )
         with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             status = int(getattr(response, "status", None) or response.getcode())
             body = response.read(MAX_RESPONSE_BYTES)
@@ -215,8 +238,10 @@ def _failure(status_code: int) -> dict[str, object]:
         error = f"The service redirected this request (HTTP {status_code}); the key was not validated."
     elif status_code == 404:
         error = "The service endpoint or requested resource was not found (HTTP 404); this does not establish that the key is invalid."
+    elif status_code in {402, 432, 433}:
+        error = _CREDIT_EXHAUSTED_ERROR
     elif status_code == 429:
-        error = "The service is rate-limiting this check; the key was not validated."
+        error = _RATE_LIMITED_ERROR
     elif status_code in {408, 425}:
         error = "The service could not complete this check; the key was not validated."
     elif status_code >= 500:
@@ -286,8 +311,11 @@ def _body_error(name: str, body: bytes) -> str | None:
         if isinstance(response, dict):
             status = str(response.get("status") or "").strip()
             if status and status.upper() != "OK":
-                if "limit" in status.casefold() or "rate" in status.casefold():
-                    return "The service is rate-limiting this check; the key was not validated."
+                folded = status.casefold()
+                if "rate" in folded:
+                    return _RATE_LIMITED_ERROR
+                if "limit" in folded or "credit" in folded or "quota" in folded:
+                    return _CREDIT_EXHAUSTED_ERROR
                 return "The service did not confirm this key."
     if name in {"SPRINGER_NATURE_META_API_KEY", "SPRINGER_NATURE_OPEN_ACCESS_API_KEY"}:
         if isinstance(data, dict):
@@ -340,7 +368,7 @@ def _is_success_response(name: str, body: bytes, status_code: int) -> bool:
     if name in {"SEMANTIC_SCHOLAR_API_KEY", "LENS_API_KEY"}:
         return type(data.get("total")) is int and isinstance(data.get("data"), list)
     if name == "TAVILY_API_KEY":
-        return isinstance(data.get("key"), dict) and isinstance(data.get("account"), dict)
+        return isinstance(data.get("results"), list)
     if name == "MOJEEK_API_KEY":
         response = data.get("response")
         return isinstance(response, dict) and response.get("status") == "OK" and isinstance(response.get("results"), list)

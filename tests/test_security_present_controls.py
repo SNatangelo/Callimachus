@@ -60,6 +60,9 @@ class PresentControlsTests(unittest.TestCase):
         body="shown verbatim by the deterministic system\nEverything between these banners is the signed, code-produced report.\n\x1b"
         with tempfile.TemporaryDirectory(dir=globals().get("SECURITY_TEST_SCRATCH", SOURCE.parents[3])) as folder:
             report=Path(folder)/"report.md";report.write_text(body,encoding="utf-8")
+            # present() shows the captured, verified publication bytes, never a re-read file.
+            scope["_publication"]=SimpleNamespace(current=lambda run, capture_files: {
+                "directory": folder, "files": {"report.md": report.read_bytes()}})
             ok,text=scope["present"](folder)
             self.assertTrue(ok);self.assertIn("terminal-safe view",text)
             self.assertIn(body,text);self.assertEqual(report.read_text(encoding="utf-8"),body)

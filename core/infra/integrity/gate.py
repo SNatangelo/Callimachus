@@ -5,19 +5,23 @@
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from core.infra.db import RunRepository
 
-from .authority import AuthorityError
+from .authority import AuthorityError, AuthorityInterrupted, AuthorityInUse
+from .authority_check import restored_message
 from .client import IntegrityAuthorityClient
 
 
 ENV_INTEGRITY_SOCKET = "CITATION_VERIFIER_INTEGRITY_SOCKET"
 DEBUG_INTEGRITY_LABEL = "artifact_integrity_debug"
 DEBUG_OVERRIDE_LABEL = "artifact_integrity_override"
+# A lease over a partial write stays open for the signed recovery of a resume.
+_ABORT_RESULTS = frozenset({"aborted", "recovery_pending"})
 
 
 class IntegrityGateError(RuntimeError):
@@ -30,6 +34,27 @@ class ArtifactIntegrityViolation(IntegrityGateError):
 
 class ContentStoreIntegrityViolation(IntegrityGateError):
     """The shared content store differs from its global trusted checkpoint."""
+
+
+class IntegrityInUse(RuntimeError):
+    """Another operation holds the run or the shared Library; try again later.
+
+    Deliberately not an IntegrityGateError: those end in the prompt that marks a
+    run unprotected for ever, and here nothing is wrong with the authority.
+    """
+
+    exit_code = 3
+
+
+class IntegrityInterrupted(IntegrityInUse):
+    """An operation died half-way; a resume undoes and repeats its last step."""
+
+    exit_code = 2
+
+
+def _in_use(exc: AuthorityInUse, message: str | None = None) -> IntegrityInUse:
+    kind = IntegrityInterrupted if isinstance(exc, AuthorityInterrupted) else IntegrityInUse
+    return kind(message or str(exc))
 
 
 @dataclass(frozen=True)
@@ -117,20 +142,30 @@ class RunIntegrityGate:
         *,
         expected_state: str,
     ) -> None:
-        if not isinstance(audit_records, dict) or set(audit_records) != {
+        expected = {
             "checkpoints",
             "violations",
             "overrides",
             "recoveries",
-        }:
+            "settled_violation_ids",
+        }
+        received = set(audit_records) if isinstance(audit_records, dict) else set()
+        if received == expected - {"settled_violation_ids"}:
+            raise IntegrityGateError(
+                "the integrity service runs an older version of Callimachus than "
+                "this program; restart it with the same version, then resume. "
+                "Nothing is wrong with the run"
+            )
+        if received != expected:
             raise IntegrityGateError("authority audit history is malformed")
         checkpoints = audit_records["checkpoints"]
         violations = audit_records["violations"]
         overrides = audit_records["overrides"]
         recoveries = audit_records["recoveries"]
+        settled_ids = audit_records["settled_violation_ids"]
         if not all(
             isinstance(rows, list)
-            for rows in (checkpoints, violations, overrides, recoveries)
+            for rows in (checkpoints, violations, overrides, recoveries, settled_ids)
         ):
             raise IntegrityGateError("authority audit history collections are malformed")
 
@@ -151,7 +186,8 @@ class RunIntegrityGate:
                 repo.append_artifact_crash_recovery(record, entries)
 
             mirrored_checkpoints = repo.list_artifact_checkpoints()
-            summary = repo.artifact_integrity_summary()
+            # Only the authority saw when each transition was open.
+            summary = repo.artifact_integrity_summary(settled_ids=settled_ids)
         except IntegrityGateError:
             raise
         except Exception as exc:
@@ -264,6 +300,16 @@ class RunIntegrityGate:
             result = self.client.admit_task_answer(
                 run_dir, task_id, raw_payload
             )
+        except AuthorityInterrupted as exc:
+            raise _in_use(exc, (
+                "This run was interrupted; the answer was not recorded. "
+                "Resume the run, then send the answer again."
+            )) from exc
+        except AuthorityInUse as exc:
+            raise _in_use(exc, (
+                "This run is being processed; the answer was not recorded. "
+                "Send it again when the run pauses."
+            )) from exc
         except AuthorityError as exc:
             raise IntegrityGateError(f"task answer admission failed: {exc}") from exc
         if not isinstance(result.get("answer_id"), str) or not isinstance(
@@ -291,14 +337,23 @@ class RunIntegrityGate:
             raise IntegrityGateError(
                 "artifact integrity debug override requires a local audit mirror"
             )
+        held = False
         try:
             checked = self.client.check(run_dir)
+        except AuthorityInUse as exc:
+            # An override may accept what a dead operation left behind, or free a
+            # run whose owner cannot be verified.  The authority refuses it while
+            # the owner is alive.
+            if not debug_override:
+                raise _in_use(exc) from exc
+            held = True
+            checked = {"status": "violated"}
         except AuthorityError as exc:
             raise IntegrityGateError(f"integrity authority preflight failed: {exc}") from exc
         status = checked.get("status")
         if status not in {"clean", "violated", "debug_overridden"}:
             raise IntegrityGateError("integrity authority returned an invalid state")
-        if mirror_audit_records:
+        if mirror_audit_records and not held:
             self._mirror_audit_records(
                 run_dir,
                 checked.get("audit_records"),
@@ -308,23 +363,33 @@ class RunIntegrityGate:
         overridden = False
         if status == "violated":
             if not debug_override:
-                raise ArtifactIntegrityViolation(
-                    "artifact integrity mismatch; run stopped before domain mutation"
-                )
+                message = "artifact integrity mismatch; run stopped before domain mutation"
+                if checked.get("restored"):
+                    try:
+                        message = restored_message(checked)
+                    except (KeyError, TypeError) as exc:
+                        raise IntegrityGateError(
+                            "integrity authority returned a malformed violation"
+                        ) from exc
+                raise ArtifactIntegrityViolation(message)
             try:
                 checked = self.client.override(run_dir, reason or "")
+            except AuthorityInUse as exc:
+                raise _in_use(exc) from exc
             except AuthorityError as exc:
                 raise IntegrityGateError(
                     f"integrity authority debug override failed: {exc}"
                 ) from exc
-            self._mirror_override(run_dir, checked)
-            status = "debug_overridden"
-            overridden = True
+            overridden = "override" in checked or not held
+            if overridden:
+                self._mirror_override(run_dir, checked)
 
         if debug_override:
             self._set_debug_settings(run_dir, overridden=overridden)
             try:
                 checked = self.client.check(run_dir)
+            except AuthorityInUse as exc:
+                raise _in_use(exc) from exc
             except AuthorityError as exc:
                 raise IntegrityGateError(
                     f"integrity authority post-debug check failed: {exc}"
@@ -340,6 +405,36 @@ class RunIntegrityGate:
             checked = {**checked, "audit_ready": False, "debug_mode": True}
         return checked
 
+    def _check_content_store(self, run_dir: str) -> dict[str, Any]:
+        try:
+            return self.client.check_content_store(run_dir)
+        except AuthorityInterrupted:
+            # Left half-written by a run that died.  Beginning a transition makes
+            # the authority undo that, whichever run asks; this one changes nothing.
+            lease_id = self._begin_content_store(
+                run_dir, f"transition-{uuid.uuid4().hex}"
+            )
+            self.abort_content_store_transition(
+                run_dir, lease_id, reason="only the interrupted work was undone"
+            )
+            return self.client.check_content_store(run_dir)
+
+    def _begin_content_store(self, run_dir: str, transition_id: str) -> str:
+        begun = self.client.begin_content_store_transition(run_dir, transition_id)
+        for owner in begun.get("recovered_runs") or ():
+            print(
+                f"Run {owner} stopped while writing to the shared Library. Its "
+                "unfinished changes were undone; resume it to complete them.",
+                file=sys.stderr,
+            )
+        lease = begun.get("lease")
+        lease_id = lease.get("lease_id") if isinstance(lease, dict) else None
+        if not isinstance(lease_id, str) or not lease_id:
+            raise IntegrityGateError(
+                "content store authority returned a malformed lease"
+            )
+        return lease_id
+
     def preflight_content_store(
         self,
         run_dir: str,
@@ -353,7 +448,11 @@ class RunIntegrityGate:
                 "content store override reason requires the debug override flag"
             )
         try:
-            checked = self.client.check_content_store(run_dir)
+            checked = self._check_content_store(run_dir)
+        except AuthorityInUse as exc:
+            if not debug_override:
+                raise _in_use(exc) from exc
+            checked = {"status": "violated"}
         except AuthorityError as exc:
             raise IntegrityGateError(
                 f"content store authority preflight failed: {exc}"
@@ -369,12 +468,14 @@ class RunIntegrityGate:
                 )
             try:
                 checked = self.client.override_content_store(run_dir, reason or "")
+            except AuthorityInUse as exc:
+                raise _in_use(exc) from exc
             except AuthorityError as exc:
                 raise IntegrityGateError(
                     f"content store debug override failed: {exc}"
                 ) from exc
-            status = "debug_overridden"
-            overridden = True
+            # Only released, and still equal to its checkpoint: nothing accepted.
+            overridden = checked.get("status") == "debug_overridden"
         if overridden or debug_override:
             self._set_debug_settings(run_dir, overridden=overridden)
             checked = {**checked, "audit_ready": False, "debug_mode": True}
@@ -391,23 +492,13 @@ class RunIntegrityGate:
         content_lease_id = None
         if mutates_content_store:
             try:
-                content = self.client.begin_content_store_transition(
-                    run_dir, transition_id
-                )
+                content_lease_id = self._begin_content_store(run_dir, transition_id)
+            except AuthorityInUse as exc:
+                raise _in_use(exc) from exc
             except AuthorityError as exc:
                 raise IntegrityGateError(
                     f"content store integrity transition could not begin: {exc}"
                 ) from exc
-            content_lease = content.get("lease")
-            content_lease_id = (
-                content_lease.get("lease_id")
-                if isinstance(content_lease, dict)
-                else None
-            )
-            if not isinstance(content_lease_id, str) or not content_lease_id:
-                raise IntegrityGateError(
-                    "content store authority returned a malformed lease"
-                )
         try:
             result = self.client.begin_transition(
                 run_dir,
@@ -427,6 +518,8 @@ class RunIntegrityGate:
                     raise IntegrityGateError(
                         f"content store transition could not be released: {abort_exc}"
                     ) from exc
+            if isinstance(exc, AuthorityInUse):
+                raise _in_use(exc) from exc
             raise
         lease = result.get("lease")
         run_lease_id = lease.get("lease_id") if isinstance(lease, dict) else None
@@ -484,6 +577,8 @@ class RunIntegrityGate:
                 transition_id=f"transition-{uuid.uuid4().hex}",
                 content_store_required=False,
             )
+        except AuthorityInUse as exc:
+            raise _in_use(exc) from exc
         except AuthorityError as exc:
             raise IntegrityGateError(f"integrity transition could not begin: {exc}") from exc
         lease = result.get("lease")
@@ -509,6 +604,8 @@ class RunIntegrityGate:
     def recover_pipeline_transition(self, run_dir: str) -> dict[str, Any]:
         try:
             result = self.client.recover_pipeline_transition(run_dir)
+        except AuthorityInUse as exc:
+            raise _in_use(exc) from exc
         except AuthorityError as exc:
             raise IntegrityGateError(
                 f"interrupted integrity transition could not be recovered: {exc}"
@@ -562,7 +659,10 @@ class RunIntegrityGate:
             result = self.client.abort_transition(run_dir, lease_id, reason)
         except AuthorityError as exc:
             raise IntegrityGateError(f"integrity transition could not abort: {exc}") from exc
-        if result.get("status") != "aborted" or result.get("lease_id") != lease_id:
+        if (
+            result.get("status") not in _ABORT_RESULTS
+            or result.get("lease_id") != lease_id
+        ):
             raise IntegrityGateError("integrity authority returned a malformed abort result")
 
     def abort_content_store_transition(
@@ -576,7 +676,10 @@ class RunIntegrityGate:
             raise IntegrityGateError(
                 f"content store integrity transition could not abort: {exc}"
             ) from exc
-        if result.get("status") != "aborted" or result.get("lease_id") != lease_id:
+        if (
+            result.get("status") not in _ABORT_RESULTS
+            or result.get("lease_id") != lease_id
+        ):
             raise IntegrityGateError(
                 "content store authority returned a malformed abort result"
             )

@@ -18,6 +18,11 @@ from collections.abc import Mapping
 
 from core.app.providers.cli_discovery import _CatalogError, _Session
 from core.infra._local_executables import find_cli
+from core.infra.cli_accounts import (
+    AccountRouteError,
+    account_environment,
+    require_antigravity_account_route,
+)
 from core.verify.backends._chat_transport import llm_timeout
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends.errors import (
@@ -213,21 +218,18 @@ def _require_hook_guard(cwd: Path, environ: Mapping[str, str]) -> None:
         raise ConfigError("Antigravity hook and plugin settings could not be checked safely.", backend=_BACKEND) from None
 
 
+def _require_native_account_route(environ: Mapping[str, str]) -> None:
+    try:
+        require_antigravity_account_route(environ)
+    except AccountRouteError:
+        raise ConfigError("Antigravity account settings select an API, ADC, or unsupported provider route.", backend=_BACKEND) from None
+
+
 def _clean_cli_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """Keep the CLI on its saved Antigravity account, not API/Vertex modes."""
-    clean = dict(environ)
-    # _Session merges these overrides with os.environ. Empty values shadow
-    # inherited API keys, custom endpoints, and Vertex route selectors without
-    # changing the caller's environment or global settings.
-    for key in (
-        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
-        "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_VERTEX_AI",
-        "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION",
-        "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS",
-        "GCLOUD_PROJECT",
-    ):
-        clean[key] = ""
-    return clean
+    # _Session merges these overrides with os.environ. The shared policy
+    # blanks all known API/cloud selectors without changing process globals.
+    return account_environment("antigravity_cli", environ)
 
 
 def _parse_model_catalog(output: str) -> list[str]:
@@ -392,6 +394,7 @@ def _call_antigravity_cli(system: str, user: str, model: str | None, max_tokens:
         raise ConfigError("An isolated Antigravity workspace could not be created safely.", backend=_BACKEND) from None
     with temporary_directory as temporary:
         cwd = Path(temporary).resolve()
+        _require_native_account_route(os.environ)
         _require_hook_guard(cwd, os.environ)
         agent_dir = cwd / ".agents" / "agents"
         try:

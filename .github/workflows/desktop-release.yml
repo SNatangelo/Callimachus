@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Desktop packages
 
+# See docs/maintainers/packaging/release-channels.md for the release procedure.
 on:
   pull_request:
     branches: [main]
     paths-ignore:
       - "README.md"
       - "docs/**"
-      - "knowledge/**"
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish release from the exact Callimachus-${VERSION} branch after all gates pass
+        description: Publish the release from the Callimachus-VERSION branch or its v tag after all gates pass
         type: boolean
         default: false
       native_macos_fixture:
@@ -36,36 +36,17 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
-      release_tag: ${{ steps.release-config.outputs.release_tag }}
-      source_version: ${{ steps.release-config.outputs.source_version }}
+      release_tag: ${{ steps.release-plan.outputs.release_tag }}
+      source_version: ${{ steps.release-plan.outputs.source_version }}
+      github_release: ${{ steps.release-plan.outputs.github_release }}
+      publish: ${{ steps.release-plan.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Validate source version and publication ref
-        id: release-config
+      - name: Select the release target and the GitHub update marker
+        id: release-plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          SOURCE_REF: ${{ github.ref }}
-          RELEASE_TAG: ${{ github.ref_name }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
-        run: |
-          source_version="$(tr -d '[:space:]' < VERSION)"
-          test -n "$source_version"
-          expected_tag="v${source_version}"
-          if [[ "$SOURCE_REF" == refs/tags/* && "$RELEASE_TAG" != "$expected_tag" ]]; then
-            echo "Tag $RELEASE_TAG does not match VERSION ($expected_tag)" >&2
-            exit 1
-          fi
-          if [[ "$EVENT_NAME" == workflow_dispatch && "$PUBLISH_RELEASE" == true ]]; then
-            expected_branch="Callimachus-${source_version}"
-            if [[ "$SOURCE_REF" != "refs/heads/${expected_branch}" ]]; then
-              echo "Manual publication requires refs/heads/${expected_branch}" >&2
-              exit 1
-            fi
-          fi
-          {
-            echo "release_tag=${expected_tag}"
-            echo "source_version=${source_version}"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 packaging/release_target.py plan
       - name: Select affected desktop platforms
         id: select
         env:
@@ -95,7 +76,7 @@ jobs:
         if: runner.os == 'macOS'
         id: macos-runtime
         shell: bash
-        run: bash packaging/prepare_macos_runtime.sh
+        run: bash packaging/macos/prepare_runtime.sh
       - name: Install Linux Qt platform libraries
         if: runner.os == 'Linux'
         run: |
@@ -110,20 +91,20 @@ jobs:
         run: python packaging/bootstrap_pip.py
       - name: Ensure pinned packaging and Brotli before Pillow validation
         if: runner.os == 'Windows'
-        run: python packaging/prepare_windows_pillow.py --ensure-parent-packaging
+        run: python packaging/windows/prepare_pillow.py --ensure-parent-packaging
       - name: Fingerprint verified Windows Pillow toolchain
         id: windows-pillow
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python packaging/prepare_windows_pillow.py --fingerprint >> $env:GITHUB_OUTPUT
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        run: python packaging/windows/prepare_pillow.py --fingerprint >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.os == 'Windows'
         with:
           path: build/security-pillow/cache
           key: ${{ steps.windows-pillow.outputs.key }}
       - name: Build or restore verified Windows Pillow wheel
         if: runner.os == 'Windows'
-        run: python packaging/prepare_windows_pillow.py
+        run: python packaging/windows/prepare_pillow.py
       - name: Install qualified Windows Pillow before runtime dependencies
         if: runner.os == 'Windows'
         run: >-
@@ -141,26 +122,40 @@ jobs:
         shell: bash
         run: >-
           "$RUNTIME_PYTHON" -m pip install --only-binary=:all:
-          -c packaging/macos-cryptography-build-constraints.txt packaging==26.3
+          --require-hashes -r packaging/macos/runtime-packaging-lock.txt
       - name: Build verified Intel cryptography wheel for macOS 14.4
         if: runner.os == 'macOS' && runner.arch == 'X64'
         env:
           RUNTIME_PYTHON: ${{ steps.macos-runtime.outputs.python-path }}
         shell: bash
         run: >-
-          "$RUNTIME_PYTHON" packaging/prepare_macos_cryptography.py
+          "$RUNTIME_PYTHON" packaging/macos/prepare_cryptography.py
+      # Every runtime and build dependency, transitive ones included, comes from the
+      # hash-locked packaging/release-lock.txt. A wheel installed and verified before this
+      # step (Windows Pillow, Intel macOS cryptography) already satisfies its pin and stays.
       - name: Install runtime and build dependencies on the runner
         if: runner.os != 'macOS' || runner.arch != 'X64'
-        shell: bash
         run: |
-          python -m pip install --only-binary=:all: -r requirements.txt -r requirements-gui.txt -r requirements-ocr.txt -r requirements-rag.txt -c packaging/release-constraints.txt
-          python -m pip install --only-binary=:all: pyinstaller==6.22.3 pytest -c packaging/release-constraints.txt
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt
       - name: Install runtime and build dependencies with verified Intel cryptography wheel
         if: runner.os == 'macOS' && runner.arch == 'X64'
         shell: bash
         run: |
-          python -m pip install --only-binary=:all: --find-links build/security-cryptography/wheelhouse -r requirements.txt -r requirements-gui.txt -r requirements-ocr.txt -r requirements-rag.txt -c packaging/release-constraints.txt
-          python -m pip install --only-binary=:all: pyinstaller==6.22.3 pytest -c packaging/release-constraints.txt
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          provenance = json.loads(Path("build/desktop/macos-cryptography-provenance-x86_64.json").read_text(encoding="utf-8"))
+          wheel = Path("build/security-cryptography/wheelhouse") / provenance["cryptography_wheel"]
+          if not wheel.is_file() or provenance["cryptography_version"] != "51.0.1":
+              raise SystemExit("the verified Intel cryptography wheel is missing or not the pinned version")
+          Path("build/security-cryptography/cryptography-lock.txt").write_text(
+              "cryptography==51.0.1 --hash=sha256:" + provenance["cryptography_wheel_sha256"] + "\n",
+              encoding="utf-8", newline="\n")
+          PY
+          python -m pip install --only-binary=:all: --no-index --no-deps --find-links build/security-cryptography/wheelhouse --require-hashes -r build/security-cryptography/cryptography-lock.txt
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt
       - name: Qualify Pillow bundled Brotli on Linux and macOS
         if: runner.os != 'Windows'
         run: python packaging/prepare_pillow.py --install
@@ -215,7 +210,7 @@ jobs:
         env:
           BUILD_PYTHON: ${{ steps.macos-build-python.outputs.python-path }}
           RUNTIME_PYTHON: ${{ steps.macos-runtime.outputs.python-path }}
-        run: bash packaging/prepare_macos_bindings.sh
+        run: bash packaging/macos/prepare_bindings.sh
       - name: Restore the application Python runtime
         if: runner.os == 'macOS'
         env:
@@ -240,6 +235,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: ${{ runner.os == 'Linux' && 'offscreen' || '' }}
           PYTHONUTF8: "1"
+          CALLIMACHUS_REQUIRE_GUI_PACKAGE_PROBE: "1"
         run: >-
           python -m pytest
           tests/test_desktop_build.py
@@ -251,22 +247,32 @@ jobs:
           tests/test_production_credentials.py
           tests/test_macos_keychain_session.py
           tests/test_macos_single_vault.py
+          tests/test_macos_single_vault_native.py
           tests/test_credential_recovery_gui.py
           tests/test_historical_desktop_export.py
+          tests/test_release_target.py
+          tests/test_release_updates.py
+          tests/test_export_notice_layout.py
           tests/test_collection_selection_gui.py
+          tests/test_source_summary_readability.py
           tests/test_local_executables.py
+          tests/test_edge_scroll_lifetime.py
+          tests/test_window_chrome.py
+          tests/test_source_service_checks.py
           tests/test_invocation.py
           tests/test_cli_help.py
           tests/test_desktop_command.py
           tests/test_desktop_gui_optional.py
           tests/test_desktop_library_command.py
+          tests/test_desktop_library_gui.py
+          tests/test_desktop_library_integration.py
           tests/test_library_import.py
           tests/test_library_review_interactions.py
           -q
       - name: Create an isolated synthetic Keychain for the opt-in fixture
         if: github.event_name == 'workflow_dispatch' && inputs.native_macos_fixture && runner.os == 'macOS'
         run: |
-          set -euo pipefail
+          set -eu
           keychain="$RUNNER_TEMP/callimachus-native-fixture.keychain-db"
           password="$(openssl rand -base64 32)"
           echo "::add-mask::$password"
@@ -322,21 +328,25 @@ jobs:
           CALLIMACHUS_MACOS_SIGNING_IDENTITY: ${{ github.event_name != 'pull_request' && secrets.CALLIMACHUS_MACOS_SIGNING_IDENTITY || '' }}
           CALLIMACHUS_MACOS_ALLOW_ADHOC: ${{ github.event_name == 'pull_request' && '1' || '0' }}
           CALLIMACHUS_MACOS_SELF_SIGNED: ${{ vars.CALLIMACHUS_MACOS_SELF_SIGNED }}
+          CALLIMACHUS_GITHUB_RELEASE: ${{ needs.select-platforms.outputs.github_release }}
         run: python packaging/build_desktop.py
       - name: Smoke-test frozen package and bundled resources
         env:
           QT_QPA_PLATFORM: ${{ runner.os == 'Linux' && 'offscreen' || '' }}
           PYTHONUTF8: "1"
+          CALLIMACHUS_GITHUB_RELEASE: ${{ needs.select-platforms.outputs.github_release }}
         run: python packaging/smoke_desktop.py
       - name: Build Windows installer
         if: runner.os == 'Windows'
-        run: python packaging/build_windows_installer.py
+        run: python packaging/windows/build_installer.py
       - name: Smoke-test Windows installer
         if: runner.os == 'Windows'
-        run: python packaging/smoke_windows_installer.py
+        env:
+          CALLIMACHUS_GITHUB_RELEASE: ${{ needs.select-platforms.outputs.github_release }}
+        run: python packaging/windows/smoke_installer.py
       - name: Collect Ubuntu sources for bundled system libraries
         if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-        run: python packaging/collect_ubuntu_sources.py
+        run: python packaging/linux/collect_ubuntu_sources.py
       - name: Archive and hash package
         run: python packaging/archive_desktop.py ${{ matrix.platform }}
       - name: Add macOS binding build provenance
@@ -362,9 +372,9 @@ jobs:
             openssl_license="build/security-cryptography/OpenSSL-LICENSE.txt"
             test -s "$crypto_manifest" && test -s "$openssl_license"
             cp "$crypto_manifest" "build/desktop/artifacts/Callimachus-${PLATFORM}-cryptography-provenance.json"
-            cp "$openssl_license" "build/desktop/artifacts/Callimachus-${PLATFORM}-OpenSSL-3.5.9-LICENSE.txt"
+            cp "$openssl_license" "build/desktop/artifacts/Callimachus-${PLATFORM}-OpenSSL-3.5.10-LICENSE.txt"
             (cd build/desktop/artifacts && shasum -a 256 "Callimachus-${PLATFORM}-cryptography-provenance.json" > "Callimachus-${PLATFORM}-cryptography-provenance.json.sha256")
-            (cd build/desktop/artifacts && shasum -a 256 "Callimachus-${PLATFORM}-OpenSSL-3.5.9-LICENSE.txt" > "Callimachus-${PLATFORM}-OpenSSL-3.5.9-LICENSE.txt.sha256")
+            (cd build/desktop/artifacts && shasum -a 256 "Callimachus-${PLATFORM}-OpenSSL-3.5.10-LICENSE.txt" > "Callimachus-${PLATFORM}-OpenSSL-3.5.10-LICENSE.txt.sha256")
           fi
       - name: Remove temporary macOS signing keychain
         if: always() && runner.os == 'macOS' && github.event_name != 'pull_request'
@@ -402,29 +412,16 @@ jobs:
           retention-days: 1
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == format('refs/heads/Callimachus-{0}', needs.select-platforms.outputs.source_version))
-    needs: [build, source-audit, select-platforms]
+    if: needs.select-platforms.outputs.publish == 'true'
+    needs: [select-platforms, build, source-audit]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Download x64 package artifacts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: callimachus-*-x64
-          merge-multiple: true
-          path: release
-      - name: Download arm64 package artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: callimachus-macos-arm64
-          merge-multiple: true
-          path: release
-      - name: Download version-matched dependency sources
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: callimachus-dependency-sources
+          pattern: callimachus-*
           merge-multiple: true
           path: release
       - name: Include the corresponding project source
@@ -433,89 +430,32 @@ jobs:
         run: |
           git archive --format=tar.gz --output="release/Callimachus-source-${RELEASE_TAG}.tar.gz" HEAD
           (cd release && sha256sum "Callimachus-source-${RELEASE_TAG}.tar.gz" > "Callimachus-source-${RELEASE_TAG}.tar.gz.sha256")
-      - name: Require the Ubuntu source archive
+      - name: Require the Ubuntu and dependency source archives
         run: |
           test -s release/Callimachus-linux-system-sources.tar.gz
           test -s release/Callimachus-dependency-sources.json
       - name: Verify every release asset checksum
         run: cd release && sha256sum -c *.sha256
-      - name: Validate the manual release target and refuse overwrites
-        id: manual-release-target
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+      - name: Refuse a moved tag or an existing release
+        id: release-target
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          REPOSITORY_NAME: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.select-platforms.outputs.release_tag }}
-          RELEASE_COMMIT_SHA: ${{ github.sha }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          repository = os.environ["REPOSITORY_NAME"]
-          token = os.environ["GITHUB_TOKEN"]
-          tag = os.environ["RELEASE_TAG"]
-          expected_commit = os.environ["RELEASE_COMMIT_SHA"]
-          base = f"https://api.github.com/repos/{repository}"
-
-          def get_json(path):
-              request = urllib.request.Request(
-                  f"{base}/{path}",
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}",
-                      "User-Agent": "Callimachus-release-gate",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                  },
-              )
-              try:
-                  with urllib.request.urlopen(request, timeout=30) as response:
-                      return json.load(response)
-              except urllib.error.HTTPError as error:
-                  if error.code == 404:
-                      return None
-                  raise SystemExit(f"GitHub API returned HTTP {error.code} while validating release target")
-
-          encoded_tag = urllib.parse.quote(tag, safe="")
-          reference = get_json(f"git/ref/tags/{encoded_tag}")
-          tag_exists = reference is not None
-          if reference is not None:
-              target = reference.get("object", {})
-              for _ in range(8):
-                  object_type = target.get("type")
-                  if object_type == "commit":
-                      break
-                  if object_type != "tag":
-                      raise SystemExit(f"Unexpected release tag target type: {object_type!r}")
-                  annotated = get_json(f"git/tags/{target.get('sha', '')}")
-                  if annotated is None:
-                      raise SystemExit("Could not resolve the existing annotated release tag")
-                  target = annotated.get("object", {})
-              else:
-                  raise SystemExit("Release tag nesting is too deep to verify safely")
-              if target.get("sha") != expected_commit:
-                  raise SystemExit("Existing release tag points to a different commit; refusing publication")
-
-          if get_json(f"releases/tags/{encoded_tag}") is not None:
-              raise SystemExit("A release already exists for this tag; refusing to overwrite it")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"tag_exists={str(tag_exists).lower()}\n")
-          PY
+        run: RELEASE_COMMIT="$(git rev-parse HEAD)" python3 packaging/release_target.py check-tag
       - name: Publish only after every native job passes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ needs.select-platforms.outputs.release_tag }}
-          RELEASE_TAG_EXISTS: ${{ steps.manual-release-target.outputs.tag_exists }}
-          RELEASE_COMMIT_SHA: ${{ github.sha }}
+          SOURCE_VERSION: ${{ needs.select-platforms.outputs.source_version }}
+          TAG_EXISTS: ${{ steps.release-target.outputs.tag_exists }}
         run: |
-          if [[ "$EVENT_NAME" == push || "$RELEASE_TAG_EXISTS" == true ]]; then
-            gh release create "$RELEASE_TAG" release/* --verify-tag --notes-file docs/releases/2.0.2.md
-          else
-            gh release create "$RELEASE_TAG" release/* --target "$RELEASE_COMMIT_SHA" --notes-file docs/releases/2.0.2.md
+          notes=(--generate-notes)
+          if [[ -s "docs/releases/${SOURCE_VERSION}.md" ]]; then
+            notes=(--notes-file "docs/releases/${SOURCE_VERSION}.md")
           fi
+          target=(--target "$(git rev-parse HEAD)")
+          if [[ "$TAG_EXISTS" == true ]]; then
+            target=(--verify-tag)
+          fi
+          gh release create "$RELEASE_TAG" release/* "${target[@]}" "${notes[@]}"

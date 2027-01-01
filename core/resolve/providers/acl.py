@@ -13,6 +13,8 @@ import threading
 import urllib.error
 import urllib.parse
 from xml.etree import ElementTree as ET
+from ..github_quota import quota_spent
+from ..word_lists import word_list
 
 NAME = "acl"
 RESOLVE_NAME = "acl_search"
@@ -392,9 +394,7 @@ def _acl_author_name(author_node) -> str | None:
 _ACL_COMMENT_URL = re.compile(
     r"https://aclanthology\.org/((?:[A-Z]\d{2}-\d{4})|(?:19|20)\d{2}\.[a-z0-9-]+\.\d+)/"
 )
-_ACL_SHORT_TITLE_VENUE_ALIASES = {
-    "emnlp": ("empirical methods in natural language processing",),
-}
+_ACL_SHORT_TITLE_VENUE_ALIASES = {"emnlp": word_list("venue_words", "emnlp_names")}
 
 
 def _acl_paper_id_from_comment(paper_node) -> str | None:
@@ -808,12 +808,9 @@ def discover(ref: dict) -> dict | None:
             out["resolved_identifier"] = resolved_identifier
         return out
     except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            return {
-                "status": "unresolved",
-                "via": via,
-                "reason": "rate_limited (HTTP 429) - NOT fabrication",
-            }
-        return {"status": "unresolved", "via": via, "reason": f"HTTP {exc.code}"}
+        reason = f"HTTP {exc.code}"
+        if exc.code == 429 or quota_spent(exc):
+            reason = f"rate_limited ({reason}) - NOT fabrication"
+        return {"status": "unresolved", "via": via, "reason": reason}
     except Exception as exc:
         return {"status": "unresolved", "via": via, "reason": f"network: {type(exc).__name__}"}

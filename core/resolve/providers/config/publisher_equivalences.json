@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "description": "Names under which one publisher registers or prints the same imprint. Only names listed in one group are equivalent; any other pair of publisher names must agree exactly after normalisation (case, accents, punctuation).",
+  "groups": [
+    [
+      "Springer",
+      "Springer-Verlag",
+      "Springer New York",
+      "Springer US",
+      "Springer London",
+      "Springer-Verlag London",
+      "Springer Berlin Heidelberg",
+      "Springer-Verlag Berlin Heidelberg",
+      "Springer International Publishing",
+      "Springer Netherlands",
+      "Springer Nature",
+      "Springer Nature Switzerland",
+      "Springer Science+Business Media",
+      "Springer Science and Business Media LLC"
+    ],
+    [
+      "Wiley",
+      "John Wiley & Sons",
+      "John Wiley and Sons",
+      "John Wiley & Sons, Inc.",
+      "John Wiley & Sons, Ltd",
+      "Wiley-Blackwell"
+    ],
+    [
+      "Elsevier",
+      "Elsevier BV",
+      "Elsevier B.V.",
+      "Elsevier Ltd",
+      "Elsevier Science"
+    ],
+    [
+      "Taylor & Francis",
+      "Taylor and Francis",
+      "Taylor & Francis Group",
+      "Informa UK Limited"
+    ],
+    [
+      "SAGE",
+      "SAGE Publications",
+      "SAGE Publications Ltd",
+      "SAGE Publications Inc"
+    ],
+    [
+      "MIT Press",
+      "The MIT Press"
+    ],
+    [
+      "Oxford University Press",
+      "Oxford University Press (OUP)"
+    ]
+  ]
+}

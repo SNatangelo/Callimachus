@@ -1,0 +1,12 @@
+# Inputs of packaging/release-lock.txt: what the desktop build installs on its runners.
+# The test suites of ci.yml and recovery-regressions.yml install it too.
+# Regenerate the lock (from the repository root) with the command in its header.
+-r ../requirements.txt
+-r ../requirements-gui.txt
+-r ../requirements-ocr.txt
+-r ../requirements-rag.txt
+-c release-constraints.txt
+pyinstaller==6.22.3
+pytest
+# The verified version the Windows Pillow and macOS cryptography steps install before this lock.
+packaging==26.3

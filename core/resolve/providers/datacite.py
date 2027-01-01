@@ -12,6 +12,8 @@ import re
 import urllib.error
 import urllib.parse
 
+from ._article_search import supports_article_search as supports
+
 NAME = "datacite_search"
 MANIFEST = {}
 DATACITE_NATIVE_DOI_PROOF_FIELD = "_datacite_native_doi_proof"
@@ -225,15 +227,6 @@ def validate_doi(doi: str) -> dict:
     return result
 
 
-def supports(ref: dict) -> bool:
-    from core.resolve import service as resolve_mod
-
-    return (
-        not ref.get("url")
-        and resolve_mod._article_like_resolution_candidate(ref)
-    )
-
-
 def discover(ref: dict) -> dict | None:
     from core.resolve import service as resolve_mod
 
@@ -387,7 +380,7 @@ def discover(ref: dict) -> dict | None:
         "reason": f"DataCite title search match (overlap {best_overlap:.3f})",
         "resolution_basis": "metadata_search",
         "existence_confidence": "medium" if best_overlap >= 0.70 else "low",
-        "fulltext_exists": True if doi else False,
+        "fulltext_exists": "unknown",
         "oa_status": "unknown",
         "fulltext_links": fl_links,
         "metadata_match": {

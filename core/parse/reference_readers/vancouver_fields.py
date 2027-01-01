@@ -8,17 +8,18 @@ from __future__ import annotations
 import re
 
 from core.parse.citation_coordinates import extract_cited_coordinates
+from core.parse.name_chars import LETTER
 
-from ._field_utils import author_fields, field
+from ._field_utils import author_fields, field, title_journal_boundaries
 
 NAME = "vancouver-fields"
 VERSION = "1"
 ORDER = 20
 STRUCTURAL = True
 _ENTRY = re.compile(
-    r"^\s*(?P<authors>[A-Z][A-Za-zÀ-ÿ'’-]+\s+[A-Z]{1,4}"
-    r"(?:,\s*[A-Z][A-Za-zÀ-ÿ'’-]+\s+[A-Z]{1,4}){0,12})"
-    r"\s*\((?P<year>(?:18|19|20)\d{2})\)\s*"
+    rf"^\s*(?P<authors>[A-Z][{LETTER}'’-]+\s+[A-Z]{{1,4}}(?:-[A-Z]{{1,2}})?"
+    rf"(?:,\s*[A-Z][{LETTER}'’-]+\s+[A-Z]{{1,4}}(?:-[A-Z]{{1,2}})?){{0,12}})"
+    r"\s*\((?P<year>(?:18|19|20|21)\d{2})\)\s*"
     # Prefer the last sentence boundary that leaves a closed journal/volume/
     # page tuple. This preserves compound titles whose early sentence ends in
     # a word that could otherwise begin a permissive multiword journal match.
@@ -29,11 +30,11 @@ _ENTRY = re.compile(
     r"(?P<pages>(?:e?\d+|[A-Za-z]\d+)(?:\s*[–—−‐‑-]\s*(?:e?\d+|[A-Za-z]\d+))?)\.?"
     r"(?:\s+(?:https?://\S+|(?:doi\s*:\s*)?10\.\d{4,9}/\S+))?\s*$"
 )
-_AUTHOR = re.compile(r"[A-Z][A-Za-zÀ-ÿ'’-]+\s+[A-Z]{1,4}")
+_AUTHOR = re.compile(rf"[A-Z][{LETTER}'’-]+\s+[A-Z]{{1,4}}(?:-[A-Z]{{1,2}})?")
 _START = re.compile(
-    r"^\s*[A-Z][A-Za-zÀ-ÿ'’-]+\s+[A-Z]{1,4}"
-    r"(?:,\s*[A-Z][A-Za-zÀ-ÿ'’-]+\s+[A-Z]{1,4}){0,12}"
-    r"\s*\((?:18|19|20)\d{2}\)\s+"
+    rf"^\s*[A-Z][{LETTER}'’-]+\s+[A-Z]{{1,4}}(?:-[A-Z]{{1,2}})?"
+    rf"(?:,\s*[A-Z][{LETTER}'’-]+\s+[A-Z]{{1,4}}(?:-[A-Z]{{1,2}})?){{0,12}}"
+    r"\s*\((?:18|19|20|21)\d{2}\)\s+"
 )
 
 
@@ -70,11 +71,25 @@ def parse_fields(entry: str) -> dict | None:
         if len(spans) != 1:
             return None
         return spans[0].get("raw_start"), spans[0].get("raw_end")
-    if (coordinate_span(container) != match.span("journal")
-            or coordinate_span(volume) != match.span("volume")
-            or coordinate_span(locator) != match.span("pages")):
+    title_start, title_stop = match.span("title")
+    journal_start, journal_end = match.span("journal")
+    if coordinate_span(volume) != match.span("volume") or coordinate_span(locator) != match.span("pages"):
         return {"reader": NAME, "version": VERSION, "status": "ambiguous",
                 "fields": {}, "conflicts": [{"field": "journal", "reason": "coordinate_span_mismatch"}]}
+    if coordinate_span(container) != (journal_start, journal_end):
+        # The regex took the last period as the title/journal cut, which can be
+        # inside a dotted journal ("... adenocarcinoma. N. Engl. J. Med."), and
+        # the coordinate extractor names only the tail of such a journal
+        # ("J. Med").  Accept when the closed tuple still ends at the journal
+        # and the one title/journal cut that survives both readings starts the
+        # journal at or before the tuple's own start.
+        cuts = title_journal_boundaries(entry, title_start, journal_end)
+        container_start, container_end = coordinate_span(container)
+        if (container_end not in (journal_end, journal_end - 1) or len(cuts) != 1
+                or not cuts[0][1] <= container_start):
+            return {"reader": NAME, "version": VERSION, "status": "ambiguous",
+                    "fields": {}, "conflicts": [{"field": "journal", "reason": "coordinate_span_mismatch"}]}
+        title_stop, journal_start = cuts[0]
     authors_text = match.group("authors")
     author_matches = list(_AUTHOR.finditer(authors_text))
     if not author_matches or ",".join(m.group(0) for m in author_matches).casefold() != re.sub(r"\s*,\s*", ",", authors_text).casefold():
@@ -82,8 +97,8 @@ def parse_fields(entry: str) -> dict | None:
     fields = {
         "authors": author_fields(entry, [(m.group(0), match.start("authors") + m.start(),
                                            match.start("authors") + m.end()) for m in author_matches], NAME),
-        "title": field(match.group("title"), entry, *match.span("title"), NAME),
-        "journal": field(match.group("journal"), entry, *match.span("journal"), NAME),
+        "title": field(entry[title_start:title_stop], entry, title_start, title_stop, NAME),
+        "journal": field(entry[journal_start:journal_end], entry, journal_start, journal_end, NAME),
         "year": field(int(match.group("year")), entry, *match.span("year"), NAME),
         "volume": field(match.group("volume"), entry, *match.span("volume"), NAME),
         "pages": field(match.group("pages"), entry, *match.span("pages"), NAME),

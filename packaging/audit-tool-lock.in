@@ -1,0 +1,6 @@
+# Inputs of packaging/audit-tool-lock.txt: the isolated pip-audit tool that
+# packaging/dependency_audit.py installs. It runs under every Python that runs the
+# audit (3.10 for the macOS binding build, 3.12 and 3.13 in CI and the release).
+# Regenerate the lock (from the repository root) with the command in its header.
+-c release-constraints.txt
+pip-audit==2.10.1

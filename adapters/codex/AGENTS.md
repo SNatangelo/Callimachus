@@ -6,8 +6,8 @@ claim support, hunting for fabricated or unsupported citations), activate
 this procedure.
 
 **You do not verify citations yourself.** A deterministic script does, and it owns the
-control flow. Hand off to `core.run`; it runs the verification jury (jury1 → grounding →
-jury2) itself. You only fill the **fetch** and (under `standard_web`) **research** pauses,
+control flow. Hand off to `core.app.run`; it runs the verification jury (jury1 → grounding →
+jury2) itself. You only fill the **fetch** pauses,
 and you never write the report. The canonical procedure is in **`PLAYBOOK.md`** (identical
 for all tools).
 
@@ -54,10 +54,6 @@ python run.py --input "<manuscript>" --agent-identity codex \
 #   missing full text) through SQLite-backed tasks. Inspect with `python run.py tasks list`
 #   and `tasks show`; submit with `python run.py tasks answer-fetch ... \
 #   --agent-identity codex`, then --resume.
-# standard_web only: a post-verify RESEARCH task may ask your web tools for third-party
-#   pages — submit them with `python run.py tasks answer-research ... \
-#   --agent-identity codex`; the driver re-fetches
-#   each url and grounds the quote, then verifies it as indirect web_secondhand evidence.
 python run.py --run runs/<ts> --resume --agent-identity codex
 # repeat until it prints DONE
 ```
@@ -71,19 +67,19 @@ Add your interpretation only BELOW the "END OF VERIFIED REPORT" divider, as comm
 Missing config (email / key) stops the run unless you pass `--proceed`. Style is
 auto-detected. A hand-written or partial run cannot pass the gate.
 
-## Manual inspection (only if `core.run` cannot run)
+## Manual inspection (only if `core.app.run` cannot run)
 A run is DB-native: `run.sqlite` is the system of record and only `sources/` and `report.*`
 are files — there are no `resolve/`/`ledger/` JSON folders, and axis 3 is run by the jury
 inside the driver, not by a hand-fed Verifier loop. The subcommands below still work for
 inspection (they write their own JSON with `--out`):
    - `python run.py parse --input <file> --out /tmp/parse.json --debug /tmp/parse_debug.md`
-   - `python run.py style-detect --refs /tmp/parse.json` → use if `high`, else ask the user
+   - `python run.py style-detect --run runs/<ts>` → use if `high`, else ask the user
    - `python run.py resolve --ref <ref.json> --text-out /tmp/abs.txt > /tmp/resolve.json`
    - `python run.py gaps --run runs/<ts> --accuracy <grade>` (STOP if `network_blocked`)
-   - `python run.py style-check --style <style> --refs /tmp/parse.json --out /tmp/style.json`
+   - `python run.py style-check --style <style> --run runs/<ts>`
    - `python run.py report --run runs/<ts> --agent-identity codex` then
      `python run.py verify --run runs/<ts>` (exit 0)
-Deliver by **presenting** with `core.present` (never paste the report yourself).
+Deliver by **presenting** with `core.app.commands.present` (never paste the report yourself).
 
 ## Autonomous mode inside Codex
 Inside Codex the tool can also run fully autonomously (`--autonomous`), using the Codex

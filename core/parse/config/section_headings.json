@@ -1,0 +1,58 @@
+{
+  "_comment": "Headings of the sections of a paper. The headings that open a bibliography are in bibliography_headings.json.",
+  "_comment_body_ends": "Headings that end the body of the paper.",
+  "body_ends": [
+    "references", "bibliography", "bibliografia", "supplementary", "supplementary material",
+    "acknowledgements", "acknowledgments", "acknowledgement", "author contributions", "funding",
+    "conflicts of interest", "conflict of interest", "competing interests", "data availability",
+    "declaration of competing interest", "ringraziamenti", "finanziamenti", "works cited",
+    "literature cited"
+  ],
+  "_comment_bibliography": "Headings of the bibliography itself: nothing after them belongs to the paper.",
+  "bibliography": ["references", "bibliography", "bibliografia", "works cited", "literature cited"],
+  "_comment_body": "Headings of the body: an ending heading followed by one of these ends nothing.",
+  "body": [
+    "introduction", "background", "methods", "results", "discussion", "conclusion", "conclusions"
+  ],
+  "_comment_after_bibliography": "Headings that end the bibliography, in English and Italian.",
+  "after_bibliography": [
+    "appendix", "appendices", "acknowledgments", "acknowledgements", "author contributions",
+    "author affiliations", "supplementary material", "supplemental information", "data availability",
+    "data availability statement", "code availability", "competing interests", "conflict of interest",
+    "conflict of interest statement", "funding", "disclosure", "declarations", "ethics statement",
+    "additional information", "supporting information", "supplementary appendix",
+    "supplemental appendix", "online appendix", "web appendix", "appendice", "appendici",
+    "ringraziamenti", "contributi degli autori", "materiale supplementare", "informazioni supplementari",
+    "disponibilità dei dati", "dichiarazione sui dati", "conflitto di interessi",
+    "dichiarazione di conflitto di interessi", "finanziamenti", "fondi", "dichiarazioni",
+    "dichiarazione etica", "availability of data and materials", "availability of data and material",
+    "data and materials availability", "data sharing statement", "data and code availability",
+    "data and code availability statement", "code and data availability"
+  ],
+  "_comment_generic_bibliography_words": "Words that name a bibliography only beside the name of a part.",
+  "generic_bibliography_words": ["literature", "literatur", "sources", "fonti"],
+  "_comment_not_a_manuscript_title": "Titles a word processor writes by itself.",
+  "not_a_manuscript_title": [
+    "untitled", "untitled document", "document", "unknown", "none", "no title", "null", "microsoft word",
+    "microsoft powerpoint", "new document"
+  ],
+  "_comment_parts_of_an_abstract": "Headings inside a paper that never open a claim.",
+  "parts_of_an_abstract": [
+    "abstract", "background", "introduction", "method", "methods", "materials and methods", "results",
+    "discussion", "conclusion", "conclusions", "summary", "findings", "interpretation", "objective",
+    "objectives", "aim", "aims", "limitations"
+  ],
+  "_comment_bibliography_alone_on_a_line": "With the headings of bibliography_headings.json: they count only as a whole line.",
+  "bibliography_alone_on_a_line": ["références bibliographiques", "referencias bibliográficas", "referências bibliográficas"],
+  "_comment_references_on_a_line_after_raised_numbers": "The line that opens the references of a paper that cites by raised numbers.",
+  "references_on_a_line_after_raised_numbers": ["reference", "references", "bibliography", "works cited", "literature cited"],
+  "_comment_first_sections": "The block of the authors ends at the first of these. Capitals count.",
+  "first_sections": ["Introduction", "Abstract", "Background", "Summary"],
+  "_comment_parts_with_their_own_bibliography": "'References for Appendix A': a part of the document with its own list.",
+  "parts_with_their_own_bibliography": [
+    "chapter", "appendix", "annex", "supplement", "supplementary material", "supplementary information",
+    "supplementary text", "part", "section", "capitolo", "appendice", "allegato", "supplemento", "parte",
+    "sezione", "kapitel", "anhang", "teil", "abschnitt", "chapitre", "annexe", "supplément", "partie",
+    "capítulo", "capitulo", "apéndice", "apendice", "anexo", "suplemento", "sección", "seccion"
+  ]
+}

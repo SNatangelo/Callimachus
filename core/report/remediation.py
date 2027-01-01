@@ -27,7 +27,8 @@ from core.report.verification_projection import _OUTCOMES, _RESOLUTIONS
 
 
 _MECHANISMS: Final = frozenset({
-    "task", "child_run", "input_change", "content_change", "retry", "none",
+    "task", "child_run", "input_change", "content_change", "manual_check", "retry",
+    "none",
 })
 _COMPLETED_REPORT_ROUTES: Final = frozenset({"child_run", "none"})
 _RUN_PREFIX = f"{project_venv_executable()} run.py"
@@ -94,7 +95,7 @@ TECHNICAL_TASK_ROUTES: Final[Mapping[str, TechnicalTaskRoute]] = MappingProxyTyp
     "web_research": TechnicalTaskRoute("web_research", "research", "web_research", (), (
         "finding", "not_found",
     ), (
-        f"{_TASK_PREFIX} answer-research --run {{RUN}} --task {{TASK}} --finding '{{URL}}|{{STANCE}}|{{QUOTE_OR_QUOTE_FILE}}'",
+        f"{_TASK_PREFIX} answer-research --run {{RUN}} --task {{TASK}} --finding '{{CLAIM_IDS}}|{{URL}}|{{STANCE}}|{{QUOTE_OR_QUOTE_FILE}}'",
         f"{_TASK_PREFIX} answer-research --run {{RUN}} --task {{TASK}} --not-found",
     )),
     "footnote_source_split": TechnicalTaskRoute("footnote_source_split", "parse_review", "manual_parse_review", ("footnote_source_review",), ("no_sources", "split_sources", "keep_ambiguous"), (
@@ -171,7 +172,7 @@ UNSUPPORTED_REMEDIATION: Final = _policy("unsupported", "none")
 
 
 ASSESSMENT_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType({
-    "hard.claim.orphan_citation": _policy(
+    "review.claim.orphan_citation": _policy(
         "manual_citation_attribution", "child_run", override=True,
         child_run_task_routes=("citation_attribution",),
         completed_report_route="child_run",
@@ -187,20 +188,47 @@ ASSESSMENT_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType({
     "hard.claim.all_off_topic": _policy("revise_claim_or_source", "content_change"),
     "review.claim.off_topic": _policy("revise_claim_or_source", "content_change"),
     "review.claim.related_only": _policy("revise_claim_or_source", "content_change"),
+    "review.claim.abstract_basis_inconclusive": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("manual_fetch",),
+        completed_report_route="child_run",
+    ),
     "review.claim.non_decidable": _policy("revise_claim_or_source", "content_change"),
     "review.manuscript.low_reference_coverage": _policy(
         "inspect_citation_coverage", "none"
+    ),
+    "review.manuscript.missing_latex_input": _policy(
+        "supply_missing_latex_inputs", "none"
+    ),
+    "review.manuscript.sources_not_identified": _policy(
+        "correct_identity_or_source", "none"
     ),
     "review.claim.partial_support": _policy("revise_claim_or_source", "content_change"),
     "minor.claim.partial_support": _policy("revise_claim_or_source", "content_change"),
     "technical.claim.no_semantic_outcome": _policy(
         "inspect_terminal_cause", "none"
     ),
+    "technical.claim.source_unavailable": _policy(
+        "provide_source_text", "child_run",
+        child_run_task_routes=("manual_fetch",),
+        completed_report_route="child_run",
+    ),
+    # The action depends on why it was refused: each pair's cause carries it.
+    "technical.claim.source_rejected": _policy("inspect_terminal_cause", "none"),
+    "review.claim.low_reliability_evidence": _policy(
+        "provide_source_text", "child_run",
+        child_run_task_routes=("manual_fetch",),
+        completed_report_route="child_run",
+    ),
     "technical.claim.incomplete_pair_coverage": _policy(
         "complete_pending_work", "child_run", completed_report_route="child_run"
     ),
     "technical.claim.contested_assurance": _policy(
         "revise_claim_or_source", "content_change"
+    ),
+    "technical.claim.pertinence_unchecked": _policy("retry_verification", "retry"),
+    "technical.claim.pertinence_uncertain": _policy(
+        "compare_passages_with_claim", "manual_check"
     ),
     "hard.source.not_found": _policy(
         "correct_identity_or_source", "child_run",
@@ -227,6 +255,11 @@ ASSESSMENT_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType({
         child_run_task_routes=("reference_identity_correction",),
         completed_report_route="child_run",
     ),
+    "hard.source.serious_bibliographic_error": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("reference_identity_correction",),
+        completed_report_route="child_run",
+    ),
     "hard.source.high_fabrication_suspicion": _policy(
         "correct_identity_or_source", "child_run",
         child_run_task_routes=("reference_identity_correction",),
@@ -241,9 +274,28 @@ ASSESSMENT_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType({
     "review.source.author_list_discrepancy": _policy(
         "inspect_identity_context", "none"
     ),
+    "review.source.cited_pages_inside_other_work": _policy(
+        "inspect_identity_context", "none"
+    ),
     "review.source.searched_not_found": _policy(
         "inspect_identity_context", "child_run",
         child_run_task_routes=("manual_fetch", "reference_identity_correction"),
+        completed_report_route="child_run",
+    ),
+    "review.source.retraction_not_checked": _policy(
+        "inspect_identity_context", "none"
+    ),
+    "review.source.user_supplied_not_found_by_program": _policy(
+        "inspect_identity_context", "none"
+    ),
+    "review.source.retraction_unverifiable": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("reference_identity_correction",),
+        completed_report_route="child_run",
+    ),
+    "review.source.foreign_record_retracted": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("reference_identity_correction",),
         completed_report_route="child_run",
     ),
     "review.source.elevated_bibliographic_suspicion": _policy(
@@ -265,11 +317,8 @@ TERMINAL_RESOLUTION_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProx
     "jury2_technical": _policy("retry_verification", "retry"),
     "jury2_rejected": _policy("revise_claim_or_source", "content_change"),
     "no_consensus": _policy("revise_claim_or_source", "content_change"),
-    "jury1_provider_uncertain": _policy(
-        "revise_claim_or_source", "content_change"
-    ),
     "jury2_provider_uncertain": _policy(
-        "revise_claim_or_source", "content_change"
+        "compare_passages_with_claim", "manual_check"
     ),
     "cancelled": _policy("retry_verification", "retry"),
     "bibliographic_identity_not_corroborated": _policy(
@@ -293,6 +342,17 @@ TERMINAL_RESOLUTION_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProx
     "source_identity_check_unavailable": _policy(
         "retry_verification", "retry"
     ),
+    "retracted_source": _policy("replace_retracted_source", "content_change"),
+    "identity_conflict_blocked": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("reference_identity_correction",),
+        completed_report_route="child_run",
+    ),
+    "fulltext_required_by_regime": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("manual_fetch",),
+        completed_report_route="child_run",
+    ),
 })
 
 
@@ -301,6 +361,10 @@ TERMINAL_CAUSE_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType
        for cause in _MECHANICAL_TERMINAL_CAUSES},
     **{cause: _policy("revise_claim_or_source", "content_change")
        for cause in _SEMANTIC_TERMINAL_CAUSES},
+    # Jury1 did reach a verdict: only the pertinence of its passages is open.
+    "jury2_provider_uncertain": _policy(
+        "compare_passages_with_claim", "manual_check"
+    ),
     **{cause: _policy("retry_verification", "retry")
        for cause in _INFRASTRUCTURE_TERMINAL_CAUSES},
     "bibliographic_identity_not_corroborated": _policy(
@@ -323,6 +387,17 @@ TERMINAL_CAUSE_REMEDIATIONS: Final[Mapping[str, Remediation]] = MappingProxyType
     ),
     "source_identity_check_unavailable": _policy(
         "retry_verification", "retry"
+    ),
+    "retracted_source": _policy("replace_retracted_source", "content_change"),
+    "identity_conflict_blocked": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("reference_identity_correction",),
+        completed_report_route="child_run",
+    ),
+    "fulltext_required_by_regime": _policy(
+        "correct_identity_or_source", "child_run",
+        child_run_task_routes=("manual_fetch",),
+        completed_report_route="child_run",
     ),
 })
 

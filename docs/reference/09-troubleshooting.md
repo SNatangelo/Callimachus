@@ -1,6 +1,6 @@
 # 09 — Troubleshooting
 
-For a compiled desktop 2.0 app, use the Jury chooser and Settings for credentials;
+For a compiled desktop app, use the Jury chooser and Settings for credentials;
 `run.py configure` and dotenv edits below apply to source launches. If old
 credentials appear missing, see [Previously configured credentials and backups](../user/en/09-desktop-packages.md#previously-configured-credentials-and-backups):
 compiled apps ignore legacy `.env` files and do not migrate them. If vault access
@@ -76,13 +76,44 @@ See [Tasks and recovery](05-tasks-and-recovery.md) for Fetch, research, and Pars
 
 ## The driver exits with code 3
 
-Another process holds the run lock. Do not delete the lock immediately.
+Another process is processing this run. The message names its process id, the
+computer, and its last sign of life. A driver keeps the run for as long as it
+exists, on Windows, Linux, and macOS: also while it is frozen, or after the
+computer slept. Nothing takes the run away from it.
 
-1. Check whether another driver is still running for the same directory.
-2. Let that process finish or stop it cleanly.
+In the desktop app, Resume on such a run opens a window instead. It names the
+program, its process id, and since when it has the run, and asks whether to
+close it and continue here. The default answer leaves it running. On yes, the app
+asks that program to stop, ends it with the CLI tools it started only if it has
+not stopped after 10 seconds, and then resumes the run. Saved results stay; the
+step in progress is repeated. The app closes only a driver on this computer that
+it can prove to be the owner of the run, by process id, process start time, and
+the token in the run lock. Otherwise it closes nothing and explains why.
+
+1. Let that process finish, or stop it cleanly.
+2. If it is stuck, close that process. A driver stopped with Ctrl+C or from the
+   desktop app closes the run, which is then free at once.
 3. Re-run `--status`, then `--resume`.
 
-Removing a lock while a live writer exists can create competing state transitions and invalidate the run.
+A driver that is ended from outside (Task Manager, `kill -9`, a crash) cannot
+close the run. The next driver on the same computer checks that the program no
+longer exists, says that it had ended without closing the run, and continues at
+once. Where its end cannot be proven (another computer, a folder without file
+locks, a container, a driver in WSL seen from Windows) the message says that the
+run is still being processed; it is free again two minutes after that driver's
+last sign of life. Nothing has to be repaired.
+
+Do not delete `.run.lock`: the file stays after a run and does not block
+anything by itself. Removing it while a driver is alive can let two drivers
+change the same run and invalidate it.
+
+Keep runs on a local disk. On some network folders file locks do not work; the
+driver then says so, and only its sign of life, at most two minutes old,
+protects the run from a second driver.
+
+Exit code `4` is the other side: another process has taken over the run this
+driver was processing. The message names the new owner. Nothing has to be
+repaired; let the new owner finish, and resume only after it has ended.
 
 ## Parse reports lost citation markers
 
@@ -122,15 +153,15 @@ Common causes are missing identifiers, provider/network failure, rate limiting, 
 - Configure optional provider keys where appropriate.
 - Inspect Resolve attempts rather than treating all `unresolved` results as `not_found`.
 - Use manual Parse identity correction only when the bibliography itself is wrong and the correction is known.
-- Supply a source through `provide` when you lawfully have the file.
+- Supply a source by answering its Fetch task (`tasks answer-fetch --file-path`) when you lawfully have the file.
 
 ## Fetch reports a network-blocked run
 
 When no usable text was retrieved and at least one transient network failure occurred, the pipeline refuses to perform evidence-free verification.
 
 1. Restore network access or wait for the provider outage/rate limit.
-2. Resume the same run so prior attempts remain visible.
-3. Alternatively, supply known sources through Fetch tasks or `provide`.
+2. Resume the same run so prior attempts remain visible. The resume runs the automatic retrieval again for references whose every failure was a network error, rate limit or host cooldown, up to three automatic attempts per reference; each attempt is recorded. It resolves again only references whose Resolve lookup never reached a provider and whose automatic Fetch plan was not yet recorded; the references it resolves again are named in the run's audit trail. A reference whose plan was already recorded against the failed lookup keeps that failure: the resume names it, and a child run started with `--fresh-start` resolves it again.
+3. Alternatively, supply known sources through Fetch tasks (`tasks answer-fetch`).
 
 If some sources are usable, the run may continue while unresolved references remain explicitly listed as gaps.
 
@@ -184,7 +215,7 @@ Fix the configuration and resume. The runtime intentionally does not fall back t
 ## LLM requests fail with 401, 429, timeout, or transport errors
 
 - `401`/credential errors: verify the selected backend's key or CLI login. Invalid credentials remain recorded.
-- `429`: reduce `CITATION_VERIFIER_VERIFY_MAX_IN_FLIGHT`, add pacing, and review cooldown settings.
+- `429`: reduce `CITATION_VERIFIER_VERIFY_MAX_IN_FLIGHT`, add pacing, and review cooldown settings for the next run. A run freezes its Verify settings (providers, keys, models, dispatch, pacing and cooldown) when Verify starts: once it has, `--resume` refuses changed settings and names the ones that differ. Resume with the original settings, or start a child run with `--fresh-start` to use new ones.
 - timeouts: review `CITATION_VERIFIER_LLM_TIMEOUT` and tools timeout, but do not set unbounded values casually.
 - unavailable model/lane: verify model IDs and Jury role selectors.
 
@@ -242,6 +273,10 @@ An admitted database row, source file, task answer, or report artifact no longer
 - Use a debug override only for diagnosis and always provide a reason.
 
 A diagnostic override labels the run; it does not make modified evidence trustworthy.
+
+If the message says that the run or the shared Library is in use, nothing is wrong with the files: wait for the other process, then resume. If it says that the process cannot be verified as stopped, make sure it is closed and try again; if the message stays, resume with `--debug-override-artifact-integrity` and `--debug-override-reason` to release it.
+
+A source text under `<run>/sources/` that changed after Fetch stored it stops the run as a whole: `--resume` prints `Run stopped: the stored source text sources/<file> (reference <id>) no longer matches the copy recorded in this run (...)` and `tasks` commands stop with the same explanation, because every Verify task is bound to the exact recorded text. Nothing is judged on the changed file. Restore the original file and resume, or start a child run with `--fresh-start` to fetch the source again.
 
 ## A frozen-Fetch fork is rejected
 

@@ -28,7 +28,7 @@ def test_span_decision_maps_short_alias_to_canonical_provenance_fail_closed():
     source = "The cited source establishes this method. Another result follows."
     context = build_effective_context(source, mode="full_text", budget=len(source))
     catalog = build_catalog(source)
-    visible = catalog.visible_spans(context.text)
+    visible = catalog.visible_spans(context.visible_raw_ranges())
     aliases = catalog.selection_aliases(visible)
     alias, canonical_id = next(iter(aliases.items()))
     decision = Jury1Decision(
@@ -61,7 +61,7 @@ def test_span_alias_materializes_a_prompt_visible_clipped_rag_span():
         retrieval_algorithm="fixture-v1",
     )
     catalog = build_catalog(source)
-    visible = catalog.visible_spans(context.text)
+    visible = catalog.visible_spans(context.visible_raw_ranges())
     aliases = catalog.selection_aliases(visible)
     alias, canonical_id = next(iter(aliases.items()))
     assert canonical_id not in {span.id for span in catalog.spans}
@@ -82,11 +82,33 @@ def test_span_alias_materializes_a_prompt_visible_clipped_rag_span():
     assert grounded.quotes[0].raw_end <= 24
 
 
+def test_rag_alias_for_repeated_text_grounds_in_the_retrieved_occurrence():
+    source = "Drug X lowered blood pressure. Unrelated filler text here. Drug X lowered blood pressure."
+    second = source.rindex("Drug X")
+    context = build_effective_context(
+        source,
+        mode="extractive_rag",
+        budget=len(source) - second,
+        retrieved_ranges=((second, len(source)),),
+        retrieval_algorithm="fixture-v1",
+    )
+    catalog = build_catalog(source)
+    visible = catalog.visible_spans(context.visible_raw_ranges())
+    aliases = catalog.selection_aliases(visible)
+    assert [span.raw_start for span in visible] == [second]
+    alias, _ = next(iter(aliases.items()))
+    decision = _decision("supports", [visible[0].text])
+
+    grounded = ground_jury1_span_decision(decision, (alias,), source, context)
+
+    assert (grounded.quotes[0].raw_start, grounded.quotes[0].raw_end) == (second, len(source))
+
+
 def test_span_decision_rejects_distinct_aliases_with_identical_evidence_text():
     source = "Repeated evidence here. Repeated evidence here."
     context = build_effective_context(source, mode="full_text", budget=len(source))
     catalog = build_catalog(source)
-    visible = catalog.visible_spans(context.text)
+    visible = catalog.visible_spans(context.visible_raw_ranges())
     aliases = catalog.selection_aliases(visible)
     matching = [span for span in visible if span.text == "Repeated evidence here."]
     matching_aliases = [alias for alias, span_id in aliases.items() if catalog.get(span_id) in matching]

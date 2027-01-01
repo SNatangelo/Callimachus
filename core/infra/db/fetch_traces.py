@@ -9,6 +9,8 @@ import sqlite3
 import unicodedata
 from typing import Any
 
+from core.infra.db.http_status import storable_http_status
+
 
 TRACE_FAMILIES = {"execution", "direct_text", "provider_diagnostic", "summary"}
 SOURCE_FLAGS = {
@@ -27,6 +29,11 @@ PROVIDER_ERROR_TYPES = {
     "network",
     "provider_error",
     "invalid_provider_result",
+}
+_IDENTIFIER_FIELDS = {"url", "final_url", "source_ref"}
+_PARENT_MIRRORED_STRING_FIELDS = {
+    "method", "url", "kind", "outcome", "final_url", "content_type", "reason",
+    "source_ref", "provider", "error_reason", "error",
 }
 
 _EXECUTION_REQUIRED = {
@@ -67,7 +74,9 @@ def _clean_text(value: str) -> str:
     return text.replace("\x00", "\uFFFD")
 
 
-def _sanitize(value: Any) -> Any:
+def _sanitize(
+    value: Any, *, preserve_string: bool = False, top_level: bool = False,
+) -> Any:
     kind = type(value)
     if value is None or kind in {bool, int}:
         return value
@@ -76,7 +85,7 @@ def _sanitize(value: Any) -> Any:
             raise ValueError("non-finite numbers are not valid Fetch trace facts")
         return value
     if kind is str:
-        return _clean_text(value)
+        return value if preserve_string else _clean_text(value)
     if kind is list:
         return [_sanitize(item) for item in value]
     if kind is tuple:
@@ -89,7 +98,11 @@ def _sanitize(value: Any) -> Any:
             cleaned_key = _clean_text(key)
             if cleaned_key in out:
                 raise ValueError("Fetch trace keys collide after canonical text cleaning")
-            out[cleaned_key] = _sanitize(item)
+            preserve_value = (
+                cleaned_key in _IDENTIFIER_FIELDS
+                or (top_level and cleaned_key in _PARENT_MIRRORED_STRING_FIELDS)
+            )
+            out[cleaned_key] = _sanitize(item, preserve_string=preserve_value)
         return out
     raise ValueError(f"unsupported Fetch trace value type: {kind.__name__}")
 
@@ -240,6 +253,8 @@ def _validate_execution(trace: dict[str, Any]) -> None:
         raise ValueError("attempted execution trace lacks response state")
 
     if "status" in trace:
+        # A code such as 999 stays only on the parent attempt, which has no CHECK.
+        trace["status"] = storable_http_status(trace["status"])
         status = _integer(trace["status"], "execution.status", nullable=True)
         if status is not None and not 100 <= status <= 599:
             raise ValueError("execution.status is outside the HTTP range")
@@ -334,6 +349,7 @@ def _validate_provider_diagnostic(trace: dict[str, Any]) -> None:
     if error_type is not None and error_type not in PROVIDER_ERROR_TYPES:
         raise ValueError("provider diagnostic has an unknown error_type")
     _boolean(trace["retryable"], "provider.retryable", nullable=True)
+    trace["http_status"] = storable_http_status(trace["http_status"])
     status = _integer(trace["http_status"], "provider.http_status", nullable=True)
     if status is not None and not 100 <= status <= 599:
         raise ValueError("provider http_status is outside the HTTP range")
@@ -357,7 +373,7 @@ def validate_fetch_trace(value: Any) -> dict[str, Any] | None:
     """Sanitize and validate one closed Fetch trace payload."""
     if value is None:
         return None
-    trace = _mapping(_sanitize(value), "Fetch trace")
+    trace = _mapping(_sanitize(value, top_level=True), "Fetch trace")
     if set(trace) == {"summary_only"}:
         if trace["summary_only"] is not True:
             raise ValueError("summary trace marker must be true")
@@ -445,7 +461,10 @@ def _validate_parent(trace: dict[str, Any] | None, parent: dict[str, Any]) -> No
         }
         for trace_key, parent_key in pairs.items():
             value = trace.get(trace_key)
-            if value != parent.get(parent_key):
+            expected = parent.get(parent_key)
+            if parent_key == "status_code":
+                expected = storable_http_status(expected)
+            if value != expected:
                 raise ValueError(f"execution {trace_key} disagrees with Fetch attempt")
         if bool(parent.get("challenge_blocked")) != (trace["outcome"] == "challenge_blocked"):
             raise ValueError("execution challenge state disagrees with Fetch attempt")
@@ -465,7 +484,7 @@ def _validate_parent(trace: dict[str, Any] | None, parent: dict[str, Any]) -> No
         expected_reason = trace["error_reason"] or trace["reason"] or trace["error"]
         if (
             trace["provider"] != parent.get("method")
-            or trace["http_status"] != parent.get("status_code")
+            or trace["http_status"] != storable_http_status(parent.get("status_code"))
             or expected_outcome != parent.get("outcome")
             or expected_reason != parent.get("reason")
         ):

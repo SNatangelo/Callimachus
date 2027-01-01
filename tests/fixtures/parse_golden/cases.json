@@ -156,9 +156,9 @@
             "pct": 100.0,
             "in_prose": 2,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -337,9 +337,9 @@
             "pct": 100.0,
             "in_prose": 2,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -571,9 +571,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -597,7 +597,7 @@
           "citation_mode": "numeric",
           "ocr": false,
           "ocr_method": null,
-          "sha256": "2726a17d543a2fe340bfe2aa8f98f924572ee3fb1c4d148635c30846a37c840b",
+          "sha256": "8c3689d08bff3be6a6d8cace06e64758e8ac029997fbe9201766a0ccad5871e8",
           "parser_version": "cv-parser/0.4",
           "uploaded_at": "TIMESTAMP"
         },
@@ -605,8 +605,8 @@
           {
             "id": "claim-001",
             "manuscript_id": "ms-PLACEHOLDER",
-            "sentence": "PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.1Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.References[1] Delta D.",
-            "context_window": "PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.1Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.References[1] Delta D. PDF superscript source.",
+            "sentence": "PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.[1]",
+            "context_window": "PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.[1] Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.",
             "section": null,
             "char_start": null,
             "char_end": null,
@@ -618,52 +618,123 @@
             "claim_scope": "sentence"
           }
         ],
-        "references": [],
-        "citations": [],
+        "references": [
+          {
+            "id": "ref-001",
+            "ref_number": 1,
+            "raw_entry": "Delta D. PDF superscript source. Journal. 2020.",
+            "source_type": "unknown",
+            "source_kind": "unknown",
+            "source_type_confidence": "low",
+            "source_type_evidence": [],
+            "indexability": "low",
+            "doi": null,
+            "pmid": null,
+            "isbn": null,
+            "issn": null,
+            "url": null,
+            "title": "PDF superscript source",
+            "year": 2020,
+            "bibliographic_parse": {
+              "reader": "generic-text",
+              "version": "1",
+              "status": "parsed",
+              "fields": {
+                "title": {
+                  "value": "PDF superscript source",
+                  "spans": [
+                    {
+                      "start": 9,
+                      "end": 31,
+                      "raw_value": "PDF superscript source"
+                    }
+                  ],
+                  "rule": "generic-title-heuristic"
+                },
+                "authors": {
+                  "value": [
+                    "Delta D"
+                  ],
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 7,
+                      "raw_value": "Delta D"
+                    }
+                  ],
+                  "rule": "plain-title"
+                },
+                "year": {
+                  "value": 2020,
+                  "spans": [
+                    {
+                      "start": 42,
+                      "end": 46,
+                      "raw_value": "2020"
+                    }
+                  ],
+                  "rule": "common-extractor:unique-literal-value"
+                }
+              },
+              "conflicts": []
+            },
+            "fulltext_status": "pending",
+            "provided_source": null,
+            "accessed_at": null,
+            "authors": [
+              "Delta D"
+            ],
+            "manuscript_id": "ms-PLACEHOLDER",
+            "ay_surname": "delta",
+            "ay_year": 2020,
+            "ay_suffix": ""
+          }
+        ],
+        "citations": [
+          {
+            "claim_id": "claim-001",
+            "ref_id": "ref-001",
+            "ref_number": 1
+          }
+        ],
         "ambiguities": [],
         "table_only_citations": [],
         "table_citations_verified": false,
         "_debug": {
           "bibliography_cut": {
-            "cut_line_index": null,
-            "total_lines": 1,
-            "context": "(no bibliography heading found at start of line)"
+            "cut_line_index": 7,
+            "total_lines": 9,
+            "context": "fallback.  References [1] Delta D. PDF superscript source. Journal. 2020."
           },
           "table_citations_verified": false,
           "extract": {
             "pdf_method": "stdlib",
-            "superscript_source": "text-heuristic"
+            "superscript_source": "glyphs"
           },
           "citation_mode": "numeric",
-          "n_sentences": 3,
+          "n_sentences": 2,
           "n_claims": 1,
-          "n_references": 0,
+          "n_references": 1,
           "n_markers": 1,
           "ambiguities": [],
-          "orphans": [
-            {
-              "marker_raw": "[1]",
-              "ref_number": 1,
-              "claim_id": "claim-001"
-            }
-          ],
+          "orphans": [],
           "suppressed_markers": [],
           "missegmented_recovered": [],
           "table_only_citations": [],
           "reference_coverage": {
-            "cited": 0,
-            "total": 0,
-            "pct": 0.0,
-            "in_prose": 0,
+            "cited": 1,
+            "total": 1,
+            "pct": 100.0,
+            "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
       },
-      "debug_md": "# Parser debug view (§11)\n\n- Format: **pdf**\n- Citation mode: **numeric**\n- PDF extraction: `stdlib` (best-effort: check the sentences below)\n- Total sentences: **3**\n- Claim sentences (with marker): **1**\n- Total markers: **1**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **0**\n\n## Bibliography cut point\n\n- Cut line: `None` of `1`\n- Context around cut:\n\n> (no bibliography heading found at start of line)\n\n- **Orphan** citations (no entry in bibliography): **1**\n\n## ORPHAN citations (not in bibliography)\n\n- `[1]`\n\n## Claim sentences found (numbered)\n\n1. PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.1Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.References[1] Delta D.  ⟵ 1 marker(s)\n2. PDF superscript source.\n3. Journal. 2020.\n"
+      "debug_md": "# Parser debug view (§11)\n\n- Format: **pdf**\n- Citation mode: **numeric**\n- PDF extraction: `stdlib` (best-effort: check the sentences below)\n- Total sentences: **2**\n- Claim sentences (with marker): **1**\n- Total markers: **1**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **1**\n\n- Reference coverage: **1/1 (100.0%)** cited — 1 in prose\n\n## Bibliography cut point\n\n- Cut line: `7` of `9`\n- Context around cut:\n\n> fallback.  References [1] Delta D. PDF superscript source. Journal. 2020.\n\n## Claim sentences found (numbered)\n\n1. PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.[1]  ⟵ 1 marker(s)\n2. Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.\n"
     }
   },
   {
@@ -736,6 +807,19 @@
                   ],
                   "rule": "generic-title-heuristic"
                 },
+                "authors": {
+                  "value": [
+                    "Smith, J."
+                  ],
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 9,
+                      "raw_value": "Smith, J."
+                    }
+                  ],
+                  "rule": "author-date"
+                },
                 "year": {
                   "value": 2021,
                   "spans": [
@@ -753,6 +837,9 @@
             "fulltext_status": "pending",
             "provided_source": null,
             "accessed_at": null,
+            "authors": [
+              "Smith, J."
+            ],
             "manuscript_id": "ms-PLACEHOLDER",
             "ay_surname": "smith",
             "ay_year": 2021,
@@ -795,9 +882,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -885,28 +972,6 @@
                   ],
                   "rule": "apa-journal"
                 },
-                "title": {
-                  "value": "Disability and institutional barriers",
-                  "spans": [
-                    {
-                      "start": 33,
-                      "end": 70,
-                      "raw_value": "Disability and institutional barriers"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
-                "journal": {
-                  "value": "Journal of Ethiopian Studies",
-                  "spans": [
-                    {
-                      "start": 72,
-                      "end": 100,
-                      "raw_value": "Journal of Ethiopian Studies"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
                 "year": {
                   "value": 2021,
                   "spans": [
@@ -961,6 +1026,28 @@
                     }
                   ],
                   "rule": "apa-journal:surname-before-comma"
+                },
+                "title": {
+                  "value": "Disability and institutional barriers",
+                  "spans": [
+                    {
+                      "start": 33,
+                      "end": 70,
+                      "raw_value": "Disability and institutional barriers"
+                    }
+                  ],
+                  "rule": "apa-journal"
+                },
+                "journal": {
+                  "value": "Journal of Ethiopian Studies",
+                  "spans": [
+                    {
+                      "start": 72,
+                      "end": 100,
+                      "raw_value": "Journal of Ethiopian Studies"
+                    }
+                  ],
+                  "rule": "apa-journal"
                 }
               },
               "conflicts": []
@@ -1078,28 +1165,6 @@
                   ],
                   "rule": "apa-journal"
                 },
-                "title": {
-                  "value": "The role of organizational culture: A systematic review",
-                  "spans": [
-                    {
-                      "start": 36,
-                      "end": 91,
-                      "raw_value": "The role of organizational culture: A systematic review"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
-                "journal": {
-                  "value": "Journal of Business Ethics",
-                  "spans": [
-                    {
-                      "start": 93,
-                      "end": 119,
-                      "raw_value": "Journal of Business Ethics"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
                 "year": {
                   "value": 2020,
                   "spans": [
@@ -1154,6 +1219,28 @@
                     }
                   ],
                   "rule": "apa-journal:surname-before-comma"
+                },
+                "title": {
+                  "value": "The role of organizational culture: A systematic review",
+                  "spans": [
+                    {
+                      "start": 36,
+                      "end": 91,
+                      "raw_value": "The role of organizational culture: A systematic review"
+                    }
+                  ],
+                  "rule": "apa-journal"
+                },
+                "journal": {
+                  "value": "Journal of Business Ethics",
+                  "spans": [
+                    {
+                      "start": 93,
+                      "end": 119,
+                      "raw_value": "Journal of Business Ethics"
+                    }
+                  ],
+                  "rule": "apa-journal"
                 }
               },
               "conflicts": []
@@ -1266,11 +1353,11 @@
             "pct": 50.0,
             "in_prose": 1,
             "in_tables": 0,
+            "warning": null,
+            "fatal": false,
             "uncited": [
               2
-            ],
-            "warning": null,
-            "fatal": false
+            ]
           },
           "pdf_links": null
         }
@@ -1348,6 +1435,19 @@
                   ],
                   "rule": "generic-title-heuristic"
                 },
+                "authors": {
+                  "value": [
+                    "Jones, K."
+                  ],
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 9,
+                      "raw_value": "Jones, K."
+                    }
+                  ],
+                  "rule": "author-date"
+                },
                 "year": {
                   "value": 2019,
                   "spans": [
@@ -1365,6 +1465,9 @@
             "fulltext_status": "pending",
             "provided_source": null,
             "accessed_at": null,
+            "authors": [
+              "Jones, K."
+            ],
             "manuscript_id": "ms-PLACEHOLDER",
             "ay_surname": "jones",
             "ay_year": 2019,
@@ -1487,6 +1590,19 @@
                   ],
                   "rule": "generic-title-heuristic"
                 },
+                "authors": {
+                  "value": [
+                    "Brown, B."
+                  ],
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 9,
+                      "raw_value": "Brown, B."
+                    }
+                  ],
+                  "rule": "author-date"
+                },
                 "year": {
                   "value": 2018,
                   "spans": [
@@ -1504,6 +1620,9 @@
             "fulltext_status": "pending",
             "provided_source": null,
             "accessed_at": null,
+            "authors": [
+              "Brown, B."
+            ],
             "manuscript_id": "ms-PLACEHOLDER",
             "ay_surname": "brown",
             "ay_year": 2018,
@@ -1548,9 +1667,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -1574,7 +1693,7 @@
           "citation_mode": "author-year",
           "ocr": false,
           "ocr_method": null,
-          "sha256": "2967cdd7e82d6955ccf263a8aef497e05cfc873e61c3b2a530fd5e51b93021f8",
+          "sha256": "ecf93f09e9ab3e5e84e43690e740c2f2dfc14447765abd5c6c5ea9e3d0004b94",
           "parser_version": "cv-parser/0.4",
           "uploaded_at": "TIMESTAMP"
         },
@@ -1582,24 +1701,95 @@
           {
             "id": "claim-001",
             "manuscript_id": "ms-PLACEHOLDER",
-            "sentence": "Prior work supports this conclusion \\(Taylor 2017\\) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.ReferencesTaylor, T. 2017.",
-            "context_window": "Prior work supports this conclusion \\(Taylor 2017\\) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.ReferencesTaylor, T. 2017. PDF author-year source.",
+            "sentence": "Prior work supports this conclusion (Taylor 2017) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.",
+            "context_window": "Prior work supports this conclusion (Taylor 2017) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text. More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.",
             "section": null,
             "char_start": null,
             "char_end": null,
-            "marker_raw": "(Taylor 2017\\)",
-            "marker_numbers": [],
+            "marker_raw": "(Taylor 2017)",
+            "marker_numbers": [
+              1
+            ],
             "is_multisource": false,
             "claim_scope": "sentence"
           }
         ],
-        "references": [],
+        "references": [
+          {
+            "id": "ref-001",
+            "ref_number": 1,
+            "raw_entry": "Taylor, T. 2017. PDF author-year source. Journal.",
+            "source_type": "unknown",
+            "source_kind": "unknown",
+            "source_type_confidence": "low",
+            "source_type_evidence": [],
+            "indexability": "low",
+            "doi": null,
+            "pmid": null,
+            "isbn": null,
+            "issn": null,
+            "url": null,
+            "title": "PDF author-year source",
+            "year": 2017,
+            "bibliographic_parse": {
+              "reader": "generic-text",
+              "version": "1",
+              "status": "parsed",
+              "fields": {
+                "title": {
+                  "value": "PDF author-year source",
+                  "spans": [
+                    {
+                      "start": 17,
+                      "end": 39,
+                      "raw_value": "PDF author-year source"
+                    }
+                  ],
+                  "rule": "generic-title-heuristic"
+                },
+                "authors": {
+                  "value": [
+                    "Taylor, T."
+                  ],
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 10,
+                      "raw_value": "Taylor, T."
+                    }
+                  ],
+                  "rule": "author-date"
+                },
+                "year": {
+                  "value": 2017,
+                  "spans": [
+                    {
+                      "start": 11,
+                      "end": 15,
+                      "raw_value": "2017"
+                    }
+                  ],
+                  "rule": "common-extractor:unique-literal-value"
+                }
+              },
+              "conflicts": []
+            },
+            "fulltext_status": "pending",
+            "provided_source": null,
+            "accessed_at": null,
+            "authors": [
+              "Taylor, T."
+            ],
+            "manuscript_id": "ms-PLACEHOLDER",
+            "ay_surname": "taylor",
+            "ay_year": 2017,
+            "ay_suffix": ""
+          }
+        ],
         "citations": [
           {
-            "ref_id": null,
-            "ref_number": null,
-            "marker_raw": "(Taylor 2017\\)",
-            "candidate_ref_ids": [],
+            "ref_id": "ref-001",
+            "ref_number": 1,
             "claim_id": "claim-001"
           }
         ],
@@ -1608,9 +1798,9 @@
         "table_citations_verified": false,
         "_debug": {
           "bibliography_cut": {
-            "cut_line_index": null,
-            "total_lines": 1,
-            "context": "(no bibliography heading found at start of line)"
+            "cut_line_index": 6,
+            "total_lines": 8,
+            "context": "keeping the case semantically simple and stable for the golden fixture.  References Taylor, T. 2017. PDF author-year source. Journal."
           },
           "table_citations_verified": false,
           "extract": {
@@ -1618,36 +1808,29 @@
             "superscript_source": "text-heuristic"
           },
           "citation_mode": "author-year",
-          "n_sentences": 3,
+          "n_sentences": 2,
           "n_claims": 1,
-          "n_references": 0,
+          "n_references": 1,
           "n_markers": 1,
           "ambiguities": [],
-          "orphans": [
-            {
-              "marker_raw": "(Taylor 2017\\)",
-              "surname": "taylor",
-              "year": 2017,
-              "claim_id": "claim-001"
-            }
-          ],
+          "orphans": [],
           "suppressed_markers": [],
           "missegmented_recovered": [],
           "table_only_citations": [],
           "reference_coverage": {
-            "cited": 0,
-            "total": 0,
-            "pct": 0.0,
-            "in_prose": 0,
+            "cited": 1,
+            "total": 1,
+            "pct": 100.0,
+            "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
       },
-      "debug_md": "# Parser debug view (§11)\n\n- Format: **pdf**\n- Citation mode: **author-year**\n- PDF extraction: `stdlib` (best-effort: check the sentences below)\n- Total sentences: **3**\n- Claim sentences (with marker): **1**\n- Total markers: **1**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **0**\n\n## Bibliography cut point\n\n- Cut line: `None` of `1`\n- Context around cut:\n\n> (no bibliography heading found at start of line)\n\n- **Orphan** citations (no entry in bibliography): **1**\n\n## ORPHAN citations (not in bibliography)\n\n- `(Taylor 2017\\)`\n\n## Claim sentences found (numbered)\n\n1. Prior work supports this conclusion \\(Taylor 2017\\) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.ReferencesTaylor, T. 2017.  ⟵ 1 marker(s)\n2. PDF author-year source.\n3. Journal.\n"
+      "debug_md": "# Parser debug view (§11)\n\n- Format: **pdf**\n- Citation mode: **author-year**\n- PDF extraction: `stdlib` (best-effort: check the sentences below)\n- Total sentences: **2**\n- Claim sentences (with marker): **1**\n- Total markers: **1**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **1**\n\n- Reference coverage: **1/1 (100.0%)** cited — 1 in prose\n\n## Bibliography cut point\n\n- Cut line: `6` of `8`\n- Context around cut:\n\n> keeping the case semantically simple and stable for the golden fixture.  References Taylor, T. 2017. PDF author-year source. Journal.\n\n## Claim sentences found (numbered)\n\n1. Prior work supports this conclusion (Taylor 2017) and the surrounding paragraph is intentionally verbose so the generated PDF has a healthy amount of readable text.  ⟵ 1 marker(s)\n2. More explanatory prose follows to satisfy the extraction quality gate while keeping the case semantically simple and stable for the golden fixture.\n"
     }
   },
   {
@@ -1770,9 +1953,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -1903,9 +2086,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -2022,9 +2205,9 @@
             "pct": 100.0,
             "in_prose": 1,
             "in_tables": 0,
-            "uncited": [],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
@@ -2062,7 +2245,9 @@
             "char_start": null,
             "char_end": null,
             "marker_raw": "(WHO 2021)",
-            "marker_numbers": [],
+            "marker_numbers": [
+              1
+            ],
             "is_multisource": false,
             "claim_scope": "sentence"
           },
@@ -2176,28 +2361,6 @@
                   ],
                   "rule": "apa-journal"
                 },
-                "title": {
-                  "value": "Another paper",
-                  "spans": [
-                    {
-                      "start": 18,
-                      "end": 31,
-                      "raw_value": "Another paper"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
-                "journal": {
-                  "value": "Another Journal",
-                  "spans": [
-                    {
-                      "start": 33,
-                      "end": 48,
-                      "raw_value": "Another Journal"
-                    }
-                  ],
-                  "rule": "apa-journal"
-                },
                 "year": {
                   "value": 2019,
                   "spans": [
@@ -2252,6 +2415,28 @@
                     }
                   ],
                   "rule": "apa-journal:surname-before-comma"
+                },
+                "title": {
+                  "value": "Another paper",
+                  "spans": [
+                    {
+                      "start": 18,
+                      "end": 31,
+                      "raw_value": "Another paper"
+                    }
+                  ],
+                  "rule": "apa-journal"
+                },
+                "journal": {
+                  "value": "Another Journal",
+                  "spans": [
+                    {
+                      "start": 33,
+                      "end": 48,
+                      "raw_value": "Another Journal"
+                    }
+                  ],
+                  "rule": "apa-journal"
                 }
               },
               "conflicts": []
@@ -2329,10 +2514,8 @@
         ],
         "citations": [
           {
-            "ref_id": null,
-            "ref_number": null,
-            "marker_raw": "(WHO 2021)",
-            "candidate_ref_ids": [],
+            "ref_id": "ref-001",
+            "ref_number": 1,
             "claim_id": "claim-001"
           },
           {
@@ -2360,33 +2543,24 @@
           "n_references": 2,
           "n_markers": 2,
           "ambiguities": [],
-          "orphans": [
-            {
-              "marker_raw": "(WHO 2021)",
-              "surname": "who",
-              "year": 2021,
-              "claim_id": "claim-001"
-            }
-          ],
+          "orphans": [],
           "suppressed_markers": [],
           "missegmented_recovered": [],
           "table_only_citations": [],
           "reference_coverage": {
-            "cited": 1,
+            "cited": 2,
             "total": 2,
-            "pct": 50.0,
-            "in_prose": 1,
+            "pct": 100.0,
+            "in_prose": 2,
             "in_tables": 0,
-            "uncited": [
-              1
-            ],
             "warning": null,
-            "fatal": false
+            "fatal": false,
+            "uncited": []
           },
           "pdf_links": null
         }
       },
-      "debug_md": "# Parser debug view (§11)\n\n- Format: **markdown**\n- Citation mode: **author-year**\n- Total sentences: **2**\n- Claim sentences (with marker): **2**\n- Total markers: **2**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **2**\n\n- Reference coverage: **1/2 (50.0%)** cited — 1 in prose\n- ⚠️ **Cited nowhere — not in prose, not in a table: 1** — [1]\n\n## Bibliography cut point\n\n- Cut line: `4` of `9`\n- Context around cut:\n\n> Important findings reported (WHO 2021) and also (Jones 2019).  References  - World Health Organization. (2021). Global report on disease prevention. Geneva: WHO Press.\n\n- **Orphan** citations (no entry in bibliography): **1**\n\n## ORPHAN citations (not in bibliography)\n\n- `(WHO 2021)`\n\n## Claim sentences found (numbered)\n\n1. Manuscript\n2. Important findings reported (WHO 2021) and also (Jones 2019).  ⟵ 2 marker(s)\n"
+      "debug_md": "# Parser debug view (§11)\n\n- Format: **markdown**\n- Citation mode: **author-year**\n- Total sentences: **2**\n- Claim sentences (with marker): **2**\n- Total markers: **2**  (claims ≠ markers: adjacent markers merge into one group = 1 claim; marker groups separated by prose = separate claims)\n- References in bibliography: **2**\n\n- Reference coverage: **2/2 (100.0%)** cited — 2 in prose\n\n## Bibliography cut point\n\n- Cut line: `4` of `9`\n- Context around cut:\n\n> Important findings reported (WHO 2021) and also (Jones 2019).  References  - World Health Organization. (2021). Global report on disease prevention. Geneva: WHO Press.\n\n## Claim sentences found (numbered)\n\n1. Manuscript\n2. Important findings reported (WHO 2021) and also (Jones 2019).  ⟵ 2 marker(s)\n"
     }
   }
 ]

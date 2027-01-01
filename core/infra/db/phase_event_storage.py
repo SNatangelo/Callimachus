@@ -78,8 +78,10 @@ def normalize_phase_event(
     if event_type == "resume":
         detail = _exact(payload, {"restart_reason"})
         _text(detail["restart_reason"], "restart_reason")
-        if phase != "parse" or session_id is not None:
-            raise ValueError("restart event must be parse/resume")
+        # parse: a run restarted from Parse; resolve: a resumed Fetch that
+        # resolves transient resolver failures again (the reason names them).
+        if phase not in {"parse", "resolve"} or session_id is not None:
+            raise ValueError("restart event must be parse/resume or resolve/resume")
         return phase, event_type, session_id, "restart", detail
     if event_type == "fail":
         detail = _exact(payload, {"reason"})

@@ -27,6 +27,14 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
+def _raw_decode(decoder: json.JSONDecoder, source: str, start: int = 0) -> tuple[Any, int]:
+    # An answer nested past what the decoder can follow is a bad answer, not a crash.
+    try:
+        return decoder.raw_decode(source, start)
+    except RecursionError:
+        raise ContractError("response JSON is nested too deeply") from None
+
+
 def _decode_single_object(text: str) -> Any:
     """Decode one object while rejecting ambiguous wrapper structure."""
     decoder = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys)
@@ -34,7 +42,7 @@ def _decode_single_object(text: str) -> Any:
     if not stripped:
         raise ContractError("response content must not be empty", code="response_content_empty")
     try:
-        value, end = decoder.raw_decode(stripped)
+        value, end = _raw_decode(decoder, stripped)
     except json.JSONDecodeError:
         pass
     else:
@@ -48,7 +56,7 @@ def _decode_single_object(text: str) -> Any:
         if start < 0:
             break
         try:
-            candidate, end = decoder.raw_decode(stripped, start)
+            candidate, end = _raw_decode(decoder, stripped, start)
         except json.JSONDecodeError:
             index = start + 1
             continue
@@ -80,7 +88,7 @@ def _decode_single_object(text: str) -> Any:
         if not segment:
             continue
         try:
-            _extra, extra_end = decoder.raw_decode(segment)
+            _extra, extra_end = _raw_decode(decoder, segment)
         except json.JSONDecodeError:
             continue
         if not segment[extra_end:].strip():
@@ -109,6 +117,34 @@ def nonempty_string(value: Any, field: str) -> str:
             code="response_string_invalid",
         )
     return value
+
+
+def require_storable(value: str, field: str) -> str:
+    """Refuse model text the run database cannot hold: failing there stops the run.
+
+    Half a character (a lone surrogate) has no UTF-8 form, and SQLite's text
+    functions stop at a NUL, so a text that opens with one counts as empty.
+    """
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        usable = False
+    else:
+        usable = "\x00" not in value
+    if not usable:
+        raise ContractError(
+            f"{field} holds characters that cannot be stored",
+            code="response_string_invalid",
+        )
+    return value
+
+
+def model_text(value: Any, field: str) -> str:
+    """Prose written by a model, trimmed: storage refuses surrounding whitespace.
+
+    Not for claims and source passages, which must stay exactly as they are.
+    """
+    return require_storable(nonempty_string(value, field).strip(), field)
 
 
 def null(value: Any, field: str) -> None:

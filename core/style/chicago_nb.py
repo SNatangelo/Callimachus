@@ -50,7 +50,7 @@ def check(entry: str, source_type: str) -> dict:
                 "warning"
             ))
         # Pages
-        if not c.PAGES.search(entry):
+        if not c.has_pages(entry):
             d.append(c.dev(
                 "no_pages",
                 "Page range not detected.",

@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import urllib.parse
+from ..word_lists import record_list
 
 NAME = "curated_copies"
 OFFICIAL_LAYOUT_SPLIT_RELATION = "official_curated_exact_layout_split_document"
@@ -27,112 +28,7 @@ MANIFEST = {
     ],
 }
 
-CATALOGUE = (
-    {
-        "title": "Backpropagation applied to handwritten zip code recognition",
-        "first_author": "lecun",
-        "year": 1989,
-        "url": "http://yann.lecun.com/exdb/publis/pdf/lecun-89e.pdf",
-        "copy_kind": "author_copy",
-    },
-    {
-        "title": "Learning multiple layers of features from tiny images",
-        "first_author": "krizhevsky",
-        "year": 2009,
-        "url": "https://www.cs.toronto.edu/~kriz/learning-features-2009-TR.pdf",
-        "copy_kind": "author_institutional_report",
-    },
-    {
-        "title": "ImageNet: A large-scale hierarchical image database",
-        "first_author": "deng",
-        "year": 2009,
-        "doi": "10.1109/CVPR.2009.5206848",
-        "url": "https://www.image-net.org/static_files/papers/imagenet_cvpr09.pdf",
-        "copy_kind": "official_conference_copy",
-        "require_author_year": True,
-    },
-    {
-        "title": "Journal Citation Reports Reference Guide, v3",
-        "first_author": "clarivate",
-        "year": 2025,
-        "url": (
-            "https://clarivate.com/academia-government/wp-content/uploads/sites/3/"
-            "dlm_uploads/2025/12/JCR-Reference-Guide-2025-V3.pdf"
-        ),
-        "content_type": "application/pdf",
-        "copy_kind": "official_institutional_guide",
-        "require_author_year": True,
-        # This narrowly permits fetch_store's exact official-document fallback
-        # when PDF column ordering defeats the ordinary identity probe.
-        "official": True,
-        "official_identity_fallback": True,
-        "institutional_signals": ("clarivate",),
-    },
-    {
-        "title": "Squad: 100,000+ questions for machine comprehension of text",
-        "first_author": "rajpurkar",
-        "year": 2016,
-        "doi": "10.18653/v1/D16-1264",
-        "url": "https://aclanthology.org/D16-1264.pdf",
-        "copy_kind": "official_published_copy",
-        "require_author_year": True,
-        "official": True,
-        "institutional_signals": ("aclanthology",),
-    },
-    {
-        "title": "The Geography of Principal Internships in North Carolina",
-        "first_author": "drake",
-        "year": 2024,
-        "doi": "10.1177/23328584231219994",
-        "url": "https://files.eric.ed.gov/fulltext/EJ1455224.pdf",
-        "copy_kind": "official_repository_copy",
-        "require_author_year": True,
-        "require_doi": True,
-    },
-    {
-        "title": "Commentary: Measuring the success of blinding in RCTs: don't, must, can't or needn't?",
-        "first_author": "sackett",
-        "year": 2007,
-        "doi": "10.1093/ije/dym088",
-        "url": "https://oup.silverchair-cdn.com/article-minimal/656558",
-        "kind": "landing",
-        "content_type": "text/html",
-        "copy_kind": "public_publisher_body",
-        "require_author_year": True,
-        "require_doi": True,
-    },
-    {
-        "title": "Spinal manipulation, medication, or home exercise with advice for acute and subacute neck pain: a randomized trial",
-        "first_author": "bronfort",
-        "year": 2012,
-        "doi": "10.7326/0003-4819-156-1-201201030-00002",
-        "url": "https://www.manuellterapi.net/intern/images/stories/spinal_manipulation_medication_exercise_jan2012.pdf",
-        "copy_kind": "professional_public_mirror",
-        "require_author_year": True,
-        "require_doi": True,
-    },
-    {
-        "title": "Community Ecology Package",
-        "first_author": "oksanen",
-        "year": 2018,
-        "url": "https://cran.r-project.org/src/contrib/Archive/vegan/vegan_2.5-3.tar.gz",
-        "kind": "cran_archive",
-        "content_type": "application/gzip",
-        "copy_kind": "official_versioned_source_archive",
-        "require_author_year": True,
-        "require_raw_markers": ("vegan", "2.5-3"),
-        "require_raw_version": "2.5-3",
-    },
-    {
-        "title": "World Investment Report 2020: International Production Beyond the Pandemic",
-        "first_author": "unctad",
-        "year": 2020,
-        "url": "https://unctad.org/system/files/official-document/wir2020_en.pdf",
-        "copy_kind": "official_institutional_report",
-        "require_author_year": True,
-        "official": True,
-    },
-)
+CATALOGUE = record_list("curated_records", "public_copies", ("title", "first_author", "year", "url"))
 
 
 def official_canonical_hosts() -> tuple[str, ...]:

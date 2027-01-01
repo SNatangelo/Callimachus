@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import urllib.parse
 
+from core.shared.url_text import parse_url
+
 try:
     from core.fetch.fallbacks import fetch_modes as _registry
 except ImportError:
@@ -42,7 +44,7 @@ def failure_items(fetch_result: dict) -> list[dict]:
 def domain(url: str | None) -> str | None:
     if not url:
         return None
-    host = (urllib.parse.urlparse(url).netloc or "").lower()
+    host = (parse_url(url).netloc or "").lower()
     if host.startswith("www."):
         host = host[4:]
     return host or None

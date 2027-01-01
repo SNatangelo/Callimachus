@@ -37,7 +37,11 @@ def _reopen_task_with_error(run_dir, slot, handle, task, *, stage, exc):
     _update_task(run_dir, slot, handle, task, status="pending")
 
 
-def _update_task(run_dir, slot, handle, task, *, status=None):
+def _update_task(
+    run_dir, slot, handle, task, *, status=None,
+    expected_status=None, expected_generation=None, expected_ref_id=None,
+    expected_task_kind=None,
+):
     repo = _repo_open(run_dir)
     if repo is None:
         raise SystemExit(f"no sqlite run database found in {run_dir}")
@@ -61,7 +65,16 @@ def _update_task(run_dir, slot, handle, task, *, status=None):
         elif status == "applied":
             payload["status"] = "done"
             payload.pop("last_error", None)
-            repo.apply_task(task_id, task_payload=payload)
+            guards = {
+                "expected_status": expected_status,
+                "expected_generation": expected_generation,
+                "expected_ref_id": expected_ref_id,
+                "expected_task_kind": expected_task_kind,
+            }
+            repo.apply_task(
+                task_id, task_payload=payload,
+                **{name: value for name, value in guards.items() if value is not None},
+            )
         else:
             raise ValueError("task update status is required")
     finally:
@@ -149,12 +162,28 @@ def status_snapshot(run_dir):
             settings = repo.list_run_settings()
         finally:
             repo.close()
+        from core.report.publication import report_location
+        location = report_location(run_dir)
+        report_dir = location["directory"]
         status = None
-        if os.path.exists(os.path.join(run_dir, "report.signature_status.md")):
-            status = verify_run.signature_status(run_dir)
+        if report_dir is not None and os.path.exists(
+            os.path.join(report_dir, "report.signature_status.md")
+        ):
+            status = verify_run.signature_status(run_dir, _report_dir=report_dir)
         gate = (status or {}).get("base_gate")
         fetch_summary = _fetch_audit.build_summary(run_dir)
         snap.update({
+            # The current publication (a source-correction revision when one
+            # was published), never a superseded root report.
+            "report_path": (
+                None if report_dir is None else os.path.join(report_dir, "report.md")
+            ),
+            "report_present": report_dir is not None
+            and os.path.exists(os.path.join(report_dir, "report.md")),
+            "report_journal_present": report_dir is not None
+            and os.path.exists(os.path.join(report_dir, "report.journal.md")),
+            "report_selection_error": location["error"],
+            "superseded_root_report": location["superseded_root_report"],
             "fetch_paused": bool(settings.get("fetch_paused")),
             "autonomous": bool(settings.get("autonomous")),
             "gate_present": gate is not None,
@@ -192,6 +221,10 @@ def print_status(snapshot):
                           snapshot["answered_tasks_waiting_resume_by_slot"].items())
         print(f"ANSWERED BY SLOT: {slots}")
     print(f"REPORT PRESENT: {'yes' if snapshot['report_present'] else 'no'}")
+    if snapshot.get("report_present"):
+        print(f"REPORT PATH: {snapshot['report_path']}")
+    if snapshot.get("superseded_root_report"):
+        print(f"SUPERSEDED ROOT REPORT: {snapshot['superseded_root_report']} (an earlier report; do not use)")
     print(f"REPORT JOURNAL PRESENT: {'yes' if snapshot['report_journal_present'] else 'no'}")
     gate_ok = snapshot["gate_ok"]
     print(f"GATE: {'ok' if gate_ok else 'failed' if gate_ok is False else 'not run'}")

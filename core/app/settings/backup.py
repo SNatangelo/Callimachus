@@ -22,7 +22,7 @@ from core.app.settings.credentials import (
     load_secret_values,
     update_secret_values,
 )
-from core.gui.settings.preferences import default_preferences, validate_preferences
+from core.app.settings.preferences import default_preferences, validate_preferences
 
 
 _FORMAT = "callimachus-settings-backup"
@@ -49,7 +49,7 @@ _PRESERVE_SUFFIXES = (
     "_API_KEY", "_API_TOKEN", "_AUTH_TOKEN", "_ACCESS_TOKEN",
 )
 _ENDPOINT_SUFFIXES = ("_BASE_URL", "_ENDPOINT", "_HOST")
-_PROVIDER_URL_NAMES = frozenset({"BIBLIO_GLUTTON_URL"})
+_PROVIDER_URL_NAMES = frozenset({"BIBLIO_GLUTTON_URL", "SEARXNG_URL"})
 
 
 class SettingsTransferError(ValueError):

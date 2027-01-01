@@ -8,7 +8,6 @@ from .service import (
     fetch_fulltext,
     main,
     new_fetch_run_context,
-    process_browser_responses,
 )
 
 __all__ = (
@@ -16,5 +15,4 @@ __all__ = (
     "fetch_fulltext",
     "main",
     "new_fetch_run_context",
-    "process_browser_responses",
 )

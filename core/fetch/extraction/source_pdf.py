@@ -18,16 +18,15 @@ import unicodedata
 import uuid
 from typing import Any
 
+from core.app.runtime_paths import is_frozen, resource_root
+from core.fetch.extraction import source_pdf_manifest
+from core.fetch.extraction.source_pdf_manifest import dependency_files as _dependency_files
 from core.parse import extract as parse_extract
 from core.shared.filesystem_paths import io_path, logical_path
 
 
 _CACHE_SCHEMA = 1
 _LOG = logging.getLogger(__name__)
-_EXTRA_DEPENDENCY_FILES = (
-    "fetch/extraction/pdf.py",
-    "fetch/extraction/source_pdf.py",
-)
 
 
 class PdfSourceChangedError(RuntimeError):
@@ -151,14 +150,10 @@ def _verify_source_unchanged(path: Path, expected_digest: str, expected_identity
 
 
 def _configuration_fingerprint(kwargs: dict[str, Any]) -> str:
-    core_root = Path(parse_extract.__file__).resolve().parent.parent
     config = __import__("core.parse.parser_config", fromlist=["load"]).load()
-    dependency_hashes = {}
-    for relative in _dependency_files(core_root):
-        source = core_root / relative
-        if not source.is_file() or source.is_symlink():
-            raise _CacheUnavailable(f"PDF extraction dependency is unavailable: {relative}")
-        dependency_hashes[relative] = hashlib.sha256(source.read_bytes()).hexdigest()
+    dependency_hashes, libraries = (
+        frozen_identity() if is_frozen() else _source_identity()
+    )
 
     options = {
         "manuscript_ocr": kwargs.get("manuscript_ocr", False),
@@ -174,8 +169,7 @@ def _configuration_fingerprint(kwargs: dict[str, Any]) -> str:
             "implementation": platform.python_implementation(),
             "platform": platform.system(),
             "unicode": unicodedata.unidata_version,
-            "pymupdf": _distribution_version("PyMuPDF"),
-            "pdfminer": _distribution_version("pdfminer.six"),
+            **libraries,
             "pdftotext": _executable_identity("pdftotext"),
             "pdf_links": os.environ.get("CITATION_VERIFIER_PDF_LINKS"),
             "pdf_superscripts": os.environ.get("CITATION_VERIFIER_PDF_SUPERSCRIPTS"),
@@ -184,16 +178,31 @@ def _configuration_fingerprint(kwargs: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical_json(identity)).hexdigest()
 
 
-def _dependency_files(core_root: Path) -> tuple[str, ...]:
-    # PDF parsing reaches shared text, footnote, and reference-reader helpers.
-    # Hashing the small parse source/config tree avoids an incomplete manual list.
-    parse_root = core_root / "parse"
-    parse_dependencies = {
-        path.relative_to(core_root).as_posix()
-        for path in parse_root.rglob("*")
-        if path.suffix.lower() in {".py", ".json"}
+def _source_identity() -> tuple[dict, dict]:
+    core_root = Path(parse_extract.__file__).resolve().parent.parent
+    dependency_hashes = {}
+    for relative in _dependency_files(core_root):
+        source = core_root / relative
+        if not source.is_file() or source.is_symlink():
+            raise _CacheUnavailable(f"PDF extraction dependency is unavailable: {relative}")
+        dependency_hashes[relative] = source_pdf_manifest.file_digest(source)
+    return dependency_hashes, {
+        "pymupdf": _distribution_version("PyMuPDF"),
+        "pdfminer": _distribution_version("pdfminer.six"),
     }
-    return tuple(sorted(parse_dependencies.union(_EXTRA_DEPENDENCY_FILES)))
+
+
+def frozen_identity() -> tuple[dict, dict]:
+    """The packaged code from the build's manifest, its data files from disk."""
+    root = resource_root()
+    manifest = source_pdf_manifest.read_manifest(root / source_pdf_manifest.MANIFEST_NAME)
+    dependency_hashes = dict(manifest["files"])
+    for relative in dependency_hashes:
+        # Shipped configuration can be edited in place; a macOS bundle links it,
+        # so symlinks are followed here.
+        if relative.endswith(".json"):
+            dependency_hashes[relative] = source_pdf_manifest.file_digest(root / "core" / relative)
+    return dependency_hashes, manifest["libraries"]
 
 
 def _distribution_version(name: str) -> str | None:
@@ -219,9 +228,13 @@ def _executable_identity(name: str) -> dict | None:
     }
 
 
-def _cache_path(run_dir, source_digest: str, fingerprint: str) -> Path:
+def _cache_path(run_dir, source_digest: str, fingerprint: str) -> Path | None:
     from core.fetch.storage import content_store
 
+    if (os.environ.get("CITATION_VERIFIER_INTEGRITY_SOCKET") or "").strip():
+        # Guided Fetch also reads PDFs outside a signed transition, where a new
+        # file in the store the authority signs would read as tampering.
+        return None
     run_root = logical_path(run_dir, strict=True)
     run_root_io = Path(io_path(run_root))
     if not run_root_io.is_dir():

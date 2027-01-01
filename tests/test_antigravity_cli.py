@@ -149,6 +149,10 @@ def sandbox():
 
 def _fixture(monkeypatch, sandbox, mode="ok"):
     monkeypatch.setattr(tempfile, "tempdir", str(sandbox))
+    home = sandbox / "fixture-home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     script = sandbox / "fixture_agy.py"
     script.write_text(_FIXTURE, encoding="utf-8")
     transcript = sandbox / "events.jsonl"
@@ -328,7 +332,10 @@ def test_catalog_rejects_non_agy_and_batch_paths_before_spawn(sandbox, monkeypat
     assert commands == [] and sessions == []
 
 
-@pytest.mark.parametrize("case", ["workspace", "global", "settings", "settings_nested", "settings_deep", "duplicate", "malformed", "plugin"])
+@pytest.mark.parametrize("case", [
+    "workspace", "global", "settings", "settings_nested", "settings_deep",
+    "duplicate", "malformed", "plugin",
+])
 def test_hook_guard_fails_closed_before_catalog_spawn(sandbox, monkeypatch, case):
     home_env = _home_env(sandbox)
     home = Path(home_env["HOME"])
@@ -380,4 +387,30 @@ def test_hook_guard_fails_closed_before_catalog_spawn(sandbox, monkeypatch, case
     # check_catalog must reject before it reaches the fixture process.
     result = agy.check_catalog("agy", home_env)
     assert result["ok"] is False and result["models"] == []
+    assert commands == [] and sessions == []
+
+
+@pytest.mark.parametrize(
+    ("location", "settings"),
+    [
+        ("shared", {"userSettings": {"enableAdc": True}}),
+        ("account", {"auth": {"type": "gemini-api-key"}}),
+    ],
+)
+def test_saved_non_account_profile_is_blocked_before_verify_process(sandbox, monkeypatch, location, settings):
+    _transcript, sessions, commands, workspaces = _fixture(monkeypatch, sandbox)
+    home = sandbox / "account-home"
+    config = (
+        home / ".gemini" / "config" / "config.json"
+        if location == "shared"
+        else home / ".gemini" / "antigravity-cli" / "settings.json"
+    )
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    with pytest.raises(ConfigError, match="API, ADC"):
+        agy._call_antigravity_cli("system", "private evidence", "gemini-4-argon-high")
+
     assert commands == [] and sessions == []

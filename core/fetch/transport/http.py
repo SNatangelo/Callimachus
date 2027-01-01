@@ -66,6 +66,11 @@ def _acquire_for_fetch(limiter, url: str) -> int | None:
 ENV_COOKIE_HANDSHAKE = "CITATION_VERIFIER_COOKIE_HANDSHAKE"
 
 TIMEOUT_API = 12
+# Total budget for a document (PDF/HTML) body transfer. The per-operation socket
+# timeout bounds one receive, not the whole body, so a large legitimate download
+# gets this longer hard deadline; API/JSON bodies keep the socket timeout as their
+# total deadline. A slower drip than this is cut off and fails closed.
+TIMEOUT_DOCUMENT_TRANSFER = 300
 # Upper bound on a 429 Retry-After pause. The host limiter is SHARED across the
 # resolve and fetch paths, so an unbounded cooldown here would stall every later
 # request to the same host (e.g. api.openalex.org) for the whole run. Mirrors the
@@ -194,9 +199,11 @@ def _response_body_limit(headers, *, profile: str, accept: str) -> int:
     )
 
 
-def _read_response_body(response, *, limit_bytes: int, headers=None) -> bytes:
+def _read_response_body(
+    response, *, limit_bytes: int, headers=None, deadline: float | None = None
+) -> bytes:
     return _http_body_limits.read_limited_body(
-        response, limit_bytes=limit_bytes, headers=headers
+        response, limit_bytes=limit_bytes, headers=headers, deadline=deadline
     )
 
 
@@ -279,6 +286,31 @@ def _challenge_markers(body: bytes, content_type: str | None = None) -> list[str
     return _fetch_html.challenge_markers_in_html(text)
 
 
+def _cool_answering_host(limiter, url: str, err, host: str, admission_token) -> None:
+    """Cool the host that answered a 429 (the redirect target, if any).
+
+    A foreign answering host was never admitted by this request, so it has no
+    admission token: it is cooled without escalating an episode that is already
+    open, which keeps one concurrent wave a single episode.
+    """
+    answering_url = err.geturl() or url
+    if _host_limiter.host_for_url(answering_url) == host:
+        limiter.cooldown_for_url(
+            answering_url, _retry_after_seconds(err), admission_token=admission_token
+        )
+    else:
+        limiter.cooldown_for_url(
+            answering_url, _retry_after_seconds(err), escalate_open_episode=False
+        )
+
+
+def _report_success(limiter, url: str, response_url: str | None) -> None:
+    """Credit a clean response to the requested host and the final host reached."""
+    limiter.report_success_for_url(url)
+    if response_url and _host_limiter.host_for_url(response_url) != _host_limiter.host_for_url(url):
+        limiter.report_success_for_url(response_url)
+
+
 def _get(
     url: str,
     accept: str = "*/*",
@@ -306,30 +338,32 @@ def _get(
     status = None
     error = None
     try:
+        read_started = time.monotonic()
         with _perf.span("fetch_download", host or None):
             with _http_headers_mod.open_request(req, timeout=timeout) as r:
                 body_limit = _response_body_limit(
                     r.headers, profile=profile, accept=accept
                 )
                 raw_body = _read_response_body(
-                    r, limit_bytes=body_limit, headers=r.headers
+                    r, limit_bytes=body_limit, headers=r.headers,
+                    deadline=_http_body_limits.total_read_deadline(
+                        read_started, timeout, body_limit, TIMEOUT_DOCUMENT_TRANSFER
+                    ),
                 )
         body = _decode_body(
             raw_body, r.headers, max_output_bytes=body_limit
         )
         status = r.status
-        limiter.report_success_for_url(url)
+        response_url = r.geturl() if callable(getattr(r, "geturl", None)) else url
+        _report_success(limiter, url, response_url)
         if _return_effective_url:
-            response_url = r.geturl() if callable(getattr(r, "geturl", None)) else url
             return r.status, body, response_url
         return r.status, body
     except urllib.error.HTTPError as e:
         status = e.code
         error = e
         if e.code == 429:
-            limiter.cooldown_for_url(
-                url, _retry_after_seconds(e), admission_token=admission_token
-            )
+            _cool_answering_host(limiter, url, e, host, admission_token)
         raise
     except Exception as exc:
         error = exc
@@ -412,6 +446,9 @@ def _open_and_read(
     error = None
     try:
         response_error = None
+        read_started = time.monotonic()
+        # Error bodies are short diagnostics: they keep the socket-timeout deadline.
+        deadline = read_started + timeout
         with _perf.span("fetch_download", host or None):
             try:
                 with opener_open(req, timeout=timeout) as r:
@@ -419,22 +456,29 @@ def _open_and_read(
                         r.headers, profile=profile, accept=accept
                     )
                     raw_body = _read_response_body(
-                        r, limit_bytes=body_limit, headers=r.headers
+                        r, limit_bytes=body_limit, headers=r.headers,
+                        deadline=_http_body_limits.total_read_deadline(
+                            read_started, timeout, body_limit,
+                            TIMEOUT_DOCUMENT_TRANSFER,
+                        ),
                     )
             except urllib.error.HTTPError as exc:
                 response_error = exc
                 status = exc.code
                 error = exc
                 if exc.code == 429:
-                    limiter.cooldown_for_url(
-                        url, _retry_after_seconds(exc), admission_token=admission_token
-                    )
+                    _cool_answering_host(limiter, url, exc, host, admission_token)
+                elif exc.code == 304:
+                    # The answer to a conditional request, not a failure.
+                    error = None
+                    _report_success(limiter, url, exc.geturl())
                 try:
                     body_limit = _response_body_limit(
                         exc.headers, profile=profile, accept=accept
                     )
                     raw_body = _read_response_body(
-                        exc, limit_bytes=body_limit, headers=exc.headers
+                        exc, limit_bytes=body_limit, headers=exc.headers,
+                        deadline=deadline,
                     )
                 except _http_body_limits.HTTPBodyLimitError:
                     with contextlib.suppress(Exception):
@@ -478,7 +522,7 @@ def _open_and_read(
             body = b""
             decoding_error = exc
         content_type = r.headers.get("Content-Type") or ""
-        limiter.report_success_for_url(url)
+        _report_success(limiter, url, r.geturl())
         status = getattr(r, "status", None)
         return _result_dict(
             getattr(r, "status", None), body, content_type, r.geturl(), r.headers,
@@ -549,6 +593,7 @@ def _fetch_url_with_session(
             warm_sent_at_ms = max(warm_admitted_at_ms, time.time_ns() // 1_000_000)
             started = time.monotonic()
             attempted = True
+            warm_started = time.monotonic()
             with _perf.span("fetch_download", _host_limiter.host_for_url(origin) or None):
                 warm_response = opener.open(warm_request, timeout=timeout)
                 try:
@@ -562,6 +607,10 @@ def _fetch_url_with_session(
                         warm_response,
                         limit_bytes=warm_limit,
                         headers=warm_headers,
+                        deadline=_http_body_limits.total_read_deadline(
+                            warm_started, timeout, warm_limit,
+                            TIMEOUT_DOCUMENT_TRANSFER,
+                        ),
                     )
                     warm_status = getattr(warm_response, "status", None)
                 finally:
@@ -627,13 +676,25 @@ def _fetch_url(
     admission_started_at_ms = time.time_ns() // 1_000_000
     admission_token = _acquire_for_fetch(limiter, url)
     admitted_at_ms = max(admission_started_at_ms, time.time_ns() // 1_000_000)
-    headers = _http_headers_mod.request_headers(url=url, accept=accept, profile=profile, referer=referer)
-    if headers_extra:
-        headers.update(headers_extra)
-    req = urllib.request.Request(
-        url,
-        headers=headers,
-    )
+    try:
+        headers = _http_headers_mod.request_headers(url=url, accept=accept, profile=profile, referer=referer)
+        if headers_extra:
+            headers.update(headers_extra)
+        req = urllib.request.Request(
+            url,
+            headers=headers,
+        )
+    except ValueError as exc:
+        # urllib rejects the URL itself (bad bracket host, no scheme): a
+        # per-reference transport failure, not a run-aborting exception.
+        # Recorded without send timings and without the credential: nothing
+        # left this computer, so it says nothing about the key.
+        with _transport_telemetry.suspend_credential_attribution():
+            _transport_telemetry.record_attempt(
+                attempt_kind="primary", method="GET", url=url,
+                started=time.monotonic(), error=exc,
+            )
+        return _transport_error_result(exc)
     sent_at_ms = max(admitted_at_ms, time.time_ns() // 1_000_000)
     result = _open_and_read(
         _http_headers_mod.open_request,

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from core.app.runtime.settings import (
     DEFAULT_ACCURACY,
@@ -28,6 +28,7 @@ RUNTIME_SETTING_KEYS = (
     "verify_backends",
     "autonomous",
     "ocr_lang",
+    "verify_table_citations",
     "fetch_paused",
     "auto_fetch_attempted",
     "style_confidence",
@@ -111,6 +112,11 @@ def _runtime_state_from_repo(run_dir):
         "verify_backends": settings.get("verify_backends"),
         "autonomous": bool(settings.get("autonomous")),
         "ocr_lang": settings.get("ocr_lang") or DEFAULT_OCR_LANG,
+        # Before Parse, older runs saved the initial choice in the snapshot alone.
+        "verify_table_citations": settings.get(
+            "verify_table_citations",
+            bool((settings.get("config_snapshot") or {}).get("verify_table_citations")),
+        ),
         "fetch_paused": bool(settings.get("fetch_paused")),
         "auto_fetch_attempted": bool(settings.get("auto_fetch_attempted")),
         "style_confidence": settings.get("style_confidence"),
@@ -123,6 +129,36 @@ def _runtime_state_from_repo(run_dir):
         "parse_review_paused": bool(settings.get("parse_review_paused")),
         "manual_review_ref_numbers": settings.get("manual_review_ref_numbers") or [],
     }
+
+
+def _repo_created_at(run_dir):
+    """When the run was created, or None without a run database."""
+    repo = _repo_open(run_dir)
+    if repo is None:
+        return None
+    try:
+        return repo.get_run().created_at
+    finally:
+        repo.close()
+
+
+def _repo_run_year(run_dir):
+    """The latest civil year anywhere on Earth when the run was created: the
+    fixed clock for cited-year advisories.
+
+    ``_now`` stores UTC; local time runs up to 14 hours ahead of it (UTC+14), so
+    a run created on 1 January east of UTC is judged in its local year and the
+    same run gives the same year on every machine. Absent run database: nothing
+    will be persisted either, so no year is known. A malformed or zone-less
+    creation time raises instead of guessing a year.
+    """
+    created_at = _repo_created_at(run_dir)
+    if created_at is None:
+        return None
+    created = datetime.fromisoformat(created_at)
+    if created.utcoffset() is None:
+        raise ValueError(f"run creation time without a time zone: {created_at!r}")
+    return (created.astimezone(timezone.utc) + timedelta(hours=14)).year
 
 
 def _repo_sync_resolve_result(
@@ -166,10 +202,12 @@ def _repo_mark_phase(
     status=None,
     event_type=None,
     payload=None,
+    settings=None,
 ):
     repo = _repo_open(run_dir)
     if repo is None:
-        return
+        # A phase change that cannot be recorded must stop the driver.
+        raise SystemExit(f"no sqlite run database found in {run_dir}")
     try:
         repo.mark_run_phase(
             phase,
@@ -177,6 +215,7 @@ def _repo_mark_phase(
             event_type=event_type,
             session_id=session_id,
             payload=payload,
+            settings=settings,
         )
     finally:
         repo.close()
@@ -280,16 +319,17 @@ def _run_ref_by_id(run_dir, ref_id):
     return ref
 
 
+def _runtime_settings(st) -> dict:
+    """The persisted subset of the driver state."""
+    return {key: st.get(key) for key in RUNTIME_SETTING_KEYS if key in st}
+
+
 def _save_state(st):
     repo = _repo_open(st["run_dir"])
     if repo is None:
         raise SystemExit(f"no sqlite run database found in {st['run_dir']}")
     try:
         repo.update_run_phase(st.get("phase") or repo.get_run().phase)
-        repo.update_run_settings({
-            key: st.get(key)
-            for key in RUNTIME_SETTING_KEYS
-            if key in st
-        })
+        repo.update_run_settings(_runtime_settings(st))
     finally:
         repo.close()
