@@ -409,7 +409,12 @@ def archive_user_original(
             logical_path(_store().storage_root(run_dir, environ), resolve=False)
         )
         source_is_library = os.path.normcase(common) == os.path.normcase(lib_root)
-        source_relpath = os.path.relpath(abs_src, storage_root_logical).replace("\\", "/")
+        # Only a file already in the Library has a path in it: any other may be on
+        # another Windows drive, from which no relative path exists.
+        source_relpath = (
+            os.path.relpath(abs_src, storage_root_logical).replace("\\", "/")
+            if source_is_library else ""
+        )
         if duplicate is not None:
             relpath = duplicate["stored_relpath"]
             existing_owner = duplicate

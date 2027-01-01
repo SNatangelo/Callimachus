@@ -2410,3 +2410,31 @@ def test_store_in_a_data_folder_with_uri_special_characters_stays_readable(tmp_p
 
     content_store._inspect_existing_store(db_file)
     assert content_store._probe_existing_schema_version(db_file) == str(content_store.SCHEMA_VERSION)
+
+
+def test_an_original_on_another_windows_drive_enters_the_library(tmp_path, monkeypatch):
+    from core.fetch.storage import content_store
+
+    environ = {content_store.ENV_STATE_DIR: str(tmp_path / "state")}
+    run_dir = tmp_path / "runs" / "other-drive"
+    run_dir.mkdir(parents=True)
+    original = tmp_path / "usb" / "article.txt"
+    original.parent.mkdir()
+    original.write_text("The text of the article.", encoding="utf-8")
+    relpath = os.path.relpath
+
+    def across_drives(path, start=os.curdir):
+        if Path(path).is_relative_to(original.parent) != Path(start).is_relative_to(original.parent):
+            raise ValueError("path is on mount 'E:', start on mount 'C:'")
+        return relpath(path, start)
+
+    monkeypatch.setattr(os.path, "relpath", across_drives)
+    ref = {"ref_id": "r1", "title": "A Study", "authors": ["Ada Smith"], "year": "2020",
+           "doi": "10.1234/other-drive"}
+    for _again in range(2):  # the second time it is already there
+        item = content_store.archive_user_original(
+            str(run_dir), str(original), ref=ref, supplied_via="user_txt",
+            file_format="txt", move=False, environ=environ,
+        )
+        stored = Path(content_store.storage_root(str(run_dir), environ), item["stored_relpath"])
+        assert stored.read_bytes() == original.read_bytes()
