@@ -33,6 +33,14 @@ def _isolated_splash_preferences(monkeypatch, tmp_path):
                 super().__init__(*args)
 
     monkeypatch.setattr(QtCore, "QSettings", IsolatedQSettings)
+    yield
+    app = QtCore.QCoreApplication.instance()
+    if app is not None:
+        # Qt stays "quitting" after these tests, and every later dialog would close
+        # at once. Only the end of a complete event loop clears that.
+        app.processEvents()
+        QtCore.QTimer.singleShot(0, app.quit)
+        app.exec()
 
 
 def _application(monkeypatch):

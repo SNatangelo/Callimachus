@@ -2773,8 +2773,9 @@ class TestPreviewSnippet(unittest.TestCase):
         from core.fetch.fallbacks.preview import provision_preview
         run = self._make_run()
         try:
-            os.environ.pop("GOOGLE_BOOKS_API_KEY", None)
-            r = provision_preview(self._REF, run, [self._PASSAGE], api_key=None)
+            with mock.patch.dict(os.environ):
+                os.environ.pop("GOOGLE_BOOKS_API_KEY", None)
+                r = provision_preview(self._REF, run, [self._PASSAGE], api_key=None)
             self.assertEqual(r["status"], "skipped")
             self.assertIn("opt-in", r["reason"])
         finally:

@@ -18,11 +18,23 @@ import zipfile
 import tarfile
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _build_folders_stay_in_their_test():
+    """``build.main()`` sets TMPDIR for its own process, which here is the suite's.
+
+    Left inside a deep test folder, it keeps Chrome from starting on Linux in
+    every later test: its socket path becomes too long.
+    """
+    with mock.patch.dict(os.environ):
+        yield
 
 
 def test_intel_mac_ocr_dependency_has_platform_specific_pin():

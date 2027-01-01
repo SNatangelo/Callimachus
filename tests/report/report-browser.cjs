@@ -51,7 +51,7 @@ function runReport(state, route, inspect, argument = null) {
     const child=spawnSync(browserPath(),args,{encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024,windowsHide:true});
     if (child.error) throw child.error;
     const value=child.stdout.match(/<body[^>]*>REPORT_RESULT=([A-Za-z0-9+/=]+)<\/body>/);
-    if (!value) throw Error("Browser report check failed: " + (child.stdout.match(/<body[^>]*>REPORT_ERROR=([\s\S]*?)<\/body>/)?.[1] || [child.status, child.signal, child.stderr.slice(-1200),child.stdout.slice(-380)].join(" ")));
+    if (!value) throw Error("Browser report check failed: " + (child.stdout.match(/<body[^>]*>REPORT_ERROR=([\s\S]*?)<\/body>/)?.[1] || [child.status, child.signal, child.stderr.slice(0,600),child.stderr.slice(600).slice(-600),child.stdout.slice(-380)].join(" ")));
     return JSON.parse(Buffer.from(value[1],"base64").toString("utf8"));
   } finally {
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:50});
