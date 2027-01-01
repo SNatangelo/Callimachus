@@ -55,6 +55,10 @@ PowerShell prerequisite downloader or request administrator elevation. It uses
 the full-trust desktop capability needed by the Win32 app. Code, documentation
 and models are immutable installed resources; data and caches belong elsewhere.
 
+The package declares one application. The browser host Chrome starts is a console
+App Execution Alias of that application: Partner Center refuses a second
+application hidden from Start (`AppListEntry="none"`, a headless app).
+
 MakeAppx from the Windows SDK is needed to assemble the package. Store
 signs accepted MSIX submissions. A local installation trial needs a signed test
 package and a trusted test certificate; never ship development signing keys.

@@ -454,6 +454,8 @@ def _manifest_bytes(
         "Id": "Callimachus",
         "Executable": r"Callimachus\Callimachus.exe",
         "EntryPoint": "Windows.FullTrustApplication",
+        # MakeAppx requires this on the application that owns a console alias.
+        f"{{{DESKTOP4_NS}}}SupportsMultipleInstances": "true",
     })
     ET.SubElement(application, f"{{{UAP_NS}}}VisualElements", {
         "DisplayName": "Callimachus",
@@ -462,38 +464,24 @@ def _manifest_bytes(
         "Square44x44Logo": r"Assets\Square44x44Logo.png",
         "BackgroundColor": "transparent",
     })
-    _add_browser_host_application(applications)
+    _add_browser_host_alias(application)
     return ET.tostring(package, encoding="utf-8", xml_declaration=True)
 
 
-def _add_browser_host_application(applications: ET.Element) -> None:
+def _add_browser_host_alias(application: ET.Element) -> None:
     """Expose the console native host through an App Execution Alias.
 
     Chrome starts the alias, so the host runs in package context and shares the
     application's virtualized data view; the console subsystem keeps the
-    standard handles Chrome uses for native messaging.
+    standard handles Chrome uses for native messaging. The alias belongs to the
+    main application: Partner Center refuses a package with a second
+    application hidden from Start (``AppListEntry="none"``).
     """
-    console = {
-        f"{{{DESKTOP4_NS}}}Subsystem": "console",
-        f"{{{DESKTOP4_NS}}}SupportsMultipleInstances": "true",
-    }
-    host = ET.SubElement(applications, f"{{{FOUNDATION_NS}}}Application", {
-        "Id": "BrowserHost",
-        "Executable": BROWSER_HOST_EXECUTABLE,
-        "EntryPoint": "Windows.FullTrustApplication",
-        **console,
-    })
-    ET.SubElement(host, f"{{{UAP_NS}}}VisualElements", {
-        "DisplayName": "Callimachus Browser Host",
-        "Description": "Callimachus browser capture native messaging host",
-        "Square150x150Logo": r"Assets\Square150x150Logo.png",
-        "Square44x44Logo": r"Assets\Square44x44Logo.png",
-        "BackgroundColor": "transparent",
-        "AppListEntry": "none",
-    })
-    extensions = ET.SubElement(host, f"{{{FOUNDATION_NS}}}Extensions")
+    extensions = ET.SubElement(application, f"{{{FOUNDATION_NS}}}Extensions")
     extension = ET.SubElement(extensions, f"{{{UAP5_NS}}}Extension", {
         "Category": "windows.appExecutionAlias",
+        "Executable": BROWSER_HOST_EXECUTABLE,
+        "EntryPoint": "Windows.FullTrustApplication",
     })
     alias = ET.SubElement(extension, f"{{{UAP5_NS}}}AppExecutionAlias", {
         f"{{{DESKTOP4_NS}}}Subsystem": "console",

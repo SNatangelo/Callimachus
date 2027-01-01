@@ -178,24 +178,25 @@ DESKTOP4_NS = "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
 
 
 def _assert_browser_host_alias(manifest):
-    """The console host gets its own hidden application with a console alias."""
+    """One visible application, whose console alias starts the browser host."""
     applications = manifest.findall(f"{{{FOUNDATION_NS}}}Applications/{{{FOUNDATION_NS}}}Application")
-    assert [application.attrib["Id"] for application in applications] == ["Callimachus", "BrowserHost"]
-    host = applications[1]
-    assert host.attrib == {
-        "Id": "BrowserHost",
+    assert [application.attrib for application in applications] == [{
+        "Id": "Callimachus",
+        "Executable": r"Callimachus\Callimachus.exe",
+        "EntryPoint": "Windows.FullTrustApplication",
+        # MakeAppx refuses a console alias whose application lacks this.
+        f"{{{DESKTOP4_NS}}}SupportsMultipleInstances": "true",
+    }]
+    # Partner Center refuses an application hidden from Start.
+    assert not [item for item in manifest.iter() if "AppListEntry" in item.attrib]
+    extensions = applications[0].findall(f"{{{FOUNDATION_NS}}}Extensions/*")
+    assert [item.tag for item in extensions] == [f"{{{UAP5_NS}}}Extension"]
+    assert extensions[0].attrib == {
+        "Category": "windows.appExecutionAlias",
         "Executable": r"Callimachus\CallimachusBrowserHost.exe",
         "EntryPoint": "Windows.FullTrustApplication",
-        f"{{{DESKTOP4_NS}}}Subsystem": "console",
-        f"{{{DESKTOP4_NS}}}SupportsMultipleInstances": "true",
     }
-    visual = host.find(f"{{{UAP_NS}}}VisualElements")
-    assert visual is not None and visual.attrib["AppListEntry"] == "none"
-    assert "AppListEntry" not in applications[0].find(f"{{{UAP_NS}}}VisualElements").attrib
-    extension = host.find(f"{{{FOUNDATION_NS}}}Extensions/{{{UAP5_NS}}}Extension")
-    assert extension is not None
-    assert extension.attrib == {"Category": "windows.appExecutionAlias"}
-    alias = extension.find(f"{{{UAP5_NS}}}AppExecutionAlias")
+    alias = extensions[0].find(f"{{{UAP5_NS}}}AppExecutionAlias")
     assert alias is not None and alias.attrib == {f"{{{DESKTOP4_NS}}}Subsystem": "console"}
     assert [item.attrib for item in alias] == [{"Alias": "CallimachusBrowserHost.exe"}]
     assert alias[0].tag == f"{{{UAP5_NS}}}ExecutionAlias"
@@ -262,11 +263,7 @@ def test_build_stages_dist_and_store_manifest_then_calls_makeappx(monkeypatch, t
         assert resource_languages == ["en-us", "it-it"]
         application = manifest.find(f"{{{FOUNDATION_NS}}}Applications/{{{FOUNDATION_NS}}}Application")
         assert application is not None
-        assert application.attrib == {
-            "Id": "Callimachus",
-            "Executable": r"Callimachus\Callimachus.exe",
-            "EntryPoint": "Windows.FullTrustApplication",
-        }
+        assert application.attrib["Id"] == "Callimachus"
         visual_elements = application.find(f"{{{UAP_NS}}}VisualElements")
         assert visual_elements is not None
         assert visual_elements.attrib["Square44x44Logo"] == r"Assets\Square44x44Logo.png"
