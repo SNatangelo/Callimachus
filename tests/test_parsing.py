@@ -3,6 +3,8 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 """Parsing and citation-linking tests."""
+import tempfile
+
 from tests._bootstrap import *  # noqa: F401,F403
 
 class TestAuthorYear(unittest.TestCase):
@@ -318,7 +320,6 @@ class TestAuthorYear(unittest.TestCase):
                          "Ethiopian Ministry of Education (2022)")
         self.assertIn("whistle-blower protection", refs[3]["raw_entry"])
         self.assertNotIn("Publisher", refs[-1]["raw_entry"])
-
 
 class TestReferenceClassification(unittest.TestCase):
     def test_reference_kind_and_indexability(self):
@@ -772,16 +773,6 @@ class TestReferenceClassification(unittest.TestCase):
         self.assertEqual(ref["url"], "https://example.org/docs/")
 
 
-
-
-
-
-
-
-
-
-
-
 class TestInlineDoi(unittest.TestCase):
     """'Draft' citation format: the paper identifier in parentheses right after
     the statement, with no bibliography. Each identifier synthesises a reference."""
@@ -881,62 +872,6 @@ class TestInlineDoi(unittest.TestCase):
         self.assertEqual(len(parsed["citations"]), 1)
 
 
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Finding 6 — bibliography end-boundary and per-reference bleed truncation
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 class TestReferenceCoverage(unittest.TestCase):
     """A document that lists N references cites nearly all of them.  When it does not,
     its citation markers were lost — and nothing else we measure would say so: an orphan
@@ -1016,8 +951,6 @@ class TestReferenceCoverage(unittest.TestCase):
         self.assertFalse(cov["fatal"])
 
 
-
-
 class TestCitationMarkersLostIsFatal(unittest.TestCase):
     """A superscript-cited paper supplied as .txt has no citations left to verify.
     Parsing it "successfully" would spend a whole verification run on 40% of a
@@ -1074,8 +1007,6 @@ class TestCitationMarkersLostIsFatal(unittest.TestCase):
                 else:
                     os.environ["CITATION_VERIFIER_ALLOW_LOST_MARKERS"] = old
         self.assertIsNotNone(parsed["_debug"]["reference_coverage"]["warning"])
-
-
 
 
 class TestAFormatIsBlindOnlyWhenTheFileIs(unittest.TestCase):
@@ -1235,5 +1166,3 @@ class TestVerifyTableCitationsToggle(unittest.TestCase):
         self.assertEqual(cov_off["pct"], 100.0)
         self.assertEqual(cov_on["pct"], cov_off["pct"])
         self.assertEqual(cov_on["uncited"], cov_off["uncited"])
-
-

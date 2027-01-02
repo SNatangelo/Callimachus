@@ -108,7 +108,7 @@ def test_invalid_archive_does_not_block_subsequent_protected_import(callbacks, m
     assert events == ["begin", "commit"]
 
 
-def test_interruption_after_restore_starts_keeps_transition_recoverable(callbacks, monkeypatch):
+def test_interruption_after_restore_starts_gives_the_transition_up_for_recovery(callbacks, monkeypatch):
     captured, runs, _ = callbacks
     from core.app.commands import desktop
 
@@ -125,7 +125,7 @@ def test_interruption_after_restore_starts_keeps_transition_recoverable(callback
             pytest.fail("failed import must not commit")
 
         def abort_pipeline_transition(self, *a, **k):
-            pytest.fail("an interrupted store mutation must remain recoverable")
+            events.append("abort")
 
     monkeypatch.setattr(cache_maintenance, "_environment_gate", lambda *a, **k: Gate())
 
@@ -136,4 +136,4 @@ def test_interruption_after_restore_starts_keeps_transition_recoverable(callback
     monkeypatch.setattr(library_backup, "import_library", interrupted)
     with pytest.raises(OSError, match="interrupted restore"):
         captured["library_transfer_callback"]("import", "valid.zip")
-    assert events == ["begin"]
+    assert events == ["begin", "abort"]

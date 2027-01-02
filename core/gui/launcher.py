@@ -7,7 +7,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib
 import importlib.util
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,9 +15,11 @@ from typing import Any, Callable
 from core.app.runtime_paths import application_argv, is_frozen
 
 
-GUIDED_DEPENDENCIES = {"PySide6": "PySide6", "playwright": "playwright"}
+GUIDED_DEPENDENCIES = {"PySide6": "PySide6"}
 GUIDED_REQUIREMENTS = Path(__file__).resolve().parents[2] / "requirements-gui.txt"
-_QT_STARTUP_PROBE_TIMEOUT_SECONDS = 5
+# The frozen probe starts a second copy of the whole bundled application; a
+# cold start of the macOS bundle measured 5-8 s, so 5 s refused healthy GUIs.
+_QT_STARTUP_PROBE_TIMEOUT_SECONDS = 30
 _QT_STARTUP_PROBE = (
     "from PySide6.QtWidgets import QApplication\n"
     "app = QApplication.instance() or QApplication([])\n"
@@ -49,7 +50,7 @@ def install_guided_dependencies(*, runner=subprocess.run) -> tuple[bool, str | N
     """Install the opt-in Python extra; never install or download a browser."""
     if is_frozen():
         return False, (
-            "Guided Fetch components cannot be installed from the packaged app. "
+            "Guided fetch components cannot be installed from the packaged app. "
             "Repair or reinstall the current Callimachus release."
         )
     if not GUIDED_REQUIREMENTS.is_file():
@@ -75,14 +76,6 @@ def install_guided_dependencies(*, runner=subprocess.run) -> tuple[bool, str | N
     if remaining:
         return False, "optional dependencies are still missing: " + ", ".join(remaining)
     return True, None
-
-
-def _linux_gui_environment_available() -> bool:
-    """Return whether Linux has a display or an explicitly selected Qt platform."""
-    return any(
-        os.environ.get(name)
-        for name in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")
-    )
 
 
 def _probe_qapplication_startup(*, runner=subprocess.run) -> str | None:
@@ -119,8 +112,10 @@ def launch_guided_fetch(
     proceed: Callable[[], Any],
     prepare_proceed: Callable[..., Any] | None = None,
     discard_source: Callable[[str], Any] | None = None,
+    withdraw_answer: Callable[..., Any] | None = None,
     submit_identity_review: Callable[[str, str, str, str], Any] | None = None,
     identity_review_allowed: bool = True,
+    refresh_library_sources: Callable[[], list[str]] | None = None,
 ) -> GuiLaunchResult:
     """Launch the optional Qt window, or report the missing optional extra."""
     try:
@@ -134,18 +129,21 @@ def launch_guided_fetch(
         if is_frozen():
             return GuiLaunchResult(
                 False,
-                "A Guided Fetch component is missing from this Callimachus release. "
+                "A Guided fetch component is missing from this Callimachus release. "
                 "Repair or reinstall the current release.",
             )
         return GuiLaunchResult(
             False,
-            "Guided Fetch requires PySide6 and Playwright; install requirements-gui.txt.",
+            "Guided fetch requires PySide6; install requirements-gui.txt.",
         )
-    if sys.platform.startswith("linux") and not _linux_gui_environment_available():
-        return GuiLaunchResult(
-            False,
-            "No Linux graphical display is available; guided Fetch was not launched.",
-        )
+    if sys.platform.startswith("linux"):
+        from core.gui.platforms.display import linux as linux_display
+
+        if not linux_display._linux_gui_environment_available():
+            return GuiLaunchResult(
+                False,
+                "No Linux graphical display is available; guided Fetch was not launched.",
+            )
     probe_error = _probe_qapplication_startup()
     if probe_error is not None:
         return GuiLaunchResult(False, probe_error)
@@ -156,9 +154,11 @@ def launch_guided_fetch(
             proceed=proceed,
             prepare_proceed=prepare_proceed,
             discard_source=discard_source,
+            withdraw_answer=withdraw_answer,
             submit_identity_review=submit_identity_review,
             identity_review_allowed=identity_review_allowed,
+            refresh_library_sources=refresh_library_sources,
         )
     except Exception as exc:
-        return GuiLaunchResult(False, f"Guided Fetch could not be launched: {exc}")
+        return GuiLaunchResult(False, f"Guided fetch could not be launched: {exc}")
     return GuiLaunchResult(True)

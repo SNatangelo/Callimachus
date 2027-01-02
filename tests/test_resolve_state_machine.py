@@ -190,7 +190,7 @@ class TestResolveStateMachine(unittest.TestCase):
         self.assertNotIn("strong_discovery", stages)
         self.assertNotIn("strong_confirmed", stages)
 
-    def test_declared_failure_trace_stays_nonrecoverable_when_fixture_is_fabricated(self):
+    def test_declared_failure_trace_stays_nonrecoverable_when_work_is_unidentified(self):
         result = run_case(_case_map()["doi_crossref_and_handle_not_found"])
         self.assertEqual(result["identity_state"], "fabricated")
         self.assertEqual(_trace_row(result, "declared_validation")["outcome"], "failed")

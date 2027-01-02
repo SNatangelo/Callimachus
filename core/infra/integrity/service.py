@@ -23,12 +23,14 @@ from typing import Any, Callable
 from .authority import (
     AUTHORITY_PROTOCOL_VERSION,
     AuthorityError,
+    AuthorityInUse,
     AuthorityPermissionError,
     FileAuthority,
     initialise_authority,
 )
 from .client import IntegrityAuthorityClient, receive_frame, send_frame
 from .admission import admit_task_answer
+from .liveness import process_instance as _process_instance, process_liveness
 
 
 _REQUEST_RECEIVE_TIMEOUT_SECONDS = 30.0
@@ -296,21 +298,6 @@ def _peer_uid(connection: socket.socket) -> int:
     return _peer_credentials(connection)[1]
 
 
-def _process_instance(pid: int | None, uid: int) -> str:
-    if pid is None or pid <= 0:
-        return f"uid:{uid}:process-unavailable"
-    try:
-        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(
-            encoding="ascii"
-        ).strip()
-        stat_line = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
-        tail = stat_line[stat_line.rfind(")") + 2 :].split()
-        start_ticks = tail[19]
-    except (OSError, IndexError, ValueError):
-        return f"uid:{uid}:pid:{pid}"
-    return f"uid:{uid}:boot:{boot_id}:pid:{pid}:start:{start_ticks}"
-
-
 def _payload_text(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
@@ -445,7 +432,9 @@ def dispatch_request(
     if operation == "content_store_enroll":
         return authority.enroll_content_store(caller_role=role)
     if operation == "content_store_check":
-        return authority.check_content_store(authenticated_caller=caller)
+        return authority.check_content_store(
+            authenticated_caller=caller, authenticated_process=process
+        )
     if operation == "content_store_begin_transition":
         return authority.begin_content_store_transition(
             _payload_text(payload, "run_dir"),
@@ -482,10 +471,20 @@ def dispatch_request(
             authenticated_caller=caller,
         )
     run_dir = _payload_text(payload, "run_dir")
+    if operation == "committed_report_publication":
+        if set(payload) != {"run_dir"}:
+            raise AuthorityError("report publication payload has unsupported fields")
+        return authority.committed_report_publication(run_dir)
+    if operation == "committed_source_correction_request":
+        if set(payload) != {"run_dir", "request_id"}:
+            raise AuthorityError("source correction receipt payload has unsupported fields")
+        return authority.committed_source_correction_request(run_dir, _payload_text(payload, "request_id"))
     if operation == "enroll":
         return authority.enroll(run_dir, caller_role=role)
     if operation == "check":
-        return authority.check(run_dir, authenticated_caller=caller)
+        return authority.check(
+            run_dir, authenticated_caller=caller, authenticated_process=process
+        )
     if operation == "begin_transition":
         return authority.begin_transition(
             run_dir,
@@ -599,7 +598,7 @@ def serve(
                     peer_pid, peer_uid, _peer_gid = _peer_credentials(connection)
                     try:
                         request = receive_frame(connection, deadline=receive_deadline)
-                    except TimeoutError:
+                    except (TimeoutError, ConnectionError):
                         continue
                     result = dispatch_request(
                         authority,
@@ -622,7 +621,13 @@ def serve(
                         "ok": False,
                         "message": str(exc),
                     }
-                send_frame(connection, response)
+                    if isinstance(exc, AuthorityInUse):
+                        response["code"] = exc.code
+                try:
+                    send_frame(connection, response)
+                except ConnectionError:
+                    # The caller left before the reply; keep serving the others.
+                    pass
             served += 1
     finally:
         listener.close()
@@ -676,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         protected_root=args.protected_root,
         authority_id=args.authority_id,
         content_store_root=args.content_store_root,
+        owner_liveness=process_liveness,
     )
     serve(
         socket_path=args.socket,

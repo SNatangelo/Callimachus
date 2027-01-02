@@ -22,8 +22,12 @@ import re
 import sys
 from typing import Any, Callable
 
+from core.report.private_data import REMOVED, remove_private_data
 
-SAFE_TECHNICAL_RESULTS = frozenset({"answer_received", "timeout", "protocol_invalid"})
+
+SAFE_TECHNICAL_RESULTS = frozenset({
+    "answer_received", "timeout", "protocol_invalid", "context_window_exceeded",
+})
 DATA_OPEN = '<script id="cv-data" type="application/json">'
 DATA_CLOSE = "</script>"
 SEAL = re.compile(
@@ -69,13 +73,63 @@ def _strings(
             yield from _strings(item, cancel_check=cancel_check)
 
 
+def prune_pair_transport(
+    pair: dict[str, Any],
+    *,
+    drop: Callable[[dict[str, Any], str, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> None:
+    """Remove one pair's verifier transport payloads and candidate passages, in place.
+
+    This is the single definition shared by public redaction and the AI summary
+    report text. ``drop(record, key, path)`` removes one field; by default it
+    simply pops it. Only a safe dispatch ``technical_result`` is kept.
+    """
+    if drop is None:
+        def drop(record: dict[str, Any], key: str, _path: str) -> None:
+            record.pop(key, None)
+    if check_cancelled is None:
+        def check_cancelled() -> None:
+            return None
+    for request in pair.get("logical_requests", []):
+        check_cancelled()
+        if isinstance(request, dict):
+            drop(request, "payload", "pairs.logical_requests.payload")
+    for candidate in pair.get("candidates", []):
+        check_cancelled()
+        if isinstance(candidate, dict):
+            for key in (
+                "evidence", "grounded", "explanation", "explanation_fields",
+                "outcome_fields",
+            ):
+                drop(candidate, key, f"pairs.candidates.{key}")
+    for event in pair.get("candidate_events", []):
+        check_cancelled()
+        if isinstance(event, dict):
+            drop(event, "payload", "pairs.candidate_events.payload")
+    for event in pair.get("dispatch_events", []):
+        check_cancelled()
+        if isinstance(event, dict):
+            payload = event.get("payload")
+            technical_result = payload.get("technical_result") if isinstance(payload, dict) else None
+            drop(event, "payload", "pairs.dispatch_events.payload")
+            if isinstance(technical_result, str) and technical_result in SAFE_TECHNICAL_RESULTS:
+                event["payload"] = {"technical_result": technical_result}
+
+
 def redact_html(
     original: bytes,
     *,
     timestamp: str | None = None,
     cancel_check: Callable[[], None] | None = None,
+    contact_email: str | None = None,
+    leave_out_summary: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Return the public HTML and its sidecar manifest, without writing files."""
+    """Return the public HTML and its sidecar manifest, without writing files.
+
+    A page with an AI summary is refused, unless the caller asks to leave the
+    summary out and decides itself what the public copy says about it.
+    """
     def check_cancelled() -> None:
         if cancel_check is not None:
             cancel_check()
@@ -101,8 +155,9 @@ def redact_html(
     check_cancelled()
     if not isinstance(data, dict) or not isinstance(data.get("projection"), dict):
         raise RedactionError("missing report projection")
-    projection = data["projection"]
-    if projection.get("schema_version") != 1:
+    # Reports made before the renderer did it may still carry them.
+    projection = data["projection"] = remove_private_data(data["projection"], contact_email)
+    if projection.get("schema_version") != 2:
         raise RedactionError("unsupported report projection schema")
     execution = projection.get("execution") or {}
     if not isinstance(execution, dict):
@@ -112,6 +167,12 @@ def redact_html(
         raise RedactionError("camera-ready copy requires a non-preview, non-debug report")
     if "publication_redaction" in data:
         raise RedactionError("report is already a public redacted copy")
+    if leave_out_summary:
+        data.pop("ai_summary", None)
+        data.pop("ai_summary_metadata", None)
+    if "ai_summary" in data or "ai_summary_metadata" in data:
+        # Generated prose can restate manuscript text and cannot be redacted.
+        raise RedactionError("an AI summary report cannot be redacted; redact the canonical report")
     for key in ("claims", "sources", "pairs"):
         if not isinstance(projection.get(key), list):
             raise RedactionError(f"missing report {key}")
@@ -120,14 +181,30 @@ def redact_html(
     omitted: set[str] = set()
     redacted_sources: set[str] = set()
 
-    def drop(record: dict[str, Any], key: str, path: str) -> None:
+    def drop(record: dict[str, Any], key: str, path: str, kept: tuple[str, ...] = ()) -> None:
         if key in record:
             value = record.pop(key)
             omitted.update(
                 s for s in _strings(value, cancel_check=cancel_check)
-                if len(s) >= 120 and len(s.split()) >= 8
+                if len(s) >= 120 and len(s.split()) >= 8 and not any(s in text for text in kept)
             )
             counts[path] += 1
+
+    def omit_raw_responses(value: Any) -> None:
+        """Replace archived provider answers, which can carry an abstract.
+
+        The report only shows a proof whose answer is a non-empty string.
+        """
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                if key.endswith("response_body") and isinstance(item, str) and item:
+                    drop(value, key, "sources.resolve.attempts.response_body")
+                    value[key] = "[omitted from the public copy]"
+                else:
+                    omit_raw_responses(item)
+        elif isinstance(value, list):
+            for item in value:
+                omit_raw_responses(item)
 
     manuscript = projection.get("manuscript")
     if isinstance(manuscript, dict):
@@ -156,6 +233,7 @@ def redact_html(
                 check_cancelled()
                 if isinstance(attempt, dict):
                     drop(attempt, "abstract", "sources.resolve.attempts.abstract")
+                    omit_raw_responses(attempt)
             evidence_profile = resolve.get("evidence_profile")
             if isinstance(evidence_profile, dict):
                 coverage = evidence_profile.get("resolver_coverage")
@@ -164,14 +242,23 @@ def redact_html(
                         check_cancelled()
                         if isinstance(payload, dict) and "body" in payload:
                             body = payload["body"]
-                            if (not isinstance(body, str) or
+                            # The digest is of the original answer: it cannot match one
+                            # from which a key or the contact email was removed.
+                            if not isinstance(body, str) or (
+                                    REMOVED not in body and
                                     _sha256(body.encode("utf-8")) != payload.get("sha256")):
                                 raise RedactionError("resolver coverage payload digest mismatch")
                             drop(payload, "body", "sources.resolve.evidence_profile.resolver_coverage.payloads.body")
         for attempt in source.get("fetch_attempts", []):
             check_cancelled()
             if isinstance(attempt, dict):
-                drop(attempt, "trace", "sources.fetch_attempts.trace")
+                # The trace repeats the address and the outcome message that the
+                # attempt itself keeps: they are not source prose.
+                kept = tuple(
+                    attempt[key] for key in ("url", "final_url", "reason")
+                    if isinstance(attempt.get(key), str)
+                )
+                drop(attempt, "trace", "sources.fetch_attempts.trace", kept)
         if sum(counts.values()) > previous:
             reference = source.get("reference")
             if isinstance(reference, dict) and reference.get("id"):
@@ -182,27 +269,7 @@ def redact_html(
         if not isinstance(pair, dict):
             raise RedactionError("invalid pair record")
         previous = sum(counts.values())
-        for request in pair.get("logical_requests", []):
-            check_cancelled()
-            if isinstance(request, dict):
-                drop(request, "payload", "pairs.logical_requests.payload")
-        for candidate in pair.get("candidates", []):
-            check_cancelled()
-            if isinstance(candidate, dict):
-                for key in ("evidence", "grounded", "explanation", "outcome_fields"):
-                    drop(candidate, key, f"pairs.candidates.{key}")
-        for event in pair.get("candidate_events", []):
-            check_cancelled()
-            if isinstance(event, dict):
-                drop(event, "payload", "pairs.candidate_events.payload")
-        for event in pair.get("dispatch_events", []):
-            check_cancelled()
-            if isinstance(event, dict):
-                payload = event.get("payload")
-                technical_result = payload.get("technical_result") if isinstance(payload, dict) else None
-                drop(event, "payload", "pairs.dispatch_events.payload")
-                if isinstance(technical_result, str) and technical_result in SAFE_TECHNICAL_RESULTS:
-                    event["payload"] = {"technical_result": technical_result}
+        prune_pair_transport(pair, drop=drop, check_cancelled=check_cancelled)
         for rejection_type in ("jury1_rejections", "rejected_jury1_attempts", "rejected_jury2_attempts"):
             for rejection in pair.get(rejection_type, []):
                 check_cancelled()
@@ -213,8 +280,17 @@ def redact_html(
                         review = rejection.get(review_type)
                         if isinstance(review, dict):
                             drop(review, "reason", f"pairs.{rejection_type}.{review_type}.reason")
+                            for passage in review.get("passages") or []:
+                                check_cancelled()
+                                if isinstance(passage, dict):
+                                    drop(passage, "reason", f"pairs.{rejection_type}.{review_type}.passages.reason")
         if sum(counts.values()) > previous and pair.get("ref_id"):
             redacted_sources.add(str(pair["ref_id"]))
+
+    # Reports made before refused passages were left out still carry them.
+    for finding in projection.get("secondhand") or []:
+        if isinstance(finding, dict) and not finding.get("claim_id"):
+            drop(finding, "quote", "secondhand.quote")
 
     original_sha = _sha256(original)
     publication = {
@@ -256,8 +332,11 @@ def redact_html(
         check_cancelled()
         decision = pair.get("decision")
         if isinstance(decision, dict):
-            for key in ("explanation", "supported_content", "incompatible_proposition",
-                        "unsupported_content", "reason", "evidence"):
+            for key in (
+                "explanation", "supported_content", "incompatible_proposition",
+                "unsupported_content", "narrative_reason", "non_decidable_reason",
+                "reason", "evidence",
+            ):
                 retained.update(
                     _strings(decision.get(key), cancel_check=cancel_check)
                 )
@@ -266,6 +345,8 @@ def redact_html(
             retained.update(
                 _strings(verification.get("evidence"), cancel_check=cancel_check)
             )
+    for finding in projection.get("secondhand") or []:
+        retained.update(_strings(finding.get("quote"), cancel_check=cancel_check))
     for source in projection["sources"]:
         check_cancelled()
         reference = source.get("reference")
@@ -275,6 +356,12 @@ def redact_html(
             )
             retained.update(
                 _strings(reference.get("raw_entry"), cancel_check=cancel_check)
+            )
+        resolve = source.get("resolve")
+        if isinstance(resolve, dict):
+            # The title of the work found, which its own text also prints.
+            retained.update(
+                _strings(resolve.get("matched_title"), cancel_check=cancel_check)
             )
     for passage in omitted:
         check_cancelled()

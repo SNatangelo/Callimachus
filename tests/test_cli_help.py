@@ -95,10 +95,7 @@ def test_root_help_is_operator_facing_and_complete():
     output = completed.stdout
 
     assert "Callimachus — audit-ready citation verification" in output
-    assert (
-        "parse -> resolve -> fetch -> gaps -> style -> verify -> "
-        "web_research -> report -> done"
-    ) in output
+    assert "parse -> resolve -> fetch -> gaps -> style -> verify -> report -> done" in output
     assert "docs/reference/README.md" in output
     assert "docs/reference/10-keys-and-credentials.md" in output
     assert "docs/reference/11-environment-reference.md" in output
@@ -169,7 +166,7 @@ def test_root_help_uses_only_the_standard_library(flag):
     output = completed.stdout
     for marker in (
         "Callimachus — audit-ready citation verification",
-        "parse -> resolve -> fetch -> gaps -> style -> verify -> web_research -> report -> done",
+        "parse -> resolve -> fetch -> gaps -> style -> verify -> report -> done",
         "docs/reference/README.md",
         "docs/reference/10-keys-and-credentials.md",
         "docs/reference/11-environment-reference.md",
@@ -205,7 +202,7 @@ def test_missing_requirements_are_reported_without_a_traceback(argv, tmp_path):
     )
 
     assert completed.returncode == 2
-    assert "missing mandatory runtime dependencies: certifi, Brotli" in completed.stderr
+    assert "missing mandatory runtime dependencies: certifi, Brotli, lingua-language-detector" in completed.stderr
     install_commands = {
         f"{_shell_quote(sys.executable)} -m pip install -r requirements.txt",
         ".venv/bin/python -m pip install -r requirements.txt",
@@ -590,12 +587,19 @@ def test_environment_reference_covers_template_and_active_controls():
         "XAI_MODEL",
     }
     removed_controls = {
+        "CALLIMACHUS_INSTITUTIONAL_FETCH",
+        "CALLIMACHUS_INSTITUTIONAL_PROFILE",
+        "CALLIMACHUS_INSTITUTION",
+        "CALLIMACHUS_INSTITUTIONAL_LOGIN_URL",
         "CITATION_VERIFIER_LLM_HOST_TOOLS",
         "CITATION_VERIFIER_VERIFY_INVALID_KEY_ENV_SYNC",
         "CITATION_VERIFIER_SUPPLEMENT_FALLBACK",
+        # Retired with the coverage probes (f846f720).
+        "CALLIMACHUS_RESOLVER_COVERAGE_DB",
+        "CALLIMACHUS_RESOLVER_COVERAGE_TTL_DAYS",
     }
 
-    assert len(labels) == 114
+    assert len(labels) == 112
     assert active_controls <= labels
     assert removed_controls.isdisjoint(labels)
     for label in removed_controls:

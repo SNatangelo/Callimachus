@@ -39,6 +39,7 @@ from core.verify.claim_evidence.domain.types import (
     GroundedEvidence,
     Jury1Decision,
     Jury2Decision,
+    Jury2PassageVerdict,
     LogicalRequest,
     StateMachinePolicy,
 )
@@ -91,11 +92,13 @@ def _request(
         }
         if stage != "jury2" else
         {
-            "asserted_relation": "basis",
-            "passage_subject": "the source-backed role",
-            "selected_passages": [{"span_id": "span-1", "text": "quote"}],
+            "claim": "The manuscript claim [1].",
+            "citation_marker": "[1]",
+            "passages": [{"id": "p1", "text": "quote"}],
         }
     )
+    if stage == "explanation_evidence":
+        payload["determined_outcome"] = "partial"
     request = {
         "logical_request_id": identifier,
         "claim_id": "claim-1",
@@ -120,7 +123,7 @@ def _record():
         "outcome": "supports",
         "explanation": "because",
         "evidence": ["quote"],
-        "outcome_fields": {"claim_hash": _hash("claim"), "source_hash": _hash("source_hash"), "supported_part": "the source-backed role", "incompatible_proposition": None, "reason": None, "provider_confidence": None},
+        "outcome_fields": {"claim_hash": _hash("claim"), "source_hash": _hash("source_hash"), "supported_part": "the source-backed role", "incompatible_proposition": None, "reason": None},
         "grounded": [{"span_id": "span-1", "text": "quote", "raw_start": 0, "raw_end": 5, "source_hash": _hash("source_hash"), "match_mode": "exact_raw", "score": 1.0}],
     }
     record.update({name: _hash(name) for name in HASH_FIELDS})
@@ -144,6 +147,83 @@ def _candidate(adapter, *, candidate_id="candidate-1", origin_logical_request_id
         origin_logical_request_id=origin_logical_request_id,
         record=_record(),
     )
+
+
+def _persist_decision_and_resume(adapter, decision):
+    request_id = "jury1-explanation"
+    adapter.append_logical_request(
+        _request(request_id, stage="explanation_evidence")
+    )
+    source_hash = _hash("source_hash")
+    grounded = (GroundedEvidence(
+        "quote", 0, 5, "span-1", source_hash, "exact_raw", 1.0,
+    ),)
+    candidate = make_candidate(
+        start(StateMachinePolicy(5, 3, 3, "off")), decision, grounded,
+        claim_hash=_hash("claim"), source_hash=source_hash,
+        fingerprint_version=FINGERPRINT_VERSION_V2,
+    )
+    RunLedger(
+        adapter,
+        "pair-1",
+        {
+            "claim_id": "claim-1",
+            "ref_id": "ref-1",
+            "scope": "",
+            "claim_evidence_payload": {"claim": "claim"},
+        },
+    ).append(ControllerEvent(
+        "jury1_candidate", candidate.cycle,
+        request_id=request_id, candidate=candidate,
+        candidate_fingerprint=candidate.fingerprint,
+    ))
+    snapshot = adapter.resume_snapshot()
+    events = adapter.resume_events(
+        snapshot, claim_id="claim-1", ref_id="ref-1", scope="",
+    )
+    return candidate, next(event.candidate for event in events if event.candidate)
+
+
+def test_structured_partial_explanation_persists_and_resumes_without_affecting_fingerprint():
+    adapter, conn = _adapter()
+    source_hash = _hash("source_hash")
+    decision = Jury1Decision(
+        "partial", ("quote",),
+        "Supported: the method. Unsupported: the broader conclusion. Reason: no causal evidence.",
+        "the method", None, None,
+        "the broader conclusion", "no causal evidence",
+    )
+    candidate, resumed = _persist_decision_and_resume(adapter, decision)
+    alternate = make_candidate(
+        start(StateMachinePolicy(5, 3, 3, "off")),
+        Jury1Decision(
+            "partial", ("quote",), "different presentation wording",
+            "the method", None, None,
+            "the broader conclusion", "a different narrative reason",
+        ),
+        (GroundedEvidence("quote", 0, 5, "span-1", source_hash, "exact_raw", 1.0),),
+        claim_hash=_hash("claim"), source_hash=source_hash,
+        fingerprint_version=FINGERPRINT_VERSION_V2,
+    )
+
+    stored = adapter.resume_snapshot()["candidates"][0]
+    assert alternate.fingerprint == candidate.fingerprint
+    assert stored["outcome_fields"]["supported_part"] == "the method"
+    assert stored["outcome_fields"]["reason"] is None
+    assert stored["explanation_fields"] == {
+        "unsupported_content": "the broader conclusion",
+        "narrative_reason": "no causal evidence",
+    }
+    assert resumed.decision.unsupported_part == "the broader conclusion"
+    assert resumed.decision.narrative_reason == "no causal evidence"
+    assert resumed.decision.reason is None
+    encoded = conn.execute(
+        "SELECT explanation_fields_json FROM verification_candidates"
+    ).fetchone()[0]
+    assert json.loads(encoded) == stored["explanation_fields"]
+    conn.close()
+
+
 
 
 def test_jury1_grounding_rejections_persist_without_candidates_and_resume():
@@ -284,11 +364,14 @@ def test_resume_marks_guard_jury2_and_terminal_work_as_completed():
             "logical_request_id": "jury2-request",
             "jury2_payload_hash": jury2_request["payload_hash"],
             "answer": True,
-        "reason": "consistent", "provider_confidence": None,
+            "passages": [{
+                "id": "p1", "fits_claim": True, "reason": "consistent",
+                "provider_confidence": None,
+            }],
         },
     )
     jury2 = adapter.resume_snapshot()["candidate_state"]["candidate-1"]
-    assert jury2["jury2_yes"]["reason"] == "consistent"
+    assert jury2["jury2_yes"]["passages"][0]["reason"] == "consistent"
 
     adapter.append_candidate_event(
         event_id="candidate-1:terminal",
@@ -344,7 +427,7 @@ def test_jury2_event_uses_persisted_canonical_hash_not_wire_hash():
             request_id="jury2-request",
             payload_fingerprint=wire_hash,
             candidate_fingerprint=record["fingerprint"],
-            jury2_decision=Jury2Decision(True, "consistent"),
+            jury2_decision=Jury2Decision((Jury2PassageVerdict("p1", True, "consistent"),)),
         )
     )
     payload_hash = conn.execute(
@@ -481,7 +564,9 @@ def test_majority_fallback_persists_duplicate_history_and_replays_exactly():
         None,
         None,
     )
-    jury2_no = Jury2Decision(False, "The passage does not fit every target.")
+    jury2_no = Jury2Decision((
+        Jury2PassageVerdict("p1", False, "The passage does not fit every target."),
+    ))
 
     def origin_request(cycle):
         row = _request(
@@ -581,9 +666,11 @@ def test_majority_fallback_persists_duplicate_history_and_replays_exactly():
         "resolution": "majority_fallback",
         "assurance": "contested",
     }
-    assert snapshot["candidate_state"][final_id]["jury2_no"]["reason"] == (
-        jury2_no.reason
-    )
+    assert snapshot["candidate_state"][final_id]["jury2_no"]["passages"] == [{
+        "id": "p1", "fits_claim": False,
+        "reason": "The passage does not fit every target.",
+        "provider_confidence": None,
+    }]
 
     events = adapter.resume_events(
         snapshot,
@@ -596,3 +683,209 @@ def test_majority_fallback_persists_duplicate_history_and_replays_exactly():
     assert resumed.terminal is not None
     assert resumed.terminal.representative is not None
     assert resumed.terminal.representative.cycle == 2
+
+
+def test_descriptive_diagnostics_persist_and_resume_without_affecting_fingerprint():
+    adapter, conn = _adapter()
+    decision = Jury1Decision(
+        "partial", ("quote",), "Supported: the method. Unsupported: the claim. Reason: r.",
+        "the method", None, None, "the claim", "r",
+        "method_or_object", ("scope", "certainty"), None,
+    )
+    candidate, resumed = _persist_decision_and_resume(adapter, decision)
+
+    stored = adapter.resume_snapshot()["candidates"][0]
+    assert stored["explanation_fields"] == {
+        "unsupported_content": "the claim", "narrative_reason": "r",
+        "citation_role": "method_or_object", "discrepancies": ["scope", "certainty"],
+    }
+    assert resumed.decision.citation_role == "method_or_object"
+    assert resumed.decision.discrepancies == ("scope", "certainty")
+    assert resumed.decision.diagnostics_status is None
+    assert resumed.fingerprint == candidate.fingerprint
+    plain = make_candidate(
+        start(StateMachinePolicy(5, 3, 3, "off")),
+        Jury1Decision("partial", ("quote",), "x", "the method", None, None,
+                      "the claim", "r"),
+        candidate.grounded, claim_hash=_hash("claim"),
+        source_hash=_hash("source_hash"), fingerprint_version=FINGERPRINT_VERSION_V2,
+    )
+    assert plain.fingerprint == candidate.fingerprint
+    conn.close()
+
+
+def test_an_overclaim_persists_and_resumes_as_a_partial_with_the_same_fingerprint():
+    adapter, conn = _adapter()
+    decision = Jury1Decision(
+        "partial", ("quote",), "Supported: the method. Unsupported: the claim. Reason: r.",
+        "the method", None, None, "the claim", "r", overclaim=True,
+    )
+    candidate, resumed = _persist_decision_and_resume(adapter, decision)
+
+    stored = adapter.resume_snapshot()["candidates"][0]
+    assert stored["outcome"] == "partial"
+    assert stored["explanation_fields"] == {
+        "unsupported_content": "the claim", "narrative_reason": "r", "overclaim": True,
+    }
+    assert resumed.decision.outcome == "partial" and resumed.decision.overclaim is True
+    assert resumed.fingerprint == candidate.fingerprint
+    conn.close()
+
+
+def test_invalid_diagnostics_status_persists_and_resumes_without_labels():
+    adapter, conn = _adapter()
+    decision = Jury1Decision(
+        "supports", ("quote",), "Supported: the method. Reason: r.",
+        "the method", None, None, None, "r", None, (), "invalid",
+    )
+    _candidate, resumed = _persist_decision_and_resume(adapter, decision)
+
+    assert adapter.resume_snapshot()["candidates"][0]["explanation_fields"] == {
+        "unsupported_content": None, "narrative_reason": "r",
+        "diagnostics_status": "invalid",
+    }
+    assert resumed.decision.diagnostics_status == "invalid"
+    assert resumed.decision.citation_role is None and resumed.decision.discrepancies == ()
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"unknown": 1},
+        {"citation_role": "novel"},
+        {"citation_role": None},
+        {"discrepancies": []},
+        {"discrepancies": ["scope"]},  # not admitted for supports
+        {"citation_role": "finding", "diagnostics_status": "invalid"},
+        {"diagnostics_status": "other"},
+    ],
+)
+def test_candidate_repository_rejects_corrupt_explanation_fields(extra):
+    adapter, conn = _adapter()
+    adapter.append_logical_request(_request("jury1-request"))
+    record = _record()
+    record["explanation_fields"] = {
+        "unsupported_content": None, "narrative_reason": "r", **extra,
+    }
+    with pytest.raises(ValueError):
+        adapter.append_candidate(
+            candidate_id="candidate-1", claim_id="claim-1", ref_id="ref-1",
+            scope="", candidate_cycle=1, origin_logical_request_id="jury1-request",
+            record=record,
+        )
+    conn.close()
+
+
+def test_resumed_failure_counts_exclude_rate_limits():
+    from core.verify.claim_evidence.adapters.resume import (
+        project_technical_failure_counts,
+    )
+
+    identity = ("claim-1", "ref-1", "scope")
+    snapshot = {
+        "logical_requests": [{
+            "logical_request_id": "pair:support_gate:1", "claim_id": "claim-1",
+            "ref_id": "ref-1", "scope": "scope", "input_generation": "",
+            "stage": "support_gate", "candidate_cycle": 1,
+        }],
+        "dispatch_attempts": [
+            {"dispatch_attempt_id": f"p:{index}",
+             "logical_request_id": "pair:support_gate:1"}
+            for index in range(4)
+        ],
+        "dispatch_events": [
+            {"dispatch_attempt_id": "p:0", "event_type": "failed",
+             "payload": {"retry_cause": "rate_limited"}},
+            {"dispatch_attempt_id": "p:1", "event_type": "failed",
+             "payload": {"retry_cause": "rate_limited"}},
+            {"dispatch_attempt_id": "p:2", "event_type": "failed",
+             "payload": {"retry_cause": "transport"}},
+            {"dispatch_attempt_id": "p:3", "event_type": "abandoned",
+             "payload": {"retry_cause": "lease_expired"}},
+        ],
+    }
+
+    assert project_technical_failure_counts(snapshot, identity) == {
+        ("support_gate", 1): 2,
+    }
+
+
+def test_jury2_resume_failure_events_exclude_typed_rate_limits_from_cap():
+    from core.verify.claim_evidence.adapters.resume import project_resume_events
+
+    identity = ("claim-1", "ref-1", "")
+    candidate = {
+        **_record(),
+        "candidate_id": "candidate-1",
+        "candidate_cycle": 1,
+        "origin_logical_request_id": "jury1-request",
+        "claim_id": identity[0],
+        "ref_id": identity[1],
+        "scope": identity[2],
+        "input_generation": "",
+    }
+    jury2_request = _request(
+        "jury2-request", stage="jury2", candidate_id="candidate-1",
+    )
+    snapshot = {
+        "logical_requests": [
+            _request("jury1-request"), jury2_request,
+        ],
+        "candidates": [candidate],
+        "candidate_state": {"candidate-1": {}},
+        "jury1_rejections": [],
+        "dispatch_attempts": [
+            {"dispatch_attempt_id": "jury2-429", "logical_request_id": "jury2-request"},
+            {"dispatch_attempt_id": "jury2-failure", "logical_request_id": "jury2-request"},
+        ],
+        "dispatch_events": [
+            {"dispatch_attempt_id": "jury2-429", "event_type": "failed",
+             "payload": {"retry_cause": "rate_limited", "http_status": 429}},
+            {"dispatch_attempt_id": "jury2-failure", "event_type": "failed",
+             "payload": {"retry_cause": "provider_failure", "http_status": 503}},
+        ],
+    }
+
+    events = project_resume_events(snapshot, identity)
+    resumed = resume_controller(StateMachinePolicy(5, 3, 2, "medium"), events)
+
+    assert [event.kind for event in events] == [
+        "jury1_candidate", "jury2_technical",
+    ]
+    assert resumed.jury2_technical_failures == 1
+    assert resumed.jury2_technical_failures_total == 1
+    assert resumed.next_action == "jury2"
+    assert resumed.terminal is None
+
+
+def test_a_candidate_is_never_stored_without_its_guard_event(monkeypatch):
+    # An interruption between the candidate row and its guard event used to
+    # leave a candidate Report cannot read ("semantic terminal lacks its
+    # winner candidate"); both rows now share one transaction.
+    from core.infra.db import verification_candidates
+
+    adapter, conn = _adapter()
+    adapter.append_logical_request(_request("jury1-request"))
+
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verification_candidates, "append_candidate_event", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        adapter.append_candidate(
+            candidate_id="candidate-1", claim_id="claim-1", ref_id="ref-1", scope="",
+            candidate_cycle=1, origin_logical_request_id="jury1-request", record=_record(),
+            guard_event=("candidate-1:guard", "guard_accepted",
+                         {"guard_result": {"accepted": True}, "cause": None}))
+    assert conn.execute("SELECT COUNT(*) FROM verification_candidates").fetchone()[0] == 0
+    monkeypatch.undo()
+
+    adapter.append_candidate(
+        candidate_id="candidate-1", claim_id="claim-1", ref_id="ref-1", scope="",
+        candidate_cycle=1, origin_logical_request_id="jury1-request", record=_record(),
+        guard_event=("candidate-1:guard", "guard_accepted",
+                     {"guard_result": {"accepted": True}, "cause": None}))
+    assert conn.execute(
+        "SELECT event_type FROM verification_candidate_events WHERE candidate_id='candidate-1'"
+    ).fetchall()[0][0] == "guard_accepted"

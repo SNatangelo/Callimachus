@@ -1,12 +1,12 @@
 {
-  "_comment": "Copy these hooks into your project's (or better, USER-level) .claude/settings.json so the citation-verifier gate is un-skippable. citation_arm.py (UserPromptSubmit) arms a verification task from your wording; citation_verify_stop.py (Stop) blocks the turn until a signed run exists — and, when a manuscript is known and the `claude` CLI is present, launches the autonomous runner itself. Provide the signing secret to the HOOK environment ONLY (not the agent's shell), ideally via a file: export CITATION_VERIFIER_SIGNING_KEY_FILE=/etc/citation-verifier/signing.key . Keep these in user-level settings so the agent cannot disable them by editing the repo.",
+  "_comment": "Copy these hooks into your USER-level ~/.claude/settings.json (not the project's, which the agent can edit) and replace /opt/citation-verifier with the absolute path of an installation the agent's user neither owns nor can write (for example root-owned), run by an interpreter it neither owns nor can write, with -E -s. citation_arm.py (UserPromptSubmit) arms a verification task from your wording; citation_verify_stop.py (Stop) blocks the turn until a signed run exists — and, when a manuscript is known and the `claude` CLI is present, launches the autonomous runner itself with --agent-identity claude-code and without the signing key. The hooks always run the run.py of their own installation, never one in the working directory. Provide the signing secret to the Stop hook environment ONLY (not the agent's shell), via a file: CITATION_VERIFIER_SIGNING_KEY_FILE=/home/you/.config/citation-verifier/hook-signing.key , a copy of the key that the agent's OS user can read (never the root-only CI key, which the hook cannot read). The Stop hook runs as the agent's own OS user, so the agent's tools can read that copy too: the key protects the signature only if the agent's tools are denied that path (for example by Claude Code's sandbox and permission deny rules); otherwise CI, signing under an identity the agent does not have, is the signing boundary. With a key set, the Stop hook blocks unless nothing in or above its installation, nor its interpreter's import path, is owned or writable by the agent's user; on native Windows it cannot check this and always blocks, so run the hooks inside WSL against a root-owned install. Without a key the Stop hook cannot sign and never releases a turn.",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 adapters/claude-code/hooks/citation_arm.py"
+            "command": "/usr/bin/python3 -E -s /opt/citation-verifier/adapters/claude-code/hooks/citation_arm.py"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 adapters/claude-code/hooks/citation_verify_stop.py"
+            "command": "env CITATION_VERIFIER_SIGNING_KEY_FILE=/home/you/.config/citation-verifier/hook-signing.key /usr/bin/python3 -E -s /opt/citation-verifier/adapters/claude-code/hooks/citation_verify_stop.py"
           }
         ]
       }

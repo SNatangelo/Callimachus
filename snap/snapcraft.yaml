@@ -1,7 +1,7 @@
 name: callimachus
 title: Callimachus
 base: core22
-version: '2.0.2'
+version: '3.0.0'
 summary: Verify citations and source evidence in scientific manuscripts
 description: |
   Callimachus is an open-source citation verification workspace for scientific
@@ -46,10 +46,12 @@ parts:
     plugin: dump
     # Use the audited, prebuilt Linux bundle from the GitHub release rather
     # than rebuilding the Qt/PySide/PyInstaller toolchain a second time.
-    # packaging/prepare_snap_release.py updates all three pinned values for CI.
-    source: https://github.com/SNatangelo/Callimachus/releases/download/v2.0.2/Callimachus-linux-x64.tar.gz
+    # packaging/prepare_snap_release.py sets the version, source and checksum of a
+    # published release before every CI build. The zero checksum below is not a real
+    # one: it stops a build that skipped that step.
+    source: https://github.com/SNatangelo/Callimachus/releases/download/v3.0.0/Callimachus-linux-x64.tar.gz
     source-type: tar
-    source-checksum: sha256/19567db4ecc13835753f25b9977224a78d5d2ef379197ae4c32be7b302eb154d
+    source-checksum: sha256/0000000000000000000000000000000000000000000000000000000000000000
     stage-packages:
       - libegl1
       - libfontconfig1
@@ -58,3 +60,7 @@ parts:
       - libgtk-3-0
       - libxcb1
       - libxkbcommon-x11-0
+    # The Snap Store updates this package, so it must not carry the marker that
+    # makes the GitHub packages look for a newer GitHub release.
+    prime:
+      - -Callimachus/_internal/GITHUB-RELEASE

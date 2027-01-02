@@ -52,6 +52,7 @@ class _StartupSession:
         self._thread: threading.Thread | None = None
         self._cancelled = False
         self._ready = False
+        self._after_handoff: Callable[[], None] | None = None
         self.window: Any | None = None
         self.start_return_code: int | None = None
 
@@ -112,7 +113,9 @@ class _StartupSession:
             else:
                 self._terminate()
 
-    def window_ready(self, window: Any) -> None:
+    def window_ready(
+        self, window: Any, *, after_handoff: Callable[[], None] | None = None,
+    ) -> None:
         """Finish the splash handoff after the desktop has had an initial paint."""
         if self._cancelled:
             return
@@ -124,6 +127,7 @@ class _StartupSession:
 
         self._ready = True
         self.window = window
+        self._after_handoff = after_handoff
         try:
             if not window.isVisible():
                 raise RuntimeError("desktop window must be shown before startup handoff")
@@ -151,6 +155,8 @@ class _StartupSession:
             self.splash.close_programmatically()
             if not self.window.isVisible():
                 self.app.quit()
+            elif self._after_handoff is not None:
+                self._after_handoff()
         except BaseException as exc:
             self._fail(exc, exc.__traceback__)
 
@@ -236,7 +242,7 @@ def _create_splash(QtCore: Any, QtGui: Any, QtWidgets: Any) -> Any:
     class _GlyphOnlyCloseButton(QtWidgets.QPushButton):
         def __init__(self, parent) -> None:
             super().__init__(parent)
-            from .atlas_icons import icon as atlante_icon
+            from .presentation.icons import icon as atlante_icon
 
             self._normal_glyph = atlante_icon(
                 QtCore, QtGui, "close", color=palette["accent"], size=18

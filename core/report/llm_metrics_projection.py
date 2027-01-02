@@ -9,7 +9,8 @@ from collections import defaultdict
 
 
 _JURY1_FLOW_STAGES = {
-    "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+    "support_gate", "overclaim_gate", "full_support_gate",
+    "contrary_gate", "topic_gate",
     "explanation_evidence",
 }
 
@@ -51,6 +52,16 @@ def _unique_pair_states(pair_states):
             continue
         unique[key] = state
     return tuple(unique.values())
+
+
+def _only_model_answering(rows: list[dict]) -> dict | None:
+    """The model that gave both juries' opinions because the others asked gave no valid answer."""
+    answered = {(row["provider"], row["model"]) for row in rows if row["protocol_valid"]}
+    silent = {(row["provider"], row["model"]) for row in rows if row["attempts"] and row["role"] in {"jury1", "jury2"}} - answered
+    roles = {row["role"] for row in rows if row["protocol_valid"]}
+    if len(answered) != 1 or not silent or not {"jury1", "jury2"} <= roles:
+        return None
+    return {"model": "/".join(*answered), "silent": sorted("/".join(name) for name in silent)}
 
 
 def project_llm_metrics(
@@ -216,6 +227,7 @@ def project_llm_metrics(
     totals = dict(total)
     totals["logical_requests"] = len(requests)
     return {"by_provider_model_role": rows, "totals": totals,
+            "only_model_answering": _only_model_answering(rows),
             "pacing_waits": pacing_waits, "pacing_wait_ms": pacing_wait_ms,
             "terminal_resolutions": dict(sorted(terminal_resolutions.items())),
             "application_rejection_causes": dict(sorted(application_rejection_causes.items()))}

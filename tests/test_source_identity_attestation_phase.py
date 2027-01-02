@@ -6,21 +6,7 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import ExitStack, contextmanager
-from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
-
-import pytest
-
-from core.app.guided_fetch import GuidedFetchController, source_payload
-from core.app.commands import tasks as task_commands
-from core.app.phases import verify as verify_phase
-from core.app.phases import fetch as fetch_phase
-from core.app.runtime.settings import ACTION_REQUIRED
 from core.infra.db.repository import RunRepository
-from core.infra.db.task_storage import _FETCH_REFERENCE_FIELDS
-from core.parse.parsing_common import _make_reference
 
 
 def _run_with_unverified_fulltext(
@@ -140,12 +126,6 @@ def _run_with_unverified_fulltext(
     return str(run_dir)
 
 
-
-
-
-
-
-
 def _answer_identity(run_dir, action):
     repo = RunRepository.open(run_dir)
     try:
@@ -176,69 +156,3 @@ def _answer_identity(run_dir, action):
         return task.task_id
     finally:
         repo.close()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

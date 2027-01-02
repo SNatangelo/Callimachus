@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import re
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Mapping
 
@@ -54,19 +54,16 @@ _CONTROL_METADATA: dict[str, dict[str, object]] = {
         ("plain", "Plain"), ("browser_like", "Browser-like"),
     ]},
     "CITATION_VERIFIER_FETCH_CHALLENGE_MODE": {"control": "enum", "choices": [
-        ("off", "Off"), ("queue", "Queue"), ("interactive_challenge", "Interactive challenge"),
-        ("interactive_closed", "Interactive closed"),
-        ("interactive_fallback", "Interactive fallback"),
-        ("interactive_fallback_closed", "Interactive fallback closed"),
+        ("off", "Off"), ("queue", "Queue"),
+        ("browser_challenge", "Browser challenge"),
     ]},
 }
 _BOOLEAN_NAMES = {
     "CITATION_VERIFIER_OCR_AUTO", "CITATION_VERIFIER_VERIFY_TABLE_CITATIONS",
     "CITATION_VERIFIER_OA_ALTERNATES", "CITATION_VERIFIER_WAYBACK",
-    "CITATION_VERIFIER_PERMA", "CITATION_VERIFIER_REPORT_HTML",
+    "CITATION_VERIFIER_PERMA", "CITATION_VERIFIER_REPORT_HTML", "CITATION_VERIFIER_RESOLVE_WEB_SEARCH",
     "CITATION_VERIFIER_DEBUG_RUN", "CITATION_VERIFIER_PERF",
-    "CITATION_VERIFIER_HTTP_MEMO", "CALLIMACHUS_JOURNAL_AUTHORITY_AUTO_UPDATE",
-    "CALLIMACHUS_INSTITUTIONAL_FETCH",
+    "CITATION_VERIFIER_HTTP_MEMO", "CITATION_VERIFIER_RESOLVE_ANSWER_CACHE", "CALLIMACHUS_JOURNAL_AUTHORITY_AUTO_UPDATE",
 }
 _INTEGER_NAMES = {
     "CITATION_VERIFIER_OCR_AUTO_MAX_PAGES", "CITATION_VERIFIER_OCR_WORKERS",
@@ -80,7 +77,7 @@ _INTEGER_NAMES = {
     "CITATION_VERIFIER_VERIFY_COOLDOWN_STABLE_SUCCESSES",
     "CITATION_VERIFIER_FETCH_WORKERS", "CITATION_VERIFIER_RESOLVE_WORKERS",
     "CITATION_VERIFIER_FETCH_PDF_TIMEOUT", "CITATION_VERIFIER_FETCH_BUDGET_S",
-    "CALLIMACHUS_JOURNAL_AUTHORITY_TTL_DAYS", "CALLIMACHUS_RESOLVER_COVERAGE_TTL_DAYS",
+    "CALLIMACHUS_JOURNAL_AUTHORITY_TTL_DAYS",
 }
 _PROVIDERS = {
     "OPENCODE_CLI_": "OpenCode CLI",
@@ -148,11 +145,14 @@ _GUI_OPTION_NAMES = frozenset({
     "CITATION_VERIFIER_VERIFY_JURY2_LEVEL",
     "CITATION_VERIFIER_REASONING",
     "CITATION_VERIFIER_REASONING_EFFORT",
+    "CITATION_VERIFIER_VERIFY_CONTEXT_MODE",
+    "CITATION_VERIFIER_CONTEXT_PROFILE",
+    "CITATION_VERIFIER_MAX_SOURCE_CHARS",
     "CITATION_VERIFIER_MAILTO",
     "CITATION_VERIFIER_OCR_LANG",
     "CITATION_VERIFIER_OA_ALTERNATES",
     "CITATION_VERIFIER_WAYBACK",
-    "CITATION_VERIFIER_PERMA",
+    "CITATION_VERIFIER_PERMA", "CITATION_VERIFIER_RESOLVE_WEB_SEARCH",
     "CITATION_VERIFIER_SIGNING_KEY_FILE",
     "CITATION_VERIFIER_GUIDED_SEARCH_URL",
     "CITATION_VERIFIER_GUIDED_SEARCH_QUERY",
@@ -238,15 +238,13 @@ def _group(name: str) -> str:
         "FETCH" in name
         or "OCR" in name
         or "HTTP" in name
-        or name.startswith("CALLIMACHUS_INSTITUTIONAL_")
-        or name == "CALLIMACHUS_INSTITUTION"
     ):
         return "fetch"
     if (
         "RESOLVE" in name
         or name.endswith("_API_KEY")
         or name.endswith(("_API_TOKEN", "_ACCESS_TOKEN"))
-        or name.startswith(("OPENALEX_", "SEMANTIC_SCHOLAR_", "LENS_", "BIBLIO_GLUTTON_", "COURTLISTENER_", "TAVILY_", "MOJEEK_"))
+        or name.startswith(("OPENALEX_", "SEMANTIC_SCHOLAR_", "LENS_", "BIBLIO_GLUTTON_", "COURTLISTENER_", "TAVILY_", "MOJEEK_", "SEARXNG_"))
     ):
         return "resolution"
     return "advanced"
@@ -457,15 +455,6 @@ def effective_environment(
     return values
 
 
-def institutional_access_config(
-    environ: Mapping[str, str] | None = None,
-) -> dict[str, object]:
-    """Return the sanitized institutional Fetch configuration for the GUI."""
-    from core.fetch.institutional_access import config
-
-    return config(environ)
-
-
 def preview_verify_configuration(
     environ: Mapping[str, str],
     *,
@@ -663,18 +652,16 @@ def selected_verify_environment(
     if jury1_selected is None or jury2_selected is None:
         return {"available": False, "reason": "no_verify_backend", "overlay": {}}
 
-    available_options = discover_verify_backend_options(environ)
-    options = {str(item["selector"]): item for item in available_options}
-    requested = set(jury1_selected) | set(jury2_selected)
-    if any(item not in options for item in requested):
-        return {"available": False, "reason": "no_verify_backend", "overlay": {}}
-
     effective_jury2_level = jury2_level
     if not jury2_selected:
         effective_jury2_level = "off"
     active_jury2 = [] if effective_jury2_level == "off" else jury2_selected
     jury1_set = set(jury1_selected)
     jury2_set = set(active_jury2)
+    available_options = discover_verify_backend_options(environ)
+    requested = jury1_set | jury2_set
+    if not requested.issubset(str(item["selector"]) for item in available_options):
+        return {"available": False, "reason": "no_verify_backend", "overlay": {}}
     chosen = [
         item for item in available_options
         if str(item["selector"]) in jury1_set | jury2_set
@@ -720,8 +707,9 @@ def catalog_verify_preview(
     selected: Mapping[str, Sequence[str]],
     *,
     jury2_level: str,
+    remembered_selectors: Collection[str] = (),
 ) -> dict[str, object]:
-    """Preview selected catalog models without persisting provider inventories."""
+    """Validate exact Jury choices from configuration, memory or catalog."""
     if not isinstance(environ, Mapping) or not isinstance(catalogs, Mapping):
         return {"available": False, "reason": "no_verify_backend", "overlay": {}}
     values = dict(environ)
@@ -740,14 +728,15 @@ def catalog_verify_preview(
         "ZHIPUAI_MODEL", "MISTRAL_MODEL", "OPENCODE_MODEL", "CLAUDE_CLI_MODEL",
         "CODEX_CLI_MODEL",
     }
-    allowed_model_envs.update(
-        model_env for _name, _key, model_env, _credentialless, _capability
-        in registered_provider_metadata() if model_env
-    )
-    catalog_models: dict[str, list[str]] = {}
-    accepted_selectors = {
-        str(item["selector"]) for item in discover_verify_backend_options(environ)
+    model_env_by_backend = {
+        backend: model_env or GENERIC_MODEL_ENV
+        for backend, _key, model_env, _credentialless, _capability
+        in registered_provider_metadata()
     }
+    allowed_model_envs.update(model_env_by_backend.values())
+    catalog_models: dict[str, list[str]] = {}
+    configured_options = discover_verify_backend_options(environ)
+    accepted_selectors = {str(item["selector"]) for item in configured_options}
     for provider, catalog in catalogs.items():
         if not isinstance(provider, str) or not isinstance(catalog, Mapping):
             continue
@@ -804,8 +793,24 @@ def catalog_verify_preview(
         raw = selected.get(role, ())
         if isinstance(raw, str) or not isinstance(raw, Sequence):
             return {"available": False, "reason": "no_verify_backend", "overlay": {}}
-        if any(str(selector).strip() not in accepted_selectors for selector in raw if str(selector).strip()):
-            return {"available": False, "reason": "no_verify_backend", "overlay": {}}
+        if role == "jury2" and jury2_level == "off":
+            continue
+        for item in raw:
+            selector = str(item).strip()
+            if not selector or selector in accepted_selectors:
+                continue
+            backend, _, model = selector.partition(":")
+            model_env = model_env_by_backend.get(backend)
+            if (
+                selector not in remembered_selectors or model_env is None
+                or not _SAFE_CATALOG_MODEL.fullmatch(model)
+            ):
+                return {"available": False, "reason": "no_verify_backend", "overlay": {}}
+            catalog_models.setdefault(model_env, []).append(model)
+    for option in configured_options:
+        model_env = str(option["model_env"])
+        if model_env in catalog_models:
+            catalog_models[model_env].append(str(option["model"]))
     for name, models in catalog_models.items():
         values[name] = ",".join(dict.fromkeys(models))
     preview = selected_verify_environment(values, selected, jury2_level=jury2_level)

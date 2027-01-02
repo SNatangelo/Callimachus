@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
+from core.infra.db.connection import SOURCE_MUTATION_LOCK_FILENAME
 from core.shared.typed_canonical import encode as typed_canonical
 from core.shared.filesystem_paths import io_path, logical_path
 
@@ -45,6 +46,7 @@ _CONTENT_STORE_EXCLUDED_TABLES = frozenset({
     "artifact_crash_recovery_entries",
 })
 _RUN_EXCLUDED_COLUMNS = MappingProxyType({"run": frozenset({"updated_at"})})
+_RUN_IGNORED_SUBTREES = frozenset({"ai-summary"})
 
 
 class ManifestError(ValueError):
@@ -243,6 +245,7 @@ def _file_inventory(
     artifact_root: str,
     *,
     ignored_relative_paths: frozenset[str],
+    ignored_subtrees: frozenset[str] = frozenset(),
 ) -> tuple[ArtifactEntry, ...]:
     root = os.path.abspath(artifact_root)
     filesystem_root = io_path(root)
@@ -260,6 +263,11 @@ def _file_inventory(
         for file_name in file_names:
             path = os.path.join(current, file_name)
             relative = os.path.relpath(path, filesystem_root).replace(os.sep, "/")
+            if any(relative.startswith(f"{subtree}/") for subtree in ignored_subtrees):
+                # Excluded derived artifacts have their own integrity boundary,
+                # but still must be regular files without symlink substitutions.
+                _hash_regular_file(path)
+                continue
             if relative in ignored_relative_paths:
                 continue
             sha256, byte_count = _hash_regular_file(path)
@@ -277,6 +285,7 @@ def _build_manifest(
     excluded_tables: frozenset[str],
     excluded_columns: Mapping[str, frozenset[str]],
     ignored_paths: Iterable[str],
+    ignored_subtrees: frozenset[str] = frozenset(),
 ) -> ArtifactManifest:
     clean_scope = _validate_label(scope, "scope")
     clean_database_filename = _validate_label(database_filename, "database_filename")
@@ -313,6 +322,7 @@ def _build_manifest(
     files = _file_inventory(
         artifact_root,
         ignored_relative_paths=ignored,
+        ignored_subtrees=ignored_subtrees,
     )
     unsigned_payload = {
         "version": MANIFEST_VERSION,
@@ -337,6 +347,11 @@ def _build_manifest(
 
 def build_run_manifest(connection, run_dir: str) -> ArtifactManifest:
     """Build the current logical manifest for a schema-current run."""
+    lock = os.path.join(io_path(run_dir), SOURCE_MUTATION_LOCK_FILENAME)
+    if os.path.lexists(lock) and (
+        os.path.islink(lock) or not os.path.isfile(lock) or os.path.getsize(lock)
+    ):
+        raise ManifestError("invalid run source mutation lock")
     return _build_manifest(
         connection,
         artifact_root=run_dir,
@@ -344,7 +359,8 @@ def build_run_manifest(connection, run_dir: str) -> ArtifactManifest:
         scope="run",
         excluded_tables=_RUN_EXCLUDED_TABLES,
         excluded_columns=_RUN_EXCLUDED_COLUMNS,
-        ignored_paths=(".run.lock",),
+        ignored_paths=(".run.lock", SOURCE_MUTATION_LOCK_FILENAME),
+        ignored_subtrees=_RUN_IGNORED_SUBTREES,
     )
 
 
@@ -358,6 +374,7 @@ def build_content_store_manifest(connection, storage_root: str) -> ArtifactManif
         excluded_tables=_CONTENT_STORE_EXCLUDED_TABLES,
         excluded_columns=MappingProxyType({}),
         ignored_paths=(".content-store-bootstrap.lock",),
+        ignored_subtrees=frozenset(),
     )
 
 

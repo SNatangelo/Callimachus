@@ -18,9 +18,11 @@ Choose the guide for your task and audience.
 ## Maintainers
 
 - [Desktop package build procedure](maintainers/packaging/desktop-build.md)
+- [Release channels: who builds what](maintainers/packaging/release-channels.md)
+- [Microsoft Store build](deployment/microsoft-store-build.md) and [submission contract](deployment/microsoft-store.md)
+- [macOS Keychain update qualification](maintainers/packaging/macos-keychain-qualification.md)
 
 ## Project documentation
 
-- [Architecture](architecture/)
 - [Deployment](deployment/)
 - [Releases](releases/)

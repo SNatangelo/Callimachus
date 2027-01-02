@@ -13,7 +13,6 @@ import hashlib
 import codecs
 import json
 import os
-import re
 import shutil
 import sqlite3
 import tempfile
@@ -22,13 +21,19 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlsplit
 
-from core.fetch.storage import content_store
+from core.fetch.storage import content_store, content_store_connection
+from core.fetch.storage.content_store_reuse import require_aware_timestamp, supplied_by_operator
+from core.app.library import catalog_metadata
+from core.app.library.backup_files import LibraryBackupError, _ensure_target_parent, _new_store_target, _safe_store_file
+from core.app.library.backup_manifest import (
+    _EXT_FORMAT, _FORMAT_EXT, _json_object, _portable_metadata, _portable_ref, _validate_manifest,
+    _validate_metadata, _work_ref,
+)
 
 
 FORMAT = "callimachus-library-backup"
-VERSION = 1
+VERSION = 3
 MAX_MANIFEST = 16 * 1024 * 1024
 MAX_MEMBER = 512 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024 * 1024
@@ -36,21 +41,6 @@ MAX_MEMBERS = 100_000
 MAX_DIRECTORY = 32 * 1024 * 1024
 MAX_ORIGINALS = 25_000
 MAX_TEXTS = 100_000
-_SHA = re.compile(r"^[0-9a-f]{64}$")
-_WORK_FIELDS = ("doi", "pmid", "isbn", "url", "title", "year", "first_author_surname", "raw_entry")
-_EXT_FORMAT = {
-    ".pdf": "pdf", ".docx": "docx", ".tex": "latex", ".txt": "txt",
-    ".md": "markdown", ".markdown": "markdown",
-    ".html": "html", ".htm": "html", ".xhtml": "html",
-}
-_FORMAT_EXT = {
-    "pdf": ".pdf", "docx": ".docx", "latex": ".tex", "txt": ".txt",
-    "markdown": ".md", "html": ".html",
-}
-
-
-class LibraryBackupError(ValueError):
-    """Invalid, unsafe, or inconsistent library backup."""
 
 
 class _LibraryFileProblem(Exception):
@@ -140,83 +130,27 @@ def _text_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _safe_store_file(root: Path, relative: str) -> Path:
-    if not isinstance(relative, str) or not relative or "\\" in relative:
-        raise LibraryBackupError("content store contains an invalid relative path")
-    rel = PurePosixPath(relative)
-    if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
-        raise LibraryBackupError("content store contains an invalid relative path")
-    target = root
-    for part in rel.parts:
-        target = target / part
-        if target.is_symlink():
-            raise LibraryBackupError("content store file cannot be reached through a symbolic link")
-    try:
-        if target.is_symlink() or not target.resolve(strict=True).is_relative_to(root.resolve()):
-            raise LibraryBackupError("content store file escapes its storage directory")
-    except FileNotFoundError as exc:
-        raise LibraryBackupError("an active library file is missing") from exc
-    if not target.is_file():
-        raise LibraryBackupError("an active library entry is not a regular file")
-    return target
+def _newer_active_text(conn: sqlite3.Connection, root: Path, backup_texts: set[tuple], work_id: str, tier: str, restored_at: str, own_id: str) -> bool:
+    """True when the work already had a usable active text of ``tier`` dated after ``restored_at``.
 
-
-def _new_store_target(root: Path, relative: str) -> Path:
-    rel = PurePosixPath(relative)
-    if not relative or "\\" in relative or rel.is_absolute() or any(p in ("", ".", "..") for p in rel.parts):
-        raise LibraryBackupError("restore generated an invalid storage path")
-    current = root
-    for part in rel.parts[:-1]:
-        current = current / part
-        if current.is_symlink():
-            raise LibraryBackupError("content store path contains a symbolic link")
-        if current.exists() and not current.is_dir():
-            raise LibraryBackupError("content store path is not a directory")
-        if not current.resolve(strict=False).is_relative_to(root):
-            raise LibraryBackupError("content store path escapes its storage directory")
-    target = current / rel.parts[-1]
-    if target.is_symlink():
-        raise LibraryBackupError("content store destination is a symbolic link")
-    return target
-
-
-def _ensure_target_parent(root: Path, target: Path, created: list[Path]) -> None:
-    relative = target.parent.relative_to(root)
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise LibraryBackupError("content store path contains a symbolic link")
-        if not current.exists():
-            current.mkdir()
-            created.append(current)
-        elif not current.is_dir():
-            raise LibraryBackupError("content store path is not a directory")
-        if not current.resolve().is_relative_to(root):
-            raise LibraryBackupError("content store path escapes its storage directory")
-
-
-def _work_ref(row: sqlite3.Row) -> dict[str, Any]:
-    result = {key: row[key] for key in _WORK_FIELDS if key != "raw_entry" and row[key] is not None}
-    if row["normalized_raw_entry"]:
-        result["raw_entry"] = row["normalized_raw_entry"]
-    return result
-
-
-def _portable_ref(ref: dict[str, Any]) -> dict[str, Any]:
-    raw_entry = str(ref.get("raw_entry") or "")
-    if re.search(r"(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|/(?:Users|home|var)/)", raw_entry):
-        raise LibraryBackupError("library metadata contains a local file path")
-    url = str(ref.get("url") or "")
-    if url:
+    Texts of this same backup do not count, whether restored now or already
+    present: a backup holds only active texts, and a round trip brings them all
+    back active, as they were.
+    """
+    restored = datetime.fromisoformat(restored_at)
+    for row in conn.execute(
+        "SELECT * FROM parsed_texts WHERE work_id = ? AND tier = ? AND active = 1 AND missing = 0 AND parsed_text_id != ?",
+        (work_id, tier, own_id),
+    ):
+        if (work_id, tier, row["sha256"]) in backup_texts or not content_store.parsed_text_file_is_usable(str(root), row):
+            continue
         try:
-            parts = urlsplit(url)
-        except ValueError as exc:
-            raise LibraryBackupError("library metadata contains an invalid URL") from exc
-        sensitive = {"token", "access_token", "api_key", "apikey", "key", "password", "passwd", "auth", "authorization", "signature", "sig"}
-        if parts.scheme.casefold() == "file" or parts.username or parts.password or parts.fragment or any(k.casefold() in sensitive for k, _ in parse_qsl(parts.query, keep_blank_values=True)):
-            raise LibraryBackupError("library metadata contains an authenticated or local URL")
-    return ref
+            current = datetime.fromisoformat(str(row["last_verified_at"]))
+        except ValueError:
+            return True  # An undatable current text is never outranked by a backup.
+        if current.tzinfo is None or current > restored:
+            return True
+    return False
 
 
 def _utcnow() -> str:
@@ -240,16 +174,38 @@ def export_library(
     originals: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
+    non_portable_works: set[str] = set()
     exported_originals: dict[str, tuple[str, dict[str, str]]] = {}
     total = 0
     try:
         if db_file.exists():
-            content_store._inspect_existing_store(str(db_file))
+            content_store_connection._inspect_existing_store_once(str(db_file))
             conn = sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
         if conn is not None:
             conn.execute("BEGIN")
+        if conn is not None:
+            for work in conn.execute("SELECT * FROM works ORDER BY canonical_identity_key"):
+                try:
+                    ref = _portable_ref(_work_ref(work))
+                    portable_metadata = _portable_metadata(conn, work)
+                except LibraryBackupError:
+                    # Not portable (local path or sensitive URL): skip the whole work and its files, and list it.
+                    non_portable_works.add(work["work_id"])
+                    # Name by title, else a key digest: the canonical key may embed the offending raw entry.
+                    label = str(work["title"] or "").strip()[:200] or hashlib.sha256(work["canonical_identity_key"].encode("utf-8")).hexdigest()[:16]
+                    issues.append(_issue("work", label, "not_portable"))
+                    continue
+                canonical = (work["canonical_identity_scheme"], work["canonical_identity_key"])
+                if canonical not in content_store.identity_aliases_for_ref(ref):
+                    raise LibraryBackupError("library work identity is inconsistent")
+                works[canonical[1]] = {"identity": ref, "scheme": canonical[0], "key": canonical[1],
+                                       "metadata": portable_metadata,
+                                       "metadata_only": not bool(conn.execute(
+                                           "SELECT 1 FROM library_items WHERE work_id=? AND active=1 AND bytes_present=1 UNION ALL SELECT 1 FROM parsed_texts WHERE work_id=? AND active=1 AND missing=0 LIMIT 1",
+                                           (work["work_id"], work["work_id"]),
+                                       ).fetchone())}
         for table, kind in (("library_items", "original"), ("parsed_texts", "text")):
             rows = conn.execute(
                 f"SELECT * FROM {table} WHERE active = 1 ORDER BY {('library_item_id' if kind == 'original' else 'parsed_text_id')}"
@@ -259,10 +215,16 @@ def export_library(
                 safe_name = PurePosixPath(str(name or "library-entry").replace("\\", "/")).name[:256] or "library-entry"
                 snapshot = staging / f"snapshot-{kind}-{index}"
                 try:
+                    if row["work_id"] in non_portable_works:
+                        continue  # The whole work is already listed as not portable.
+                    if kind == "original" and not row["bytes_present"]:
+                        continue  # Intentional originals-only cleanup is not file damage.
                     if kind == "text" and row["missing"]:
                         raise _LibraryFileProblem("missing")
                     file_path = _safe_store_file(root, row["stored_relpath"])
                     digest, size = _snapshot_file(file_path, snapshot)
+                    if kind == "original" and digest != row["sha256"]:
+                        raise _LibraryFileProblem("damaged")
                     if kind == "text":
                         try:
                             text_value = snapshot.read_text(encoding="utf-8")
@@ -292,19 +254,16 @@ def export_library(
                         if fmt not in _FORMAT_EXT or not isinstance(filename, str) or not filename or Path(filename).name != filename or "/" in filename or "\\" in filename:
                             raise _LibraryFileProblem("damaged")
                         stem = PurePosixPath(row["stored_relpath"]).stem
-                        if _SHA.fullmatch(stem):
-                            identity_keys = {work["canonical_identity_key"]}
-                            identity_keys.update(alias[0] for alias in conn.execute(
-                                "SELECT alias_key FROM work_aliases WHERE work_id = ?", (work["work_id"],),
-                            ))
-                            expected_pairs = {
-                                hashlib.sha256(
-                                    f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}{digest}".encode("ascii")
-                                ).hexdigest()
-                                for key in identity_keys
-                            }
-                            if stem not in expected_pairs:
-                                raise _LibraryFileProblem("damaged")
+                        identity_keys = {work["canonical_identity_key"]}
+                        identity_keys.update(alias[0] for alias in conn.execute(
+                            "SELECT alias_key FROM work_aliases WHERE work_id=?", (work["work_id"],),
+                        ))
+                        expected_pairs = {
+                            hashlib.sha256(f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}{digest}".encode("ascii")).hexdigest()[:48]
+                            for key in identity_keys
+                        }
+                        if stem.rsplit("_", 1)[-1] not in expected_pairs:
+                            raise _LibraryFileProblem("damaged")
                         entry = {
                             "work": work_key, "sha256": digest, "blob": digest, "size": size,
                             "filename": filename, "format": fmt,
@@ -314,7 +273,14 @@ def export_library(
                             "work": work_key, "sha256": row["sha256"], "blob": digest, "size": size,
                             "tier": row["tier"], "format": row["file_format"],
                             "content_version": row["content_version"], "original": None,
+                            "last_verified_at": row["last_verified_at"],
+                            "origin": row["origin"], "acquisition_mode": row["acquisition_mode"],
+                            "supplied_by": row["supplied_by"], "supplied_via": row["supplied_via"],
                         }
+                        try:
+                            require_aware_timestamp(entry["last_verified_at"], "last_verified_at")
+                        except ValueError as exc:
+                            raise _LibraryFileProblem("damaged") from exc
                         linked = exported_originals.get(row["library_item_id"] or "")
                         if linked is not None and linked[0] == work_key:
                             entry["original"] = linked[1]
@@ -324,7 +290,8 @@ def export_library(
                         snapshot.unlink(missing_ok=True)
                     else:
                         blobs[digest] = snapshot
-                    works[work_key] = {"identity": ref, "scheme": canonical[0], "key": canonical[1]}
+                    works[work_key] = {"identity": ref, "scheme": canonical[0], "key": canonical[1],
+                                       "metadata": _portable_metadata(conn, work), "metadata_only": False}
                     if kind == "original":
                         originals.append(entry)
                         exported_originals[row["library_item_id"]] = (
@@ -405,101 +372,6 @@ def export_library(
     }
 
 
-def _json_object(data: bytes) -> dict[str, Any]:
-    def unique_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise LibraryBackupError("library manifest contains duplicate JSON keys")
-            result[key] = value
-        return result
-    try:
-        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_pairs)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise LibraryBackupError("library manifest is not valid UTF-8 JSON") from exc
-    if not isinstance(value, dict):
-        raise LibraryBackupError("library manifest must be an object")
-    return value
-
-
-def _validate_manifest(manifest: dict[str, Any], names: set[str]) -> dict[str, Any]:
-    if set(manifest) != {"format", "version", "works", "aliases", "originals", "texts", "blobs"}:
-        raise LibraryBackupError("library manifest has unsupported fields")
-    if manifest["format"] != FORMAT or type(manifest["version"]) is not int or manifest["version"] != VERSION:
-        raise LibraryBackupError("unsupported library backup format or version")
-    works, aliases = manifest["works"], manifest["aliases"]
-    originals, texts, blobs = manifest["originals"], manifest["texts"], manifest["blobs"]
-    if not isinstance(works, dict) or not isinstance(aliases, list) or not isinstance(originals, list) or not isinstance(texts, list) or not isinstance(blobs, list):
-        raise LibraryBackupError("library manifest collections are malformed")
-    if len(originals) > MAX_ORIGINALS or len(texts) > MAX_TEXTS or len(blobs) > MAX_MEMBERS:
-        raise LibraryBackupError("library backup contains too many entries")
-    expected_blobs = set()
-    original_refs: set[tuple[str, str, str, str]] = set()
-    for key, entry in works.items():
-        if not isinstance(key, str) or not isinstance(entry, dict) or set(entry) != {"identity", "scheme", "key"} or not isinstance(entry["identity"], dict):
-            raise LibraryBackupError("library work metadata is malformed")
-        ref = entry["identity"]
-        if set(ref) - set(_WORK_FIELDS) or not ref or any(
-            (field == "year" and value is not None and (not isinstance(value, (str, int)) or isinstance(value, bool))
-             or (field != "year" and not isinstance(value, str))
-            ) for field, value in ref.items()
-        ):
-            raise LibraryBackupError("library work identity contains unsupported values")
-        ref = _portable_ref(ref)
-        aliases_for_ref = content_store.identity_aliases_for_ref(ref)
-        if not isinstance(entry["scheme"], str) or not isinstance(entry["key"], str) or entry["key"] != key or (entry["scheme"], key) not in aliases_for_ref:
-            raise LibraryBackupError("library work identity does not match its canonical key")
-    for kind, entries in (("original", originals), ("text", texts)):
-        allowed = ({"work", "sha256", "blob", "size", "filename", "format"} if kind == "original" else {"work", "sha256", "blob", "size", "tier", "format", "content_version", "original"})
-        for entry in entries:
-            if not isinstance(entry, dict) or set(entry) != allowed or not isinstance(entry.get("work"), str) or entry["work"] not in works or not isinstance(entry.get("sha256"), str) or not _SHA.fullmatch(entry["sha256"]) or not isinstance(entry.get("blob"), str) or not _SHA.fullmatch(entry["blob"]):
-                raise LibraryBackupError(f"library {kind} metadata is malformed")
-            if not isinstance(entry["size"], int) or isinstance(entry["size"], bool) or entry["size"] < 0:
-                raise LibraryBackupError(f"library {kind} size is invalid")
-            if kind == "original":
-                if not isinstance(entry["filename"], str) or not entry["filename"] or Path(entry["filename"]).name != entry["filename"] or not isinstance(entry["format"], str) or entry["format"] not in _FORMAT_EXT:
-                    raise LibraryBackupError("library original filename or format is invalid")
-                original_refs.add((entry["work"], entry["sha256"], entry["format"], entry["filename"]))
-            else:
-                if not isinstance(entry["tier"], str) or entry["tier"] not in content_store.TIERS or entry["format"] is not None and (not isinstance(entry["format"], str) or len(entry["format"]) > 64) or entry["content_version"] is not None and (not isinstance(entry["content_version"], str) or len(entry["content_version"]) > 256):
-                    raise LibraryBackupError("parsed text metadata is invalid")
-                original = entry["original"]
-                if original is not None:
-                    if (
-                        not isinstance(original, dict)
-                        or set(original) != {"sha256", "format", "filename"}
-                        or not isinstance(original["sha256"], str)
-                        or not _SHA.fullmatch(original["sha256"])
-                        or not isinstance(original["format"], str)
-                        or original["format"] not in _FORMAT_EXT
-                        or not isinstance(original["filename"], str)
-                        or not original["filename"]
-                        or Path(original["filename"]).name != original["filename"]
-                        or "/" in original["filename"]
-                        or "\\" in original["filename"]
-                        or (entry["work"], original["sha256"], original["format"], original["filename"]) not in original_refs
-                    ):
-                        raise LibraryBackupError("parsed text original reference is invalid")
-            if kind == "original" and entry["sha256"] != entry["blob"]:
-                raise LibraryBackupError("original content digest is inconsistent")
-            expected_blobs.add(entry["blob"])
-    if sum(entry["size"] for entry in originals + texts) > MAX_TOTAL:
-        raise LibraryBackupError("library entries exceed the total restore size limit")
-    if not isinstance(blobs, list) or any(not isinstance(x, str) or not _SHA.fullmatch(x) for x in blobs) or len(blobs) != len(set(blobs)) or set(blobs) != expected_blobs:
-        raise LibraryBackupError("library blob list is inconsistent")
-    allowed_names = {"manifest.json", *(f"blobs/{digest}" for digest in blobs)}
-    if not names <= allowed_names:
-        raise LibraryBackupError("library archive contains missing or unexpected members")
-    if len(aliases) != len(works) or {entry.get("work") for entry in aliases if isinstance(entry, dict)} != set(works):
-        raise LibraryBackupError("library aliases are incomplete")
-    for entry in aliases:
-        if not isinstance(entry, dict) or set(entry) != {"work", "items"} or not isinstance(entry.get("work"), str) or entry["work"] not in works or not isinstance(entry["items"], list):
-            raise LibraryBackupError("library aliases are malformed")
-        expected = [[alias, scheme] for scheme, alias in content_store.identity_aliases_for_ref(works[entry["work"]]["identity"])]
-        if entry["items"] != expected:
-            raise LibraryBackupError("library aliases do not match the work identity")
-    return manifest
-
 
 def import_library(
     path: str | os.PathLike[str], *, run_dir: str, environ: dict[str, str] | None = None,
@@ -553,7 +425,10 @@ def import_library(
                 manifest_data = archive.read(manifest_info)
             except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError) as exc:
                 raise LibraryBackupError("library manifest is unreadable") from exc
-            manifest = _validate_manifest(_json_object(manifest_data), names)
+            manifest = _validate_manifest(
+                _json_object(manifest_data), names, format_name=FORMAT, version=VERSION,
+                max_originals=MAX_ORIGINALS, max_texts=MAX_TEXTS, max_members=MAX_MEMBERS, max_total=MAX_TOTAL,
+            )
             if manifest["blobs"]:
                 root.parent.mkdir(parents=True, exist_ok=True)
                 store_staging = Path(tempfile.mkdtemp(prefix=".library-restore-", dir=root.parent))
@@ -679,13 +554,14 @@ def import_library(
                 else:
                     valid_texts.append(entry)
 
-            if not valid_originals and not valid_texts:
+            metadata_only = {key for key, work in manifest["works"].items() if work["metadata_only"]}
+            if not valid_originals and not valid_texts and not metadata_only:
                 return {
                     "originals": 0, "texts": 0, "skipped": 0,
                     "skipped_originals": 0, "skipped_texts": 0, "issues": issues,
                 }
 
-            used_works = {entry["work"] for entry in valid_originals + valid_texts}
+            used_works = {entry["work"] for entry in valid_originals + valid_texts} | metadata_only
             manifest = {
                 **manifest,
                 "works": {key: value for key, value in manifest["works"].items() if key in used_works},
@@ -703,36 +579,22 @@ def import_library(
         work_ids: dict[str, str] = {}
         skipped_originals = skipped_texts = 0
 
-        # Resolve or create works through stable aliases. Existing rows are left byte-for-byte intact.
+        # Use the same canonical deduplication policy as all other library writers.
         for key, entry in manifest["works"].items():
             ref = entry["identity"]
+            metadata = _validate_metadata(entry["metadata"], ref)
             aliases = content_store.identity_aliases_for_ref(ref)
-            primary_scheme, primary_key = entry["scheme"], entry["key"]
-            primary = conn.execute("SELECT work_id FROM work_aliases WHERE alias_key = ?", (primary_key,)).fetchone()
-            if primary:
-                work_id = primary[0]
+            matches = conn.execute("SELECT work_id FROM work_aliases WHERE alias_key=?", (entry["key"],)).fetchone()
+            if matches is not None:
+                work_id = matches[0]
             else:
-                work_id = "work-" + hashlib.sha256(primary_key.encode("utf-8")).hexdigest()[:20]
-                snap = content_store._work_snapshot(ref)
-                collision = conn.execute("SELECT work_id, canonical_identity_key FROM works WHERE work_id = ? OR canonical_identity_key = ?", (work_id, primary_key)).fetchone()
-                if collision:
-                    if collision["canonical_identity_key"] != primary_key:
-                        raise LibraryBackupError("library work identity collides with an existing key")
-                    work_id = collision[0]
-                else:
-                    conn.execute(
-                        """INSERT INTO works(work_id, canonical_identity_key, canonical_identity_scheme, doi, pmid, isbn, url,
-                        normalized_title, normalized_author_year, normalized_raw_entry, title, year, first_author_surname,
-                        created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (work_id, primary_key, primary_scheme, snap["doi"], snap["pmid"], snap["isbn"], snap["url"],
-                         snap["normalized_title"], snap["normalized_author_year"], snap["normalized_raw_entry"], snap["title"],
-                         snap["year"], snap["first_author_surname"], now, now),
-                    )
+                work_id, _ = content_store._upsert_work(conn, ref, metadata=metadata)
+            catalog_metadata._write_metadata(conn, work_id, metadata, -1 if matches is not None else 40, "library_backup_import")
+            catalog_metadata._write_provenance(conn, work_id, catalog_metadata._provenance_row({
+                "kind": "library_backup_import", "method": "library_backup_import",
+                "supplied_by": "user", "supplied_via": "library_backup_import",
+            }))
             work_ids[key] = work_id
-            for scheme, alias in aliases:
-                # Match content_store._upsert_work: weaker secondary aliases
-                # already owned by another DOI/work remain attached there.
-                conn.execute("INSERT OR IGNORE INTO work_aliases(alias_key, work_id, alias_scheme, created_at) VALUES(?,?,?,?)", (alias, work_id, scheme, now))
 
         item_ids: dict[tuple[str, str, str, str], str] = {}
         file_records: list[tuple[Path, Path]] = []
@@ -746,17 +608,28 @@ def import_library(
             if _EXT_FORMAT.get(source_extension) != entry["format"]:
                 source_extension = _FORMAT_EXT[entry["format"]]
             category, _fmt = content_store._infer_file_category("x" + source_extension, entry["format"])
-            identity_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-            pair = hashlib.sha256(f"{identity_hash}{entry['sha256']}".encode("ascii")).hexdigest()
-            extension = content_store._user_library_extension("original" + source_extension, entry["format"])
-            relpath = f"user_library/{category}/{pair}{extension}"
-            item_id = "lib-" + hashlib.sha256(f"{work_id}|{relpath}".encode("utf-8")).hexdigest()[:20]
-            existing = conn.execute("SELECT * FROM library_items WHERE work_id = ? AND stored_relpath = ?", (work_id, relpath)).fetchone()
+            existing = conn.execute(
+                "SELECT * FROM library_items WHERE work_id=? AND sha256=? AND file_format IS ? ORDER BY library_item_id LIMIT 1",
+                (work_id, entry["sha256"], entry["format"]),
+            ).fetchone()
+            relpath = existing["stored_relpath"] if existing else content_store.library_original_relpath(
+                manifest["works"][entry["work"]]["identity"], entry["sha256"],
+                entry["format"], entry["filename"],
+            )
+            item_id = existing["library_item_id"] if existing else "lib-" + hashlib.sha256(f"{work_id}|{relpath}".encode("utf-8")).hexdigest()[:20]
             target = _new_store_target(root, relpath)
             if existing:
+                if existing["sha256"] != entry["sha256"]:
+                    raise LibraryBackupError("library original identity has conflicting bytes")
                 if target.is_file() and _digest(target)[0] == entry["sha256"]:
                     item_ids[(entry["work"], entry["sha256"], entry["format"], entry["filename"])] = existing["library_item_id"]
                     skipped_originals += 1
+                    if not existing["active"] or not existing["bytes_present"]:
+                        conn.execute("UPDATE library_items SET active=1,bytes_present=1,updated_at=? WHERE library_item_id=?", (now, existing["library_item_id"]))
+                elif not target.exists():
+                    file_records.append((blob_paths[entry["sha256"]], target))
+                    conn.execute("UPDATE library_items SET active=1,bytes_present=1,updated_at=? WHERE library_item_id=?", (now, existing["library_item_id"]))
+                    item_ids[(entry["work"], entry["sha256"], entry["format"], entry["filename"])] = existing["library_item_id"]
                 else:
                     skipped_originals += 1
                 continue
@@ -771,19 +644,28 @@ def import_library(
                 file_records.append((blob_paths[entry["sha256"]], target))
             conn.execute(
                 """INSERT INTO library_items(library_item_id, work_id, stored_relpath, original_filename, file_format,
-                supplied_by, supplied_via, moved_from_path, created_at, updated_at, active)
-                VALUES(?,?,?,?,?,'user','library_backup_import',NULL,?,?,1)""",
-                (item_id, work_id, relpath, entry["filename"], entry["format"], now, now),
+                supplied_by, supplied_via, moved_from_path, sha256, bytes_present, created_at, updated_at, active)
+                VALUES(?,?,?,?,?,'user','library_backup_import',NULL,?,1,?,?,1)""",
+                (item_id, work_id, relpath, entry["filename"], entry["format"], entry["sha256"], now, now),
             )
             item_ids[(entry["work"], entry["sha256"], entry["format"], entry["filename"])] = item_id
 
         # Add parsed text only when the exact same content identity is not already present.
         restored_text_ids: set[str] = set()
+        backup_texts = {(work_ids[entry["work"]], entry["tier"], entry["sha256"]) for entry in manifest["texts"]}
         for entry in manifest["texts"]:
             work_id = work_ids[entry["work"]]
             source_ref = f"library-backup:{entry['sha256']}"
             content_version = entry["content_version"]
-            parsed_id = "txt-" + hashlib.sha256(f"{work_id}|{entry['tier']}|user|{source_ref}|{content_version or ''}".encode("utf-8")).hexdigest()[:20]
+            # An operator's text is restored as the operator's, through this
+            # backup; any other text keeps who acquired it, so a restore never
+            # turns a tool-fetched page into an operator upload.
+            operator_text = supplied_by_operator(entry)
+            provenance = (
+                ("user", "user_supplied", "user", "library_backup_import") if operator_text
+                else (entry["origin"], entry["acquisition_mode"], entry["supplied_by"], entry["supplied_via"])
+            )
+            parsed_id = "txt-" + hashlib.sha256(f"{work_id}|{entry['tier']}|{provenance[0]}|{source_ref}|{content_version or ''}".encode("utf-8")).hexdigest()[:20]
             present = conn.execute("SELECT * FROM parsed_texts WHERE parsed_text_id = ?", (parsed_id,)).fetchone()
             if present is not None and (
                 present["work_id"] != work_id
@@ -831,9 +713,12 @@ def import_library(
                         continue
                 else:
                     file_records.append((blob_paths[entry["blob"]], target))
+                # A restored text keeps the date it was stored with, and comes back
+                # inactive when the work has a newer text: an old backup never wins.
                 conn.execute(
-                    "UPDATE parsed_texts SET active = 1, missing = 0, last_verified_at = ?, updated_at = ? WHERE parsed_text_id = ?",
-                    (now, now, present["parsed_text_id"]),
+                    "UPDATE parsed_texts SET active = ?, missing = 0, last_verified_at = ?, updated_at = ? WHERE parsed_text_id = ?",
+                    (0 if _newer_active_text(conn, root, backup_texts, work_id, entry["tier"], entry["last_verified_at"], present["parsed_text_id"]) else 1,
+                     entry["last_verified_at"], entry["last_verified_at"], present["parsed_text_id"]),
                 )
                 restored_text_ids.add(present["parsed_text_id"])
                 continue
@@ -859,10 +744,12 @@ def import_library(
                 extraction_method, preparation_version, preparation_before_chars, preparation_after_chars, mapping,
                 match_signal, match_score, identity_status, identity_note, library_item_id, active, missing,
                 created_at, last_verified_at, updated_at)
-                VALUES(?,?,?,'user','user_supplied','user','library_backup_import',?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,
-                NULL,NULL,'user_library_reviewed','Restored from a user-selected library backup; source verification was not carried over.',?,1,0,?,?,?)""",
-                (parsed_id, work_id, entry["tier"], fmt, source_ref, relpath, entry["sha256"], text_char_counts[entry["blob"]],
-                 content_version, linked_item, now, now, now),
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,
+                NULL,NULL,?,'Restored from a user-selected library backup; source verification was not carried over.',?,?,0,?,?,?)""",
+                (parsed_id, work_id, entry["tier"], *provenance, fmt, source_ref, relpath, entry["sha256"], text_char_counts[entry["blob"]],
+                 content_version, "user_library_reviewed" if operator_text else None,
+                 linked_item, 0 if _newer_active_text(conn, root, backup_texts, work_id, entry["tier"], entry["last_verified_at"], parsed_id) else 1,
+                 entry["last_verified_at"], entry["last_verified_at"], entry["last_verified_at"]),
             )
             restored_text_ids.add(parsed_id)
         for staged_file, target in file_records:

@@ -51,19 +51,20 @@ def rank_candidates(surname, year, references, top_k: int = 5, min_score: float 
     return [(s, r) for s, r in scored if s >= min_score][:top_k]
 
 
-def apply_choice(result: dict, orphan: dict, ref: dict) -> None:
-    """Bind an orphan's citation(s) to the user-chosen reference.
-
-    Mutates *result*: sets the citation rows' ref_id/ref_number, tags them
-    ``provenance="user_selected"``, drops the orphan from the debug orphan list,
-    and records the decision under ``_debug.user_resolved`` for the report."""
-    for c in result.get("citations", []):
-        if (c.get("claim_id") == orphan.get("claim_id")
-                and c.get("marker_raw") == orphan.get("marker_raw")
-                and not c.get("ref_number")):
-            c["ref_id"] = ref.get("id")
-            c["ref_number"] = ref.get("ref_number")
-            c["provenance"] = "user_selected"
+def apply_choice(result: dict, orphan: dict, ref: dict) -> bool:
+    """Apply and record the choice only when it identifies one unresolved citation."""
+    matches = [
+        row for row in result.get("citations", [])
+        if row.get("claim_id") == orphan.get("claim_id")
+        and row.get("marker_raw") == orphan.get("marker_raw")
+        and not row.get("ref_number") and not row.get("candidate_ref_ids")
+        and all(row.get(key) is None or row[key] == orphan.get(key)
+                for key in ("surname", "year"))
+    ]
+    if len(matches) != 1:
+        return False
+    matches[0].update(ref_id=ref.get("id"), ref_number=ref.get("ref_number"),
+                      provenance="user_selected")
     d = result.setdefault("_debug", {})
     d["orphans"] = [o for o in (d.get("orphans") or []) if o is not orphan]
     d.setdefault("user_resolved", []).append({
@@ -72,6 +73,7 @@ def apply_choice(result: dict, orphan: dict, ref: dict) -> None:
         "ref_number": ref.get("ref_number"), "ref_id": ref.get("id"),
         "raw_entry": (ref.get("raw_entry") or "")[:160],
     })
+    return True
 
 
 def doubtful_orphans(result: dict, top_k: int = 5, min_score: float = 0.5):
@@ -183,8 +185,10 @@ def interactive_resolve(result: dict, *, ask=input, out=sys.stderr,
                           file=out)
                 answer = (ask("Pick a number (Enter to leave as orphan): ") or "").strip()
                 if answer.isdigit() and 0 <= int(answer) - 1 < len(cands):
-                    apply_choice(result, orphan, cands[int(answer) - 1][1])
-                    print("  → recorded as a user-selected association.", file=out)
+                    if apply_choice(result, orphan, cands[int(answer) - 1][1]):
+                        print("  → recorded as a user-selected association.", file=out)
+                    else:
+                        print("  → citation occurrence is not unique; left unresolved.", file=out)
 
     # The inverse query, presented last and only for what the forward pass did not
     # resolve: a reference nobody cites, offered against the claims that may in fact

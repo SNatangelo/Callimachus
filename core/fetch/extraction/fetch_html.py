@@ -6,11 +6,15 @@
 
 from __future__ import annotations
 
+import codecs
 import html as _html
 import json
 import re
 import urllib.parse
 from html.parser import HTMLParser
+
+from core.fetch.extraction.ancillary_documents import is_ancillary_document_url
+from core.shared.url_text import is_readable_url, join_url, parse_url, split_url
 
 HTML_FULLTEXT_MIN_CHARS = 1200
 ABSTRACT_MIN_CHARS = 120
@@ -32,9 +36,10 @@ PAYWALL_MARKERS = (
     "sign in to access",
     "login to access",
     "institutional access",
-    "access through your institution",
     "subscription required",
 )
+# Printed on open articles too: a paywall only beside no article body (html_access_gate).
+WEAK_PAYWALL_MARKERS = ("access through your institution",)
 CHALLENGE_MARKERS = (
     "just a moment",
     "cloudflare",
@@ -283,7 +288,7 @@ def is_cinii_metadata_shell(base_url: str, page_text: str, html_text: str = "") 
     Keep this host-scoped and require several independent labels; a real article
     body with sustained prose is deliberately not rejected.
     """
-    host = (urllib.parse.urlparse(base_url or "").hostname or "").lower().rstrip(".")
+    host = (parse_url(base_url).hostname or "").lower().rstrip(".")
     if host not in {"cir.nii.ac.jp", "ci.nii.ac.jp"}:
         return False
     normalized = re.sub(r"\s+", " ", page_text or "").strip().lower()
@@ -313,8 +318,52 @@ def abstract_ok(text: str) -> bool:
     return alpha / len(text) >= 0.30
 
 
-def decode_html(body: bytes) -> str:
-    return body.decode("utf-8", errors="replace")
+_CHARSET_PARAM = re.compile(r"charset\s*=\s*[\"']?([A-Za-z0-9_.:-]+)", re.IGNORECASE)
+_META_CHARSET = re.compile(
+    rb"<meta[^>]*?charset\s*=\s*[\"']?([A-Za-z0-9_.:-]+)", re.IGNORECASE
+)
+
+
+# Python also knows codecs no page is written in: some raise whatever the error
+# handler (idna, undefined), others rewrite plain text (punycode, unicode_escape, utf-7).
+_PAGE_CODECS = frozenset(codecs.lookup(name).name for name in (
+    "ascii", "utf-8", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be",
+    *(f"iso8859-{part}" for part in range(1, 17) if part != 12),
+    *(f"cp{page}" for page in range(1250, 1259)),
+    "cp437", "cp850", "cp866", "cp874", "tis-620", "koi8-r", "koi8-u",
+    "mac-roman", "mac-cyrillic",
+    "gb2312", "gbk", "gb18030", "hz", "big5", "big5hkscs", "cp950",
+    "shift_jis", "cp932", "euc_jp", "iso2022_jp", "euc_kr", "cp949", "johab",
+))
+
+
+def _text_codec(name: str | None) -> str | None:
+    """Return the codec of a declared page charset, or ``None`` when it is none."""
+    try:
+        codec = codecs.lookup(str(name or "")).name
+    except LookupError:
+        return None
+    return codec if codec in _PAGE_CODECS else None
+
+
+def decode_html(body: bytes, content_type: str | None = None) -> str:
+    """Decode with the BOM, then the declared charset, then <meta>, else UTF-8 (replace)."""
+    match = _CHARSET_PARAM.search(content_type or "")
+    # A byte-order mark is part of the page itself, so it outranks the header.
+    if body.startswith(codecs.BOM_UTF8):
+        codec = "utf-8-sig"
+    elif body.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        codec = "utf-32"  # before UTF-16: its little-endian mark begins the same way
+    elif body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        codec = "utf-16"
+    else:
+        codec = _text_codec(match.group(1)) if match else None
+    if codec is None:
+        meta = _META_CHARSET.search(body[:4096])
+        codec = _text_codec(meta.group(1).decode("ascii")) if meta else None
+        if codec is not None and codec.startswith(("utf-16", "utf-32")):
+            codec = None  # a <meta> cannot be read from UTF-16/32 bytes
+    return body.decode(codec or "utf-8", errors="replace")
 
 
 def decode_textual_body(body: bytes, content_type: str | None = None) -> str | None:
@@ -330,10 +379,10 @@ def decode_textual_body(body: bytes, content_type: str | None = None) -> str | N
         or b"<head" in head
         or b"<body" in head
     ):
-        return decode_html(body)
-    for marker in PAYWALL_MARKERS + CHALLENGE_MARKERS:
+        return decode_html(body, content_type)
+    for marker in PAYWALL_MARKERS + WEAK_PAYWALL_MARKERS + CHALLENGE_MARKERS:
         if marker.encode("utf-8") in head:
-            return decode_html(body)
+            return decode_html(body, content_type)
     return None
 
 
@@ -395,12 +444,6 @@ def page_title(html_text: str) -> str | None:
 _NON_FETCHABLE_SCHEME_RE = re.compile(
     r"^\s*(?:javascript|mailto|tel|data|blob|about|file)\s*:", re.IGNORECASE)
 _TEMPLATE_PLACEHOLDER_RE = re.compile(r"[{}]|\$\{|<%|%>|\\\"|\\'")
-_ANCILLARY_DOCUMENT_RE = re.compile(
-    r"\b(?:supplement(?:ary|al)?|appendix|appendices|supporting[ _-]?information|"
-    r"dataset|data[ _-]?set|suppl(?:ement)?[ _-]?file|si[ _-]?\d+)\b|"
-    r"-supp\.pdf(?:$|[?#\s])",
-    re.IGNORECASE,
-)
 
 
 def _is_fetchable_href(href: str) -> bool:
@@ -421,14 +464,9 @@ def _is_fetchable_href(href: str) -> bool:
     return True
 
 
-def is_ancillary_document_url(url: str) -> bool:
-    """Reject supplements and datasets before they enter the fetch queue."""
-    return bool(_ANCILLARY_DOCUMENT_RE.search(urllib.parse.unquote(url or "")))
-
-
 def wayback_original_url(url: str) -> str | None:
     """Return the original URL embedded in a Wayback replay URL, if present."""
-    parsed = urllib.parse.urlsplit(url or "")
+    parsed = split_url(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     replay = re.match(r"^/web/[^/]+/(https?://.+)$", parsed.path)
     if host != "web.archive.org" or not replay:
@@ -444,7 +482,7 @@ def wayback_original_url(url: str) -> str | None:
 def metadata_record_kind(url: str) -> str | None:
     """Classify deterministic record-only routes, including Wayback replays."""
     effective_url = wayback_original_url(url) or url
-    parsed = urllib.parse.urlparse(effective_url or "")
+    parsed = parse_url(effective_url)
     host = (parsed.hostname or "").lower().rstrip(".")
     path = (parsed.path or "").lower()
     query = urllib.parse.parse_qs(parsed.query or "")
@@ -497,7 +535,10 @@ def extract_links(base_url: str, html_text: str) -> list[str]:
         href = attrs(tag).get("href")
         if not href or not _is_fetchable_href(href):
             continue
-        url = _join_discovered_url(base_url, href)
+        try:
+            url = _join_discovered_url(base_url, href)
+        except ValueError:
+            continue  # a malformed link on the page; the others stay
         # Fragments identify a location in the same resource, not a distinct
         # fetch candidate.  Keep query strings significant (e.g. version or
         # access-token parameters), and preserve the first spelling returned.
@@ -538,6 +579,21 @@ def extract_page_text(html_text: str) -> str:
     return _html_text_mod.to_canonical_text(html_text, preserve_markers=False)["text"]
 
 
+_STANDALONE_ABSTRACT_HEADING_RE = re.compile(
+    r"\Aabstract[ \t]*\r?\n\s*",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_typed_abstract_heading(text: str) -> str:
+    """Remove one standalone heading from content already typed as an abstract.
+
+    This is deliberately confined to the abstract extractor. Full-page text keeps
+    its headings because they may be document content rather than field labels.
+    """
+    return _STANDALONE_ABSTRACT_HEADING_RE.sub("", text, count=1)
+
+
 def extract_abstract_with_source(
     html_text: str, meta: dict[str, list[str]]
 ) -> tuple[str | None, str | None]:
@@ -554,7 +610,7 @@ def extract_abstract_with_source(
         "dcterms.abstract",
     )
     if meta_abstract:
-        text = strip_tags(meta_abstract)
+        text = _strip_typed_abstract_heading(strip_tags(meta_abstract))
         if abstract_ok(text):
             return text, "metadata"
     for script in re.findall(
@@ -577,7 +633,7 @@ def extract_abstract_with_source(
             )
             abstract = record.get("abstract")
             if is_article and isinstance(abstract, str):
-                text = strip_tags(abstract)
+                text = _strip_typed_abstract_heading(strip_tags(abstract))
                 if abstract_ok(text):
                     return text, "metadata"
             for value in record.values():
@@ -590,7 +646,7 @@ def extract_abstract_with_source(
         html_text,
     )
     if m:
-        text = strip_tags(m.group(1))
+        text = _strip_typed_abstract_heading(strip_tags(m.group(1)))
         if abstract_ok(text):
             return text, "visible"
 
@@ -601,7 +657,7 @@ def extract_abstract_with_source(
         html_text,
     )
     if heading:
-        text = strip_tags(heading.group(1))
+        text = _strip_typed_abstract_heading(strip_tags(heading.group(1)))
         if abstract_ok(text):
             return text, "visible"
     return None, None
@@ -672,6 +728,8 @@ def _title_match(left: str | None, right: str | None) -> bool:
 
 
 def _doi_from_url(url: str | None) -> str | None:
+    if not is_readable_url(url):
+        return None
     parsed = urllib.parse.urlparse(str(url or ""))
     host = (parsed.hostname or "").lower()
     if host not in {"doi.org", "dx.doi.org"}:
@@ -681,6 +739,8 @@ def _doi_from_url(url: str | None) -> str | None:
 
 def _canonical_route(url: str | None) -> str | None:
     """Canonicalize a cited HTTP route without broadening it to a host match."""
+    if not is_readable_url(url):
+        return None
     parsed = urllib.parse.urlsplit(str(url or ""))
     if not parsed.scheme or not parsed.hostname:
         return None
@@ -709,6 +769,151 @@ def _cited_route_match(ref: dict, requested_url: str | None, final_url: str | No
         _normalize_doi(ref.get("doi"))
         and _doi_from_url(requested_url) == _normalize_doi(ref.get("doi"))
     )
+
+
+def _registered_resource_route(url: object) -> str | None:
+    """Return a canonical route only for one well-formed registered HTTP URL."""
+    if not isinstance(url, str) or not url or url != url.strip():
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return None
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or port not in {None, 80 if scheme == "http" else 443}
+    ):
+        return None
+    return _canonical_route(url)
+
+
+def _doi_from_registered_resource_url(url: str) -> str | None:
+    """Read a DOI only from an exact ``/doi/<doi>`` publisher resource path."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    path = urllib.parse.unquote(parsed.path)
+    marker = "/doi/"
+    if path.casefold().count(marker) != 1:
+        return None
+    match = re.search(r"/doi/(.+)$", path, re.IGNORECASE)
+    if match is None:
+        return None
+    doi = match.group(1)
+    if not re.fullmatch(r"10\.\d{4,9}/[^\s]+", doi, re.IGNORECASE):
+        return None
+    return _normalize_doi(doi)
+
+
+def _registered_resource_title_matches(
+    ref: dict,
+    resolve_result: dict,
+    candidate_context: dict,
+    meta: dict[str, list[str]],
+) -> bool:
+    """Require the landing page and selected Crossref record to name the cited title."""
+    cited_title = ref.get("title")
+    registered_title = candidate_context.get("title")
+    resolved_title = resolve_result.get("matched_title")
+    if not cited_title or not registered_title or not resolved_title:
+        return False
+    if not _title_match(cited_title, registered_title) or not _title_match(
+        cited_title, resolved_title,
+    ):
+        return False
+
+    explicit_titles = [
+        value.strip()
+        for key in ("citation_title", "dc.title")
+        for value in (meta.get(key) or [])
+        if isinstance(value, str) and value.strip()
+    ]
+    if explicit_titles:
+        return (
+            len(set(explicit_titles)) == 1
+            and _title_match(cited_title, explicit_titles[0])
+        )
+
+    page_title = first_meta(meta, "og:title", "twitter:title")
+    if not page_title:
+        return False
+    if _title_match(cited_title, page_title):
+        return True
+    if " | " not in page_title:
+        return False
+    return _title_match(cited_title, page_title.split(" | ", 1)[0])
+
+
+def _crossref_registered_resource_doi_match(
+    ref: dict,
+    resolve_result: dict,
+    candidate_context: dict | None,
+    meta: dict[str, list[str]],
+    expected: dict[str, set[str]],
+    expected_sources: dict[str, str],
+    observed: dict[str, set[str]],
+    requested_url: str | None,
+    final_url: str | None,
+) -> bool:
+    """Reconcile one page DOI through its exact selected Crossref resource mapping."""
+    if (
+        not isinstance(candidate_context, dict)
+        or resolve_result.get("status") != "resolved"
+        or resolve_result.get("via") != "crossref_metadata"
+        or str(ref.get("doi") or "").strip()
+        or candidate_context.get("provider") != "crossref_metadata"
+        or candidate_context.get("context_conflict") is True
+    ):
+        return False
+    resolved_identifier = resolve_result.get("resolved_identifier")
+    if not isinstance(resolved_identifier, dict):
+        return False
+    selected_doi = _normalize_identifier("doi", resolved_identifier.get("value"))
+    if (
+        resolved_identifier.get("type") != "doi"
+        or resolved_identifier.get("validated_via") != "crossref"
+        or not selected_doi
+        or expected_sources.get("doi") != "resolver"
+        or expected.get("doi") != {selected_doi}
+        or _normalize_identifier("doi", candidate_context.get("provider_record_id"))
+        != selected_doi
+        or _doi_from_url(requested_url) != selected_doi
+    ):
+        return False
+
+    context_identifiers = candidate_context.get("identifiers")
+    if (
+        not isinstance(context_identifiers, dict)
+        or set(context_identifiers) != {"doi"}
+        or _normalize_identifier("doi", context_identifiers.get("doi")) != selected_doi
+    ):
+        return False
+    resource_url = candidate_context.get("canonical_url")
+    resource_route = _registered_resource_route(resource_url)
+    final_route = _registered_resource_route(final_url)
+    if (
+        resource_route is None
+        or final_route != resource_route
+        or _doi_from_registered_resource_url(resource_url) is None
+    ):
+        return False
+    resource_doi = _doi_from_registered_resource_url(resource_url)
+    if (
+        resource_doi == selected_doi
+        or observed.get("doi") != {resource_doi}
+        or not _registered_resource_title_matches(
+            ref, resolve_result, candidate_context, meta,
+        )
+    ):
+        return False
+    return True
 
 
 def _normalize_identifier(scheme: str, value: object) -> str | None:
@@ -818,8 +1023,6 @@ def landing_identity_profile(
         and str(final_url or "") != str(requested_url or "")
         and _doi_from_url(final_url) is None
     )
-    if redirect_doi_alias:
-        matched_scheme = "doi_redirect_alias"
     authoritative_conflicts = [
         scheme for scheme in ("doi", "pmid", "pmcid")
         if authoritative.get(scheme) and observed[scheme]
@@ -829,9 +1032,25 @@ def landing_identity_profile(
         scheme for scheme in ("doi", "pmid", "pmcid")
         if expected[scheme] and observed[scheme] and not (expected[scheme] & observed[scheme])
     ]
+    registered_resource_doi_match = _crossref_registered_resource_doi_match(
+        ref,
+        resolve_result,
+        candidate_context,
+        meta,
+        expected,
+        expected_sources,
+        observed,
+        requested_url,
+        final_url,
+    )
     if redirect_doi_alias:
         authoritative_conflicts = [scheme for scheme in authoritative_conflicts if scheme != "doi"]
         conflicts = [scheme for scheme in conflicts if scheme != "doi"]
+        matched_scheme = "doi_redirect_alias"
+    elif registered_resource_doi_match:
+        authoritative_conflicts = [scheme for scheme in authoritative_conflicts if scheme != "doi"]
+        conflicts = [scheme for scheme in conflicts if scheme != "doi"]
+        matched_scheme = "doi"
     conflict_scheme = (authoritative_conflicts or conflicts or [None])[0]
     cited_author = _first_author_key(ref)
     landing_authors = " ".join(
@@ -851,7 +1070,10 @@ def landing_identity_profile(
         "conflict_scheme": conflict_scheme,
         "canonical_doi": (
             next(iter(observed["doi"]), None)
-            if redirect_doi_alias else next(iter(expected["doi"] & observed["doi"]), None)
+            if redirect_doi_alias
+            else next(iter(expected["doi"]), None)
+            if registered_resource_doi_match
+            else next(iter(expected["doi"] & observed["doi"]), None)
         ),
         "title": title,
         "title_match": title_match,
@@ -859,10 +1081,10 @@ def landing_identity_profile(
         "cited_route_match": _cited_route_match(ref, requested_url, final_url),
         "article_id": first_meta(meta, "citation_article_id", "citation_id", "article_id"),
         "pdf_url": (
-            urllib.parse.urljoin(
+            join_url(
                 final_url or requested_url or "",
                 first_meta(meta, "citation_pdf_url", "pdf_url") or "",
-            )
+            ) or None
             if first_meta(meta, "citation_pdf_url", "pdf_url") else None
         ),
         "expected_identifiers": any(expected.values()),
@@ -873,7 +1095,10 @@ def landing_identity_profile(
 
 def is_paywalled_html(html_text: str) -> bool:
     low = html_text.lower()
-    return any(marker in low for marker in PAYWALL_MARKERS)
+    if any(marker in low for marker in PAYWALL_MARKERS):
+        return True
+    from core.fetch.extraction import html_access_gate  # lazy: it imports this module
+    return html_access_gate.weak_prompt_marks_a_paywall(html_text, low, WEAK_PAYWALL_MARKERS)
 
 
 def _challenge_shell_markers(html_text: str) -> list[str]:
@@ -1035,8 +1260,8 @@ def _landing_anchor_is_correlated(
     declared by the landing page in their URL.  A Wayback replay is a special
     cross-origin container, so its shared archive host is never corroboration.
     """
-    base_host = (urllib.parse.urlsplit(base_url).hostname or "").lower().rstrip(".")
-    target_host = (urllib.parse.urlsplit(target_url).hostname or "").lower().rstrip(".")
+    base_host = (split_url(base_url).hostname or "").lower().rstrip(".")
+    target_host = (split_url(target_url).hostname or "").lower().rstrip(".")
     if base_host.startswith("www."):
         base_host = base_host[4:]
     if target_host.startswith("www."):
@@ -1078,10 +1303,16 @@ def enqueue_landing_candidates(
     looks_pdf_url,
 ):
     def without_fragment(url: str) -> str:
-        return urllib.parse.urlunsplit(urllib.parse.urlsplit(url)._replace(fragment=""))
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            # A malformed candidate stays in ``seen``; it must not stop the page.
+            return url
+        return urllib.parse.urlunsplit(parts._replace(fragment=""))
 
     # Callers may have seeded ``seen`` with URLs including fragments.
     seen_keys = {without_fragment(url) for url in seen}
+    metadata_candidates_by_key = {}
     extras = []
     for key in (
         "citation_pdf_url",
@@ -1094,7 +1325,10 @@ def enqueue_landing_candidates(
         # Filter the raw meta value the same way extract_links filters raw hrefs:
         # reject template placeholders and other non-fetchable fragments before joining.
         if val and _is_fetchable_href(val):
-            extras.append((_join_discovered_url(base_url, val), False))
+            try:
+                extras.append((_join_discovered_url(base_url, val), False))
+            except ValueError:
+                continue  # a malformed link in the page metadata
     for url in extract_links(base_url, html_text):
         if looks_pdf_url(url) and _landing_anchor_is_correlated(base_url, url, meta):
             extras.append((url, _same_origin(base_url, url)))
@@ -1103,6 +1337,15 @@ def enqueue_landing_candidates(
             continue
         key = without_fragment(url)
         if key in seen_keys:
+            # Metadata is queued before anchors.  Preserve the stronger
+            # relation when this same landing page also contains the actual
+            # same-origin PDF anchor, without promoting caller-seeded entries.
+            item = metadata_candidates_by_key.get(key)
+            if item is not None and same_origin_anchor_pdf and item.get("kind") == "pdf":
+                item.update({
+                    "cited_landing_pdf": True,
+                    "cited_landing_url": base_url,
+                })
             continue
         seen.add(key)
         seen_keys.add(key)
@@ -1119,3 +1362,5 @@ def enqueue_landing_candidates(
                 "cited_landing_url": base_url,
             })
         queue.append(item)
+        if not same_origin_anchor_pdf:
+            metadata_candidates_by_key[key] = item

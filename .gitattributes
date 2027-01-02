@@ -33,6 +33,8 @@ Makefile    text eol=lf
 *.jpeg      binary
 *.gif       binary
 *.ico       binary
+*.tiff      binary
+*.DS_Store  binary
 *.pdf       binary
 *.db        binary
 *.sqlite    binary

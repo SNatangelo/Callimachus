@@ -7,14 +7,17 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import pytest
 
 from tests._bootstrap import *  # noqa: F401,F403
 from core.fetch.storage import content_store
 from core.app import pipeline
 from core.resolve import sources
+from core.resolve import service as resolve_service
 from core.infra.db import RunRepository
 
 
@@ -30,6 +33,34 @@ class TestPipelineSerial(unittest.TestCase):
         "url": None,
         "year": 2017,
     }
+
+    def setUp(self):
+        # _make_run declares this one synthetic DOI. Keep the new authority
+        # preflight deterministic for it, while leaving unrelated transport
+        # requests to the existing resolver transport.
+        real_get = resolve_service._get
+        declared_doi = self.REF["doi"]
+
+        def seeded_doi_authority_get(url, *args, **kwargs):
+            value = str(url)
+            handle_prefix = "https://doi.org/api/handles/"
+            agency_prefix = "https://doi.org/doiRA/"
+            for prefix, response in (
+                (handle_prefix, lambda doi: {"responseCode": 1, "handle": doi}),
+                (agency_prefix, lambda doi: [{"DOI": doi, "RA": "Crossref"}]),
+            ):
+                if value.startswith(prefix):
+                    doi = value.removeprefix(prefix)
+                    if doi == declared_doi:
+                        return 200, json.dumps(response(doi))
+                    break
+            return real_get(url, *args, **kwargs)
+
+        self._doi_authority_patch = mock.patch.object(
+            resolve_service, "_get", side_effect=seeded_doi_authority_get,
+        )
+        self._doi_authority_patch.start()
+        self.addCleanup(self._doi_authority_patch.stop)
 
     def _make_run(self) -> tuple[tempfile.TemporaryDirectory, str]:
         tmp = tempfile.TemporaryDirectory()
@@ -109,18 +140,27 @@ class TestPipelineSerial(unittest.TestCase):
                 repo.close()
 
             with self._with_state_dir(root):
-                seeded = sources.store_text(
+                text = "Reusable full text with enough distinctive tokens. " * 20
+                seeded = content_store.record_parsed_text(
                     seed_run,
                     dict(self.REF),
                     "fulltext",
-                    "webfetch",
-                    "Reusable full text with enough distinctive tokens." * 20,
+                    "user",
+                    text,
                     source_ref="https://example.org/paper.pdf",
                     mapping="tokens",
                     signal="doi",
                     score=1.0,
+                    extraction_method="pymupdf",
+                    extraction_flags=["repeated_line"],
+                    preparation={
+                        "preparation_version": PREPARATION_VERSION,
+                        "preparation_flags": ["bibliography_removal_reverted"],
+                        "before_bibliography_char_count": 21802,
+                        "prepared_char_count": len(text),
+                    },
                 )
-                saved_lookup = content_store.find_reusable_parsed_text
+                before = content_store.debug_snapshot(seed_run)
                 deps = pipeline.ProcessSourceDeps(
                     resolve_ref=lambda _ref: {
                         "ref_id": "r1",
@@ -141,52 +181,28 @@ class TestPipelineSerial(unittest.TestCase):
                     },
                     fetch_fulltext=lambda *args, **kwargs: calls.append((args, kwargs)),
                 )
-                try:
-                    content_store.find_reusable_parsed_text = lambda *_args, **_kwargs: {
-                        "tier": "fulltext",
-                        "origin": "webfetch",
-                        "source_ref": "https://example.org/paper.pdf",
-                        "stored_path": os.path.join(seed_run, "sources", seeded["stored_as"]),
-                        "stored_relpath": seeded["stored_as"],
-                        "parsed_text_id": "pt-1",
-                        "mapping": "tokens",
-                        "match_signal": "doi",
-                        "match_score": 1.0,
-                        "identity_status": None,
-                        "identity_note": None,
-                        "content_version": None,
-                        "supplied_by": None,
-                        "supplied_via": None,
-                        "file_format": None,
-                        "extraction_method": "pymupdf",
-                        "extraction_flags": ["repeated_line"],
-                        "preparation_version": PREPARATION_VERSION,
-                        "preparation_flags": ["bibliography_removal_reverted"],
-                        "preparation_before_chars": 21802,
-                        "preparation_after_chars": 21802,
-                        "document_relation": {
-                            "decision": "inconclusive",
-                            "reason_code": "document_relation_inconclusive",
-                            "reason": "fixture relation",
-                        },
-                    }
-                    result = pipeline.process_source(dict(self.REF), work_run, deps=deps)
-                    manifest = sources.load_manifest(work_run)
-                finally:
-                    content_store.find_reusable_parsed_text = saved_lookup
+                result = pipeline.process_source(dict(self.REF), work_run, deps=deps)
+                manifest = sources.load_manifest(work_run)
 
-        self.assertEqual(calls, [])
-        self.assertIsNone(result.fetched)
-        self.assertIsNotNone(result.cached_source)
-        self.assertEqual(result.cached_source["tier"], "fulltext")
-        self.assertEqual(result.cached_source["extraction_method"], "pymupdf")
-        self.assertEqual(result.cached_source["extraction_flags"], ["repeated_line"])
-        self.assertEqual(result.cached_source["preparation_version"], PREPARATION_VERSION)
-        self.assertEqual(result.cached_source["preparation_before_chars"], 21802)
-        self.assertEqual(
-            result.cached_source["document_relation"]["decision"], "inconclusive"
-        )
-        self.assertTrue(any(e["ref_id"] == "r1" and e["tier"] == "fulltext" for e in manifest["entries"]))
+                self.assertEqual(calls, [])
+                self.assertIsNone(result.fetched)
+                self.assertIsNotNone(result.cached_source)
+                self.assertEqual(result.cached_source["tier"], "fulltext")
+                self.assertEqual(result.cached_source["extraction_method"], "pymupdf")
+                self.assertIn("repeated_line", result.cached_source["extraction_flags"])
+                self.assertEqual(result.cached_source["preparation_version"], PREPARATION_VERSION)
+                self.assertEqual(result.cached_source["preparation_before_chars"], 21802)
+                self.assertEqual(
+                    result.cached_source["document_relation"]["decision"], "inconclusive"
+                )
+                entry, = manifest["entries"]
+                self.assertEqual(entry["sha256"], seeded["sha256"])
+                self.assertEqual(content_store.debug_snapshot(seed_run), before)
+
+                Path(seeded["stored_path"]).write_text("damaged", encoding="utf-8")
+                retry = pipeline.process_source(dict(self.REF), work_run, deps=deps)
+                self.assertIsNone(retry.cached_source)
+                self.assertEqual(len(calls), 1)
 
     def test_fetch_receives_resolution_evidence_payload_directly(self):
         captured = {}
@@ -384,7 +400,7 @@ def test_abstract_cache_preserves_current_resolver_text(tmp_path, monkeypatch, c
         repo.close()
     old_text = "Previously retrieved abstract for Attention is all you need."
     text = "Updated abstract for Attention is all you need." if changed else old_text
-    sources.store_text(str(seed), ref, "abstract", "openalex", old_text)
+    sources.store_text(str(seed), ref, "abstract", "openalex", old_text, library_ref=ref)
     resolution = current_resolution(ref, {
         "status": "resolved", "via": "crossref", "matched_title": ref["title"],
         "abstract": text, "abstract_via": "openalex", "fulltext_exists": False,

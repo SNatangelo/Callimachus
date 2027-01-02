@@ -112,7 +112,7 @@ class PipelineEndToEndTests(unittest.TestCase):
                     "phase": "verify",
                     "accuracy": "standard",
                 })
-            self.assertEqual(result, "web_research")
+            self.assertEqual(result, "report")
             pending = driver._pending_tasks(run, "verify")
             self.assertEqual(
                 {handle for handle, _task in pending},
@@ -152,15 +152,16 @@ class PipelineEndToEndTests(unittest.TestCase):
             finally:
                 repo.close()
 
+            stored_ref = {
+                "id": "r1",
+                "ref_number": 1,
+                "raw_entry": "Smith. Example paper one. 2020.",
+                "title": "Example paper one",
+                "source_type": "article",
+            }
             driver._sources.store_text(
                 run,
-                {
-                    "id": "r1",
-                    "ref_number": 1,
-                    "raw_entry": "Smith. Example paper one. 2020.",
-                    "title": "Example paper one",
-                    "source_type": "article",
-                },
+                stored_ref,
                 "abstract",
                 "openalex",
                 "Stored abstract text with enough distinctive tokens.",
@@ -168,6 +169,7 @@ class PipelineEndToEndTests(unittest.TestCase):
                 mapping="tokens",
                 signal="tokens",
                 score=0.9,
+                library_ref=stored_ref,
             )
 
             with mock.patch.dict(
@@ -182,7 +184,7 @@ class PipelineEndToEndTests(unittest.TestCase):
                     "accuracy": "standard",
                     "verify_emitted": True,
                 })
-            self.assertEqual(result, "web_research")
+            self.assertEqual(result, "report")
 
             pending = driver._pending_tasks(run, "verify")
             self.assertEqual([handle for handle, _task in pending], ["verify:c1:r1:abstract_only"])
@@ -193,15 +195,16 @@ class PipelineEndToEndTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             run = self._make_run(tmp)
+            stored_ref = {
+                "id": "r1",
+                "ref_number": 1,
+                "raw_entry": "Smith. Example paper one. 2020.",
+                "title": "Example paper one",
+                "source_type": "article",
+            }
             driver._sources.store_text(
                 run,
-                {
-                    "id": "r1",
-                    "ref_number": 1,
-                    "raw_entry": "Smith. Example paper one. 2020.",
-                    "title": "Example paper one",
-                    "source_type": "article",
-                },
+                stored_ref,
                 "abstract",
                 "openalex",
                 "Weak metadata abstract that should be suppressed after fulltext repair.",
@@ -209,6 +212,7 @@ class PipelineEndToEndTests(unittest.TestCase):
                 mapping="tokens",
                 signal="tokens",
                 score=0.0,
+                library_ref=stored_ref,
             )
 
             original_resolve = driver._resolve.resolve
@@ -410,15 +414,16 @@ class Gate1ResumeTests(unittest.TestCase):
     def _store_source(run: str, tier: str, origin: str, text: str) -> None:
         from core.app import run as driver
 
+        stored_ref = {
+            "id": "r1",
+            "ref_number": 1,
+            "raw_entry": "Smith. Example paper one. 2020.",
+            "title": "Example paper one",
+            "source_type": "article",
+        }
         driver._sources.store_text(
             run,
-            {
-                "id": "r1",
-                "ref_number": 1,
-                "raw_entry": "Smith. Example paper one. 2020.",
-                "title": "Example paper one",
-                "source_type": "article",
-            },
+            stored_ref,
             tier,
             origin,
             text,
@@ -426,6 +431,7 @@ class Gate1ResumeTests(unittest.TestCase):
             mapping="tokens",
             signal="tokens",
             score=0.9,
+            library_ref=stored_ref,
         )
 
     # -- scenario (a) ----------------------------------------------------------

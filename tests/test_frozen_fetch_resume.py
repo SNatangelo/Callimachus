@@ -6,15 +6,21 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import sqlite3
 import threading
+import urllib.error
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from core.fetch import service as fetch_core
-from core.fetch.transport import host_limiter
+from core.fetch.transport import host_limiter, http_headers
 from core.app.phases import fetch as fetch_phase
 from core.infra.db import RunRepository
 from core.infra.db.fetch_candidates import fingerprints
@@ -23,12 +29,15 @@ from core.infra.db.task_storage import (
     _operational_reference,
     _source_identity,
 )
+from core.app.fetch import replay as fetch_replay
 
 
 REF_ID = "r1"
 
 
-def _create_run(run_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+def _create_run(
+    run_dir: Path, *, with_title_alias: bool = False,
+) -> tuple[dict[str, dict], dict[str, dict]]:
     repo = RunRepository.create(
         str(run_dir),
         run_id=f"frozen-{run_dir.name}",
@@ -56,24 +65,37 @@ def _create_run(run_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
             ],
             citations=[],
         )
-        repo.upsert_resolve_result(
-            REF_ID,
-            {
-                "ref_id": REF_ID,
-                "status": "resolved",
-                "via": "crossref",
-                "matched_title": "Frozen paper",
-                "fulltext_exists": True,
-                "fulltext_links": [
-                    {
-                        "url": "https://example.test/frozen.pdf",
-                        "content_type": "application/pdf",
-                        "discovered_via": "crossref",
-                    }
-                ],
-                "attempts": [],
-            },
-        )
+        resolve_result = {
+            "ref_id": REF_ID,
+            "status": "resolved",
+            "via": "crossref",
+            "matched_title": "Frozen paper",
+            "fulltext_exists": True,
+            "fulltext_links": [
+                {
+                    "url": "https://example.test/frozen.pdf",
+                    "content_type": "application/pdf",
+                    "discovered_via": "crossref",
+                }
+            ],
+            "attempts": [],
+        }
+        if with_title_alias:
+            resolve_result["via"] = "crossref+doi.org"
+            resolve_result["resolved_identifier"] = {
+                "type": "doi", "value": "10.1234/frozen",
+                "validated_via": "crossref",
+            }
+            resolve_result["identifiers"] = {"doi": "10.1234/frozen"}
+            resolve_result["identifiers"]["pmid"] = "12345678"
+            resolve_result["matched_title_aliases"] = [{
+                "title": "Eingefrorene Studie",
+                "provider": "pubmed",
+                "provider_record_id": "12345678",
+                "identifier": {"scheme": "doi", "value": "10.1234/frozen"},
+                "source_field": "VernacularTitle",
+            }]
+        repo.upsert_resolve_result(REF_ID, resolve_result)
     finally:
         repo.close()
     return _reload_inputs(run_dir)
@@ -91,6 +113,73 @@ def _context(refs: dict[str, dict], resolved: dict[str, dict]) -> dict:
     return fetch_core._frozen_fetch_context(
         refs[REF_ID], resolution, evidence_payload=evidence
     )
+
+
+def test_run_repository_aliases_reach_durable_fetch_context(tmp_path: Path) -> None:
+    refs, resolved = _create_run(tmp_path, with_title_alias=True)
+    resolution = resolved[REF_ID]
+    aliases = resolution["matched_title_aliases"]
+    evidence = fetch_phase._fetch_evidence_payload(resolution)
+
+    assert evidence["matched_title_aliases"] == aliases
+    context = fetch_core._frozen_fetch_context(
+        refs[REF_ID], resolution, evidence_payload=evidence,
+    )
+    assert context["resolution"]["matched_title"] == "Frozen paper"
+    assert context["resolution"]["matched_title_aliases"] == aliases
+    assert context["resolution"]["identifiers"] == {
+        "doi": "10.1234/frozen", "pmid": "12345678",
+    }
+
+
+def test_public_fetch_preserves_aliases_when_evidence_payload_has_no_new_key(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    refs, resolved = _create_run(tmp_path, with_title_alias=True)
+    resolution = resolved[REF_ID]
+    partial_evidence = {
+        key: value
+        for key, value in fetch_phase._fetch_evidence_payload(resolution).items()
+        if key != "matched_title_aliases"
+    }
+    captured = {}
+
+    monkeypatch.setattr(
+        fetch_core, "_provider_direct_text_rows",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        fetch_core, "_provider_candidate_rows",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        fetch_core._provider_registry, "enabled_modules",
+        lambda **_kwargs: [],
+    )
+    monkeypatch.setattr(fetch_core._wayback, "enabled", lambda: False)
+    monkeypatch.setattr(
+        fetch_core._internet_archive_items, "build_candidates",
+        lambda *_args, **_kwargs: [],
+    )
+
+    def process_queue(**kwargs):
+        captured["resolution"] = kwargs["resolve_result"]
+        return {
+            "status": "not_found", "method": None,
+            "reason": "synthetic test candidate was not requested",
+            "failures": [],
+        }
+
+    monkeypatch.setattr(fetch_core._fetch_pipeline, "process_queue", process_queue)
+    fetch_core.fetch_fulltext(
+        refs[REF_ID], str(tmp_path), resolution,
+        evidence_payload=partial_evidence,
+    )
+
+    assert captured["resolution"]["matched_title"] == "Frozen paper"
+    assert captured["resolution"]["matched_title_aliases"] == resolution[
+        "matched_title_aliases"
+    ]
 
 
 def _candidate(url: str, *, queue_index: int = 0, batch_index: int = 0) -> dict:
@@ -291,7 +380,7 @@ def _resume(
     refs: dict[str, dict],
     resolved: dict[str, dict],
 ) -> dict | None:
-    return fetch_phase._resume_one_frozen_fetch_candidate(
+    return fetch_replay._resume_one_frozen_fetch_candidate(
         {"run_dir": str(run_dir), "mailto": "audit@example.test"},
         refs,
         resolved,
@@ -340,7 +429,7 @@ def _create_pending_task(repo: RunRepository, *, task_id: str, kind: str = "fetc
 
 
 def _pending_handles(run_dir: Path) -> list[str]:
-    return [handle for handle, _task in fetch_phase._fetch_resume_pending_tasks(str(run_dir))]
+    return [handle for handle, _task in fetch_replay._fetch_resume_pending_tasks(str(run_dir))]
 
 
 def _store_retry_fulltext(repo: RunRepository) -> None:
@@ -505,6 +594,56 @@ def test_real_frozen_replay_host_cooldown_records_retry_deferred(tmp_path):
     assert "frozen_retry_deferred:host_cooldown" in report
 
 
+def test_real_frozen_replay_records_run_bound_http_429_telemetry(tmp_path):
+    run_dir = tmp_path / "real-http-429"
+    refs, resolved, ids, candidates = _freeze_replay_fixture(run_dir)
+    limiter = host_limiter.HostLimiter(
+        default_rate=host_limiter.HostRate.per_second(0.0)
+    )
+    opener_calls: list[str] = []
+
+    def http_429(request, *, timeout):
+        opener_calls.append(request.full_url)
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            {"Retry-After": "0"},
+            io.BytesIO(b""),
+        )
+
+    with (
+        mock.patch(
+            "core.fetch.transport.http._hosts_mod._shared_host_limiter",
+            return_value=limiter,
+        ),
+        mock.patch.object(http_headers._consent_opener, "open", side_effect=http_429),
+        mock.patch.object(fetch_phase, "_progress"),
+    ):
+        result = _resume(run_dir, refs, resolved)
+
+    assert result is not None and result["status"] == "completed"
+    assert result["fetched"]["status"] == "rate_limit_deferred"
+    assert opener_calls == [candidates["eligible"]["url"]]
+
+    repo = RunRepository.open(str(run_dir))
+    try:
+        requests = repo.list_fetch_transport_requests()
+        attempts = repo.list_fetch_transport_attempts()
+        assert len(requests) == 1
+        assert requests[0]["ref_id"] == REF_ID
+        assert len(attempts) == 1
+        assert attempts[0]["request_id"] == requests[0]["request_id"]
+        assert attempts[0]["http_status"] == 429
+        assert attempts[0]["outcome"] == "http_error"
+        retry_events = _events(repo, ids["eligible"])
+        assert retry_events[-1]["event_type"] == "retry_completed"
+        assert retry_events[-1]["fetch_attempt_id"] is not None
+        assert all(row.tier != "fulltext" for row in repo.list_source_texts(REF_ID))
+    finally:
+        repo.close()
+
+
 def test_unissued_non_cooldown_replay_is_invalidated_not_completed(tmp_path):
     run_dir = tmp_path / "unissued-replay"
     refs, resolved, ids, candidates = _freeze_replay_fixture(run_dir)
@@ -632,11 +771,11 @@ def test_recorder_crash_after_singleton_keeps_real_claim_ambiguous(tmp_path):
             fetch_phase._fetch, "_fetch_frozen_candidate", return_value=fetched
         ) as singleton,
         mock.patch.object(
-            fetch_phase,
+            fetch_replay,
             "_record_fetch_attempts",
             side_effect=RuntimeError("recorder crash"),
         ) as recorder,
-        mock.patch.object(fetch_phase, "_progress"),
+        mock.patch.object(fetch_replay, "_progress"),
     ):
         first = _resume(run_dir, refs, resolved)
         second = _resume(run_dir, refs, resolved)
@@ -725,6 +864,10 @@ def test_tampered_candidate_fingerprint_is_queryably_invalidated_without_http(
     refs, resolved, ids, _candidates = _freeze_replay_fixture(run_dir)
     repo = RunRepository.open(str(run_dir))
     try:
+        (trigger_sql,) = repo._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='fetch_frozen_candidates_no_update'"
+        ).fetchone()
         with repo._conn:
             repo._conn.execute("DROP TRIGGER fetch_frozen_candidates_no_update")
             repo._conn.execute(
@@ -735,17 +878,18 @@ def test_tampered_candidate_fingerprint_is_queryably_invalidated_without_http(
                 """,
                 ("0" * 64, ids["eligible"]),
             )
+            # A guard recreated with any other text is refused at open.
             repo._conn.execute(
-                """
-                CREATE TRIGGER fetch_frozen_candidates_no_update
-                BEFORE UPDATE ON fetch_frozen_candidates
-                BEGIN
-                  SELECT RAISE(ABORT, 'fetch_frozen_candidates immutable');
-                END
-                """
+                trigger_sql.replace("BEGIN", "WHEN 0 BEGIN", 1)
             )
     finally:
         repo.close()
+    with pytest.raises(RuntimeError, match="schema objects were altered"):
+        RunRepository.open(str(run_dir))
+    # Restore the guard byte for byte: only the stored fingerprint stays tampered.
+    with closing(sqlite3.connect(run_dir / "run.sqlite")) as conn, conn:
+        conn.execute("DROP TRIGGER fetch_frozen_candidates_no_update")
+        conn.execute(trigger_sql)
     with mock.patch.object(
         fetch_phase._fetch, "_fetch_frozen_candidate"
     ) as singleton:
@@ -1341,3 +1485,161 @@ def test_lower_frozen_replay_fetches_exactly_once_without_discovery_or_fallbacks
     assert attempts[0]["frozen_candidate_id"] == 17
     assert attempts[0]["queue_index"] == 0
     assert result["fetch_trace"]["execution"]["candidate_workers"] == 1
+
+
+def _replay_trace(status: str, *attempts: dict) -> dict:
+    return {
+        "status": status, "method": "crossref",
+        "fetch_trace": {"execution": {"batches": [], "attempts": list(attempts)}},
+    }
+
+
+@pytest.mark.parametrize("unissued", ["deadline_exceeded", "signed_url_expired", "archive_circuit"])
+@pytest.mark.parametrize("sibling_stored", [False, True])
+def test_a_waiting_candidate_replayed_without_a_request_is_ended(
+    tmp_path, unissued, sibling_stored,
+):
+    # The host asked to wait; when its turn came the time was spent, and no request left.
+    from core.app.phases import fetch_continuation
+
+    refs, resolved = _create_run(tmp_path)
+    waiting = _candidate("https://example.test/waiting.pdf")
+    sibling = _candidate("https://example.test/sibling.pdf", queue_index=1)
+    repo = RunRepository.open(str(tmp_path))
+    try:
+        first, second = repo.freeze_fetch_candidate_stage(
+            REF_ID, "published", _context(refs, resolved), [waiting, sibling],
+        )
+        assert repo.admit_frozen_fetch_candidate_batch([first, second])
+
+        def limited(candidate_id, candidate):
+            return {
+                **_execution_attempt(candidate_id, candidate, "rate_limit_deferred"),
+                "status": 429, "reason_code": "rate_limit_response",
+            }
+
+        def skipped(candidate_id, candidate):
+            if unissued == "archive_circuit":
+                attempt = _execution_attempt(candidate_id, candidate, "skipped", deadline=True)
+                return {**attempt, "reason_code": "archive_circuit_open"}
+            return _execution_attempt(candidate_id, candidate, unissued, deadline=True)
+
+        fetched = _replay_trace(
+            "rate_limit_deferred", limited(first, waiting), limited(second, sibling),
+        )
+        actions = fetch_continuation.claim_deferred_candidates(repo, fetched)
+        fetch_continuation.persist_lifecycle_actions(
+            str(tmp_path), fetched, actions,
+            fetch_phase._record_fetch_attempts(str(tmp_path), REF_ID, fetched, resolved[REF_ID]),
+        )
+        answers = {
+            first: _replay_trace("not_found", skipped(first, waiting)),
+            second: (
+                _replay_trace("stored", _execution_attempt(second, sibling, "stored"))
+                if sibling_stored else _replay_trace("not_found", skipped(second, sibling))
+            ),
+        }
+        with mock.patch.object(
+            fetch_core, "_fetch_frozen_candidate",
+            side_effect=lambda _ref, _run, _resolved, _candidate, candidate_id, **_: (
+                answers[candidate_id]
+            ),
+        ):
+            fetched, actions, claimed = fetch_continuation.replay_frozen_continuation(
+                repo, [first, second], run=str(tmp_path), ref_id=REF_ID, ref=refs[REF_ID],
+                resolve_result=resolved[REF_ID],
+                evidence_payload=fetch_phase._fetch_evidence_payload(resolved[REF_ID]),
+                mailto=None, fetch_context=None, deadline=1.0,
+            )
+        actions += fetch_continuation.claim_circuit_candidates(repo, fetched, claimed)
+        fetch_continuation.persist_lifecycle_actions(
+            str(tmp_path), fetched, actions,
+            fetch_phase._record_fetch_attempts(str(tmp_path), REF_ID, fetched, resolved[REF_ID]),
+        )
+
+        reason = (
+            "archive_circuit_open" if unissued == "archive_circuit"
+            else "replay_request_not_issued"
+        )
+        for candidate_id in (first, second):
+            events = _events(repo, candidate_id)
+            assert [row["event_type"] for row in events[:4]] == [
+                "admitted", "retry_claimed", "retry_deferred", "retry_claimed",
+            ]
+            stored = sibling_stored and candidate_id == second
+            assert [(row["event_type"], row["reason_code"]) for row in events[4:]] == [
+                ("retry_completed", None) if stored else ("retry_invalidated", reason),
+            ]
+            assert events[-1]["fetch_attempt_id"] is not None
+        assert repo.list_eligible_frozen_fetch_candidates() == []
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize("history", [
+    "claimed", "completed", "invalidated", "fetched", "deadline_skipped", "deadline_replayed",
+])
+def test_a_reference_fetched_again_keeps_the_history_of_its_candidates(tmp_path, history):
+    # A resumed run asks for the same candidates: the ledger refuses no attempt for it.
+    from core.app.phases import fetch_continuation
+
+    refs, resolved = _create_run(tmp_path)
+    candidate = _candidate("https://example.test/again.pdf")
+
+    def answer(outcome, **facts):
+        attempt = _execution_attempt(ident, candidate, outcome, deadline="deadline" in outcome)
+        return _replay_trace("not_found", {**attempt, **facts})
+
+    def record(fetched):
+        return fetch_phase._record_fetch_attempts(
+            str(tmp_path), REF_ID, fetched, resolved[REF_ID],
+        )
+
+    repo = RunRepository.open(str(tmp_path))
+    try:
+        def freeze():
+            return repo.freeze_fetch_candidate_stage(
+                REF_ID, "published", _context(refs, resolved), [candidate],
+            )
+
+        ident, = freeze()
+        if history.startswith("deadline"):
+            record(answer("deadline_exceeded"))
+        else:
+            assert repo.admit_frozen_fetch_candidate_batch([ident])
+        if history == "fetched":
+            record(answer("http_error"))
+        if history in {"claimed", "completed", "invalidated", "deadline_replayed"}:
+            assert repo.claim_frozen_fetch_candidate(ident)
+        if history in {"completed", "deadline_replayed"}:
+            repo.record_frozen_fetch_candidate_event(
+                ident, "retry_completed", fetch_attempt_id=record(answer("http_error"))[ident],
+            )
+        if history == "invalidated":
+            waiting = answer("rate_limit_deferred", status=429, reason_code="rate_limit_response")
+            fetch_continuation.persist_lifecycle_actions(
+                str(tmp_path), waiting, [("defer", ident)], record(waiting),
+            )
+            repo.record_frozen_fetch_candidate_event(
+                ident, "retry_invalidated", reason_code="sibling_fulltext_stored",
+            )
+        before = [row["event_type"] for row in _events(repo, ident)]
+
+        assert freeze() == [ident]
+        assert repo.admit_frozen_fetch_candidate_batch([ident]) is False
+        limited = answer("rate_limit_deferred", status=429, reason_code="rate_limit_response")
+        actions = fetch_continuation.claim_deferred_candidates(repo, limited)
+        fetch_continuation.persist_lifecycle_actions(
+            str(tmp_path), limited, actions, record(limited),
+        )
+        # One that never had its turn can still wait alone.
+        waits = history == "deadline_skipped"
+        assert limited["_unclaimed_candidate_ids"] == ([] if waits else [ident])
+        after = ["retry_claimed", "retry_deferred"] if waits else []
+        assert [row["event_type"] for row in _events(repo, ident)] == before + after
+
+        record(answer("deadline_exceeded"))
+        after += ["deadline_skipped"] if history == "fetched" else []
+        assert [row["event_type"] for row in _events(repo, ident)] == before + after
+    finally:
+        repo.close()

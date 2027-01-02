@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from core.app.settings.config import (
@@ -336,9 +338,6 @@ def test_gui_engine_defaults_are_versioned_and_inventory_locks_their_overlay(tmp
 
     defaults = gui_engine_defaults(template)
     assert defaults == {
-        "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "auto",
-        "CITATION_VERIFIER_CONTEXT_PROFILE": "large",
-        "CITATION_VERIFIER_MAX_SOURCE_CHARS": "",
         "CITATION_VERIFIER_VERIFY_MAX_TOKENS": "4000",
         "CITATION_VERIFIER_FETCH_WORKERS": "3",
     }
@@ -348,7 +347,6 @@ def test_gui_engine_defaults_are_versioned_and_inventory_locks_their_overlay(tmp
             env_path=local,
             template_path=template,
             environ={
-                "CITATION_VERIFIER_VERIFY_CONTEXT_MODE": "full_text",
                 "CITATION_VERIFIER_ACCURACY": "abstract",
                 "CITATION_VERIFIER_MAILTO": "contact@example.test",
                 "CITATION_VERIFIER_RUNTIME_ONLY": "not-versioned",
@@ -356,11 +354,13 @@ def test_gui_engine_defaults_are_versioned_and_inventory_locks_their_overlay(tmp
         )
     }
 
-    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["value"] == "auto"
-    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["locked"] is True
-    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["source"] == "default"
-    assert rows["CITATION_VERIFIER_CONTEXT_PROFILE"]["value"] == "large"
-    assert rows["CITATION_VERIFIER_MAX_SOURCE_CHARS"]["value"] == ""
+    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["value"] == "extractive_rag"
+    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"].get("locked") is not True
+    assert rows["CITATION_VERIFIER_VERIFY_CONTEXT_MODE"]["source"] == "env_file"
+    assert rows["CITATION_VERIFIER_CONTEXT_PROFILE"]["value"] == "small"
+    assert rows["CITATION_VERIFIER_CONTEXT_PROFILE"].get("locked") is not True
+    assert rows["CITATION_VERIFIER_MAX_SOURCE_CHARS"]["value"] == "12000"
+    assert rows["CITATION_VERIFIER_MAX_SOURCE_CHARS"].get("locked") is not True
     assert rows["CITATION_VERIFIER_VERIFY_MAX_TOKENS"]["value"] == "4000"
     assert rows["CITATION_VERIFIER_VERIFY_MAX_TOKENS"]["locked"] is True
     assert rows["CITATION_VERIFIER_ACCURACY"]["value"] == "abstract"
@@ -676,23 +676,146 @@ def test_verify_fork_options_expose_only_configured_valid_backends():
     ]
 
 
-def test_institutional_fetch_settings_are_editable_and_grouped_without_secrets(tmp_path):
-    template = tmp_path / ".env.example"
-    template.write_text(
-        "CALLIMACHUS_INSTITUTIONAL_FETCH=\n"
-        "CALLIMACHUS_INSTITUTIONAL_PROFILE=guided_fetch\n"
-        "CALLIMACHUS_INSTITUTION=\n"
-        "CALLIMACHUS_INSTITUTIONAL_LOGIN_URL=\n",
+def test_shipped_bibliographic_service_settings_are_grouped_and_masked(tmp_path):
+    template = Path(__file__).parents[1] / ".env.example"
+    retired_names = {
+        "CALLIMACHUS_INSTITUTIONAL_FETCH",
+        "CALLIMACHUS_INSTITUTIONAL_PROFILE",
+        "CALLIMACHUS_INSTITUTIONAL_LOGIN_URL",
+        "CALLIMACHUS_INSTITUTION",
+    }
+    service_names = {
+        "OPENALEX_API_KEY",
+        "SEMANTIC_SCHOLAR_API_KEY",
+        "BIBLIO_GLUTTON_URL",
+    }
+
+    unconfigured = load_settings_inventory(
+        env_path=None, template_path=template, environ={},
+    )
+    shipped_names = {row["name"] for row in unconfigured}
+    assert service_names <= shipped_names
+    assert retired_names.isdisjoint(shipped_names)
+
+    local = tmp_path / ".env"
+    local.write_text(
+        "OPENALEX_API_KEY=openalex-test-sentinel\n"
+        "SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-test-sentinel\n"
+        "BIBLIO_GLUTTON_URL=https://glutton.example.invalid\n",
         encoding="utf-8",
     )
     rows = load_settings_inventory(
-        env_path=None, template_path=template, environ={},
+        env_path=local, template_path=template, environ={},
     )
-    by_name = {row["name"]: row for row in rows}
+    by_name = {row["name"]: row for row in rows if row["name"] in service_names}
 
-    assert by_name["CALLIMACHUS_INSTITUTIONAL_FETCH"]["control"] == "boolean"
-    assert by_name["CALLIMACHUS_INSTITUTIONAL_FETCH"]["group"] == "fetch"
-    assert by_name["CALLIMACHUS_INSTITUTIONAL_PROFILE"]["group"] == "fetch"
-    assert by_name["CALLIMACHUS_INSTITUTION"]["group"] == "fetch"
-    assert by_name["CALLIMACHUS_INSTITUTIONAL_LOGIN_URL"]["group"] == "fetch"
-    assert all(not row["secret"] for row in rows)
+    assert set(by_name) == service_names
+    for name in ("OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY"):
+        row = by_name[name]
+        assert row["group"] == "resolution"
+        assert row["secret"] is True
+        assert row["control"] == "secret"
+        assert row["value"] == ""
+        assert row["display_value"] == "••••••••"
+        assert row["configured"] is True
+        assert row["source"] == "env_file"
+
+    glutton = by_name["BIBLIO_GLUTTON_URL"]
+    assert glutton["group"] == "resolution"
+    assert glutton["secret"] is False
+    assert glutton["control"] == "text"
+    assert glutton["value"] == "https://glutton.example.invalid"
+    assert glutton["display_value"] == "https://glutton.example.invalid"
+    assert glutton["configured"] is True
+    assert glutton["source"] == "env_file"
+    assert "openalex-test-sentinel" not in repr(rows)
+    assert "semantic-scholar-test-sentinel" not in repr(rows)
+
+
+def test_catalog_preview_preserves_saved_choices_without_catalogs_and_with_stale_catalog():
+    # Existing configured HTTP models remain available without a provider catalog.
+    openai_preview = catalog_verify_preview(
+        {"OPENAI_API_KEY": "saved-key", "CITATION_VERIFIER_MODEL": "saved-model"},
+        {}, {"jury1": ["openai:saved-model"], "jury2": []}, jury2_level="off",
+    )
+    assert openai_preview["available"] is True
+    assert openai_preview["jury1"] == ["openai:saved-model"]
+    assert openai_preview["overlay"]["OPENAI_MODEL"] == "saved-model"
+
+    environ = {
+        "CLAUDE_CLI_MODEL": "claude-saved",
+        "CODEX_CLI_MODEL": "codex-saved",
+    }
+    catalogs = {
+        "claude_cli": {
+            "provider": "claude_cli", "ok": True,
+            "model_env": "CLAUDE_CLI_MODEL", "models": ["claude-new"],
+            "options": [{
+                "backend": "claude_cli", "model": "claude-new",
+                "selector": "claude_cli:claude-new",
+            }],
+        },
+    }
+
+    remembered = ["claude_cli:claude-saved", "codex_cli:codex-saved"]
+    preview = catalog_verify_preview(
+        environ,
+        catalogs,
+        {
+            "jury1": ["claude_cli:claude-saved", "codex_cli:codex-saved"],
+            "jury2": [],
+        },
+        jury2_level="off",
+        remembered_selectors=remembered,
+    )
+
+    assert preview["available"] is True
+    assert preview["jury1"] == ["claude_cli:claude-saved", "codex_cli:codex-saved"]
+    assert preview["jury2"] == []
+    assert preview["overlay"]["CLAUDE_CLI_MODEL"] == "claude-saved"
+    assert preview["overlay"]["CODEX_CLI_MODEL"] == "codex-saved"
+
+    # Dormant Jury2 data is ignored, even when its old model is no longer known.
+    dormant = catalog_verify_preview(
+        environ, catalogs,
+        {
+            "jury1": ["claude_cli:claude-saved"],
+            "jury2": ["codex_cli:removed-model"],
+        },
+        jury2_level="off",
+        remembered_selectors=remembered,
+    )
+    assert dormant["available"] is True
+    assert dormant["jury2"] == []
+
+    # Remembering one safe choice does not authorize arbitrary unsaved selectors.
+    rejected = catalog_verify_preview(
+        environ, {},
+        {"jury1": ["codex_cli:invented"], "jury2": []},
+        jury2_level="off",
+        remembered_selectors=remembered,
+    )
+    assert rejected["available"] is False
+
+
+def test_web_search_settings_are_visible_editable_and_off_by_default(tmp_path):
+    from core.app.settings.config import load_gui_settings_inventory as inventory
+    from core.gui.presentation.desktop_layout import settings_category
+
+    template = Path(__file__).resolve().parents[1] / ".env.example"
+    local = tmp_path / ".env"
+    local.write_text("", encoding="utf-8")
+
+    def rows():
+        return {row["name"]: row for row in inventory(
+            env_path=local, template_path=template, environ={})}
+
+    toggle, address = rows()["CITATION_VERIFIER_RESOLVE_WEB_SEARCH"], rows()["SEARXNG_URL"]
+    assert (toggle["control"], toggle["value"]) == ("boolean", "0")
+    assert (address["control"], address["value"], address["secret"]) == ("text", "", False)
+    assert settings_category(toggle) == settings_category(address) == "resolution"
+    local.write_text(
+        "CITATION_VERIFIER_RESOLVE_WEB_SEARCH=1\nSEARXNG_URL=http://localhost:8888\n", encoding="utf-8")
+    assert rows()["CITATION_VERIFIER_RESOLVE_WEB_SEARCH"]["value"] == "1"
+    assert rows()["CITATION_VERIFIER_RESOLVE_WEB_SEARCH"].get("locked") is not True
+    assert rows()["SEARXNG_URL"]["value"] == "http://localhost:8888"

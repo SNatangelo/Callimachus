@@ -165,9 +165,64 @@ def _journal_matches(ref: dict, observed: str) -> bool:
     return _journal_abbreviation_compatible(declared, observed)
 
 
+_LOCATOR_KINDS = ("article_page_range", "article_locator", "elocator", "article_number")
+
+
+def contradicts_cited_pages(comparison: dict) -> bool:
+    """Whether one coordinate comparison is a definite page contradiction.
+
+    An article number against a page range is not one.  A lone cited number is
+    read as a page only when it is short and the work is not paginated from 1.
+    """
+    kind = comparison.get("kind")
+    if comparison.get("status") != "mismatch" or kind not in _LOCATOR_KINDS:
+        return False
+    from core.resolve.matching.coordinate_occupant import cites_page_range
+    from core.resolve.matching.coordinates import _coordinate_comparison_value
+    from core.resolve.matching.profiles import _definite_locator_values_are_comparable
+    cited = str(comparison.get("cited_value") or "")
+    observed = str(comparison.get("matched_value") or "")
+    if kind in {"elocator", "article_number"}:
+        return _definite_locator_values_are_comparable(kind, cited, observed)
+    ranged = cites_page_range(cited)
+    cited, observed = (
+        re.sub(r"\s|\b0+(?=\d)", "", _coordinate_comparison_value("article_page_range", value))
+        for value in (cited, observed)
+    )
+    if not ranged:
+        pages = re.fullmatch(r"(\d+)-(\d+)", observed)
+        return bool(
+            pages and pages[1] != "1" and re.fullmatch(r"\d{1,4}", cited)
+            and not int(pages[1]) <= int(cited) <= int(pages[2])
+        )
+    if not (re.fullmatch(r"\d+-\d+", cited) and re.fullmatch(r"\d+(?:-\d+)?", observed)):
+        return False
+    start = cited.split("-", 1)[0]
+    if "-" in observed:
+        return observed != cited
+    # A lone number against a work paginated from 1 is its article number.
+    return observed != start and start != "1" and len(observed) < 5
+
+
+def _printed_pages(first: str | None, last: str | None) -> str | None:
+    """The pages a landing page declares; a last page alone says nothing."""
+    if not first or not last or last == first or "-" in first:
+        return first or None
+    return f"{first}-{last}"
+
+
+def _observed_fields(journal: str, volume: str | None, issue: str | None, pages: str | None) -> dict:
+    """What the landing page itself printed; a first page alone is no page field."""
+    fields = {
+        "matched_venue": journal, "matched_volume": volume, "matched_issue": issue,
+        "matched_page": pages if pages and "-" in pages else None,
+    }
+    return {key: value for key, value in fields.items() if value}
+
+
 def _record_metadata_match(
     resolve_mod, ref: dict, *, title: str, author: str, year: int,
-    journal: str, volume: str | None, issue: str | None,
+    journal: str, volume: str | None, issue: str | None, pages: str | None,
 ) -> dict:
     """Build a profile consistent with the record's attested journal identity."""
     profile = resolve_mod._metadata_match_profile(ref, {
@@ -176,7 +231,12 @@ def _record_metadata_match(
         "container-title": [journal],
         "volume": volume,
         "issue": issue,
+        "page": pages,
     }, title)
+    for item in profile.get("coordinate_comparisons") or []:
+        if (item.get("kind") in _LOCATOR_KINDS and item.get("status") == "mismatch"
+                and not contradicts_cited_pages(item)):
+            item["status"] = "inconclusive"
     # The caller has already required ``_journal_matches``.  Preserve the
     # observed journal string, but do not let the generic token overlap turn a
     # deterministically recognised abbreviation into a false refutation.
@@ -277,6 +337,10 @@ def _bepress_record(
     journal = _meta_value(parser, _BEPRESS_JOURNAL)
     volume = _meta_value(parser, _BEPRESS_VOLUME)
     issue = _meta_value(parser, _BEPRESS_ISSUE)
+    pages = _printed_pages(
+        _meta_value(parser, "bepress_citation_firstpage"),
+        _meta_value(parser, "bepress_citation_lastpage"),
+    )
     pdf = _http_url(urllib.parse.urljoin(effective_url, _meta_value(parser, _BEPRESS_PDF) or ""))
     if not all((title, author, year, journal, pdf)) or _supplementary(pdf):
         return None
@@ -305,7 +369,7 @@ def _bepress_record(
     try:
         metadata_match = _record_metadata_match(
             resolve_mod, ref, title=title, author=author, year=year,
-            journal=journal, volume=volume, issue=issue,
+            journal=journal, volume=volume, issue=issue, pages=pages,
         )
     except Exception:
         return None
@@ -330,10 +394,10 @@ def _bepress_record(
         "matched_year": year,
         "identifiers": {"doi": observed_doi} if observed_doi else {},
         "metadata_match": metadata_match,
+        **_observed_fields(journal, volume, issue, pages),
         "reason": "BePress article cover page exact bibliographic attestation",
         "resolution_basis": "canonical_source",
         "existence_confidence": "high",
-        "retracted": False,
         "fulltext_exists": True,
         "oa_status": "open",
         "work_type": "article",
@@ -395,6 +459,9 @@ def attest_ojs_download_record(ref: dict, download_url: str) -> dict | None:
     journal = _meta_value(parser, "citation_journal_title")
     volume = _meta_value(parser, "citation_volume")
     issue = _meta_value(parser, "citation_issue")
+    pages = _printed_pages(
+        _meta_value(parser, "citation_firstpage"), _meta_value(parser, "citation_lastpage"),
+    )
     pdf = _http_url(urllib.parse.urljoin(view_url, _meta_value(parser, "citation_pdf_url") or ""))
     if not all((title, author, year, journal, pdf)) or _supplementary(pdf):
         return None
@@ -414,7 +481,7 @@ def attest_ojs_download_record(ref: dict, download_url: str) -> dict | None:
         return None
     metadata_match = _record_metadata_match(
         resolve_mod, ref, title=title, author=author, year=year,
-        journal=journal, volume=volume, issue=issue,
+        journal=journal, volume=volume, issue=issue, pages=pages,
     )
     context = {
         "provider": NAME, "official": True, "provider_record_id": "ojs_article_view",
@@ -428,10 +495,10 @@ def attest_ojs_download_record(ref: dict, download_url: str) -> dict | None:
         "status": "resolved", "via": "repository_ojs", "matched_title": title,
         "matched_authors": [author], "matched_year": year,
         "identifiers": {"doi": observed_doi} if observed_doi else {},
-        "metadata_match": metadata_match,
+        "metadata_match": metadata_match, **_observed_fields(journal, volume, issue, pages),
         "reason": "OJS article view exact bibliographic attestation",
         "resolution_basis": "canonical_source", "existence_confidence": "high",
-        "retracted": False, "fulltext_exists": True, "oa_status": "open", "work_type": "article",
+        "fulltext_exists": True, "oa_status": "open", "work_type": "article",
         "fulltext_links": [{
             "url": pdf, "content_type": "pdf", "identity_context": context,
         }],
@@ -450,9 +517,11 @@ def _landing_pdf_urls(landing_url: str, body: bytes) -> list[str]:
     for row in parser.links:
         rel = {part.lower() for part in row.get("rel", "").split()}
         url = _http_url(urllib.parse.urljoin(landing_url, html.unescape(row.get("href", ""))))
+        if not url:
+            continue
         standard_rel = bool(rel & {"download", "alternate"})
         direct_pdf_anchor = row.get("_tag") == "a" and _pdfish(url)
-        if url and not _supplementary(url, row.get("title", "") + " " + row.get("aria-label", "")) and (
+        if not _supplementary(url, row.get("title", "") + " " + row.get("aria-label", "")) and (
             (standard_rel and _pdfish(url, row.get("type"))) or direct_pdf_anchor
         ):
             out.append(url)

@@ -14,9 +14,13 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 try:
     from .journal_authority import _text_key
     from .providers._issue_common import target_status as _target_status
+    from .providers._issue_common import coordinate as _coordinate
+    from .providers._issue_common import has_supplement_locator as _has_supplement_locator
 except ImportError:  # direct execution
     from resolve.journal_authority import _text_key
     from resolve.providers._issue_common import target_status as _target_status
+    from resolve.providers._issue_common import coordinate as _coordinate
+    from resolve.providers._issue_common import has_supplement_locator as _has_supplement_locator
 
 
 NAME = "gwilr_official_issue"
@@ -48,15 +52,6 @@ def _enabled(*, environ=None) -> bool:
 
     config = provider_config.load(environ=environ)
     return bool((config.get("providers", {}).get(NAME) or {}).get("enabled", True))
-
-
-def _coordinate(ref: dict, kind: str) -> str | None:
-    for item in ref.get("cited_coordinates") or ():
-        if isinstance(item, dict) and item.get("kind") == kind:
-            value = item.get("normalized_value") or item.get("raw_value")
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return None
 
 
 def _empty(ref: dict) -> dict:
@@ -303,6 +298,9 @@ def attest_issue(ref: dict) -> dict:
     volume = out["cited_volume"]
     issue = out["cited_issue"]
     if _text_key(container) not in _ALIASES or not volume or not issue or not volume.isdigit() or not issue.isdigit():
+        return out
+    if _has_supplement_locator(ref):
+        # A supplement page is not in the numbered issue's table of contents.
         return out
     out["scope"] = "issue"
     out["journal_title"] = "The George Washington International Law Review"

@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -15,15 +14,11 @@ import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
+from .response_disk_cache import PersistedResponse, read_response, write_response
+
 _MISSING = object()
-_CACHE_SCHEMA_VERSION = 2
 _DEFAULT_MAX_PERSIST_BODY_BYTES = 25 * 1024 * 1024
 _ENV_MAX_PERSIST_BODY_BYTES = "CITATION_VERIFIER_FETCH_CACHE_MAX_BODY_BYTES"
-_SENSITIVE_RESPONSE_HEADERS = {
-    "authorization",
-    "proxy-authorization",
-    "set-cookie",
-}
 _CHALLENGE_BODY = b"Just a moment... Enable JavaScript and cookies to continue"
 
 
@@ -106,7 +101,10 @@ def _expired_signed_result(url: str, expiry: datetime) -> dict:
 def _host(url: str | None) -> str | None:
     if not url:
         return None
-    host = (urllib.parse.urlparse(url).netloc or "").lower()
+    try:
+        host = (urllib.parse.urlparse(url).netloc or "").lower()
+    except ValueError:
+        return None
     return host or None
 
 
@@ -117,7 +115,13 @@ def _normalized_url(url: str) -> str:
     do not either.  Keep the path and query byte-for-byte otherwise: reordering a
     query can be semantically significant for repository download endpoints.
     """
-    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    text = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        # urllib refuses the URL outright; it still needs a stable identity so
+        # the request can fail per reference instead of aborting the run.
+        return f"invalid-url:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
     try:
         host = (parsed.hostname or "").lower()
         port = parsed.port
@@ -173,6 +177,8 @@ class FetchRunContext:
         self._internet_archive_item_lookups: set[tuple[str, str]] = set()
         self._archive_http_429_count = 0
         self._archive_circuit_open = False
+        # The standard_web web search; only the Fetch phase of that regime sets it.
+        self.web_locator = None
         # This is deliberately process-local.  It records completed candidate
         # handling during Resolve inline repair so formal Fetch can continue the
         # ladder rather than parse the same terminal candidate again.
@@ -351,59 +357,24 @@ class FetchRunContext:
         digest = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
         return os.path.join(self._cache_dir, f"{digest}.json")
 
-    def _load_disk(self, key):
-        path = self._disk_path(key)
-        if not path:
-            return _MISSING
-        try:
-            with open(path, encoding="utf-8") as f:
-                row = json.load(f)
-            if row.get("schema_version") != _CACHE_SCHEMA_VERSION:
-                return _MISSING
-            if tuple(row.get("key") or ()) != key:
-                return _MISSING
-            result = dict(row.get("result") or {})
-            if isinstance(result.get("body"), str):
-                result["body"] = base64.b64decode(result["body"].encode("ascii"))
-            if not self._positive_response(result):
-                return _MISSING
-            return result
-        except (OSError, ValueError, TypeError):
-            return _MISSING
+    def _load_disk(self, key, path: str | None = None):
+        path = path or self._disk_path(key)
+        result = read_response(path, key) if path else None
+        return result if self._positive_response(result) else _MISSING
 
-    def _save_disk(self, key, result):
+    def _save_disk(self, key, result) -> PersistedResponse | None:
+        """Persist one complete response and return its body-free stand-in."""
         path = self._disk_path(key)
         if not path or not self._positive_response(result):
-            return
-        row = dict(result)
-        body = row.get("body")
-        body_size = len(body) if isinstance(body, bytes) else len(str(body or "").encode("utf-8"))
-        if body_size > self._max_persist_body_bytes:
-            return
-        if isinstance(body, bytes):
-            row["body"] = base64.b64encode(body).decode("ascii")
-        headers = row.get("headers")
-        if isinstance(headers, dict):
-            row["headers"] = {
-                name: value
-                for name, value in headers.items()
-                if str(name).lower() not in _SENSITIVE_RESPONSE_HEADERS
-            }
-        payload = {
-            "schema_version": _CACHE_SCHEMA_VERSION,
-            "key": list(key),
-            "result": row,
-        }
-        tmp = f"{path}.{threading.get_ident()}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, separators=(",", ":"))
-            os.replace(tmp, path)
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            return None
+        stored = write_response(path, key, result, max_body_bytes=self._max_persist_body_bytes)
+        return PersistedResponse.of(result, path) if stored else None
+
+    def _restore(self, key, persisted: PersistedResponse):
+        """Rebuild the exact response, or ``_MISSING`` when its file is unusable."""
+        stored = self._load_disk(key, persisted.path)
+        restored = None if stored is _MISSING else persisted.restore(stored)
+        return _MISSING if restored is None else restored
 
     @staticmethod
     def _positive_response(result) -> bool:
@@ -427,7 +398,7 @@ class FetchRunContext:
     @staticmethod
     def _cacheable(result) -> bool:
         """Whether a result may be reused within this paper's process."""
-        if FetchRunContext._positive_response(result):
+        if isinstance(result, PersistedResponse) or FetchRunContext._positive_response(result):
             return True
         # A stable not-found response avoids repeating the exact same request
         # across Resolve and formal Fetch. It is deliberately memory-only, so a
@@ -630,6 +601,7 @@ class FetchRunContext:
                      profile: str = "document", strategy: str = "auto", referer: str | None = None,
                      headers_extra: dict[str, str] | None = None, ref_id: str | None = None,
                      persist_response: bool = True):
+        from core.fetch.storage import web_revalidation
         from core.fetch.transport import transport_telemetry
 
         key = self._key(
@@ -644,6 +616,7 @@ class FetchRunContext:
                     disk_result = self._load_disk(key) if persist_response else _MISSING
                     entry = {"event": threading.Event(), "result": disk_result}
                     if disk_result is not _MISSING:
+                        entry["result"] = PersistedResponse.of(disk_result, self._disk_path(key))
                         entry["event"].set()
                     self._responses[key] = entry
                     owner = disk_result is _MISSING
@@ -656,7 +629,16 @@ class FetchRunContext:
             if owner:
                 break
             entry["event"].wait()
-            result = entry["result"]
+            result = disk_result if disk_hit else entry["result"]
+            if isinstance(result, PersistedResponse):
+                result = self._restore(key, result)
+                if result is _MISSING:
+                    # The file is gone, damaged or replaced: use what is on disk now
+                    # as a whole, or request it again.
+                    with self._lock:
+                        if self._responses.get(key) is entry:
+                            self._responses.pop(key, None)
+                    continue
             try:
                 from core.fetch.transport.http import FetchAdmissionDeferred
             except ImportError:
@@ -721,6 +703,9 @@ class FetchRunContext:
                         method="GET", accept=accept, referer=referer,
                         headers_extra=headers_extra,
                     ):
+                        if strategy == web_revalidation.STRATEGY:
+                            fetch_fn = web_revalidation.conditional(
+                                fetch_fn, key, self._transport_run_dir())
                         gate = self._host_semaphore(host) if profile in {"document", "pdf"} else None
                         if gate is None:
                             result = fetch_fn(url, accept=accept, timeout=timeout, profile=profile,
@@ -754,14 +739,21 @@ class FetchRunContext:
                     result["url"], profile, strategy, accept=accept,
                     referer=referer, headers_extra=headers_extra,
                 )
-                self._responses.setdefault(final_key, self._ready_entry(result))
-                if persist_response and self._positive_response(result):
-                    self._save_disk(key, result)
-                if persist_response and self._positive_response(result) and final_key != key:
+                final_entry = self._responses.setdefault(final_key, self._ready_entry(result))
+                # A body which can be reread from disk is not also kept in memory.
+                if persist_response:
+                    entry["result"] = self._save_disk(key, result) or result
+                if (
+                    persist_response and final_key != key
+                    and not isinstance(final_entry["result"], PersistedResponse)
+                ):
                     # A later phase often starts directly from the redirect target.
                     # Persist that alias too, otherwise only this in-memory context
-                    # can reuse the response under the final URL.
-                    self._save_disk(final_key, result)
+                    # can reuse the response under the final URL. A target already
+                    # stored by its own request keeps that file.
+                    persisted = self._save_disk(final_key, result)
+                    if persisted is not None and final_entry["result"] is result:
+                        final_entry["result"] = persisted
             else:
                 # Let any concurrent waiters observe this result, but remove it
                 # immediately afterwards so a later phase/request can retry.

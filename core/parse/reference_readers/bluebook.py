@@ -31,6 +31,13 @@ from __future__ import annotations
 
 import re
 
+from core.parse._coordinate_container_tails import _names_a_journal
+from core.parse.journal_read_as_title import is_the_journal, without_journal_as_title
+from core.parse.name_chars import LETTER, UPPER
+
+from ._bylines import given_first_byline
+from core.parse.word_lists import any_of, word_list
+
 NAME = "bluebook"
 # Ahead of any reader keying on weaker evidence: an author block plus a
 # reporter-or-date anchor is the strongest positional structure a footnote offers.
@@ -45,21 +52,27 @@ STRUCTURAL = True
 # all, the reporter carrying its own truncated year instead ("Compass '18:",
 # "SOSP '19:") — "Compass" is the reporter, "'18" is the year the first
 # branch expects to find IN FRONT of the reporter, not after it.
+# "PMLR, 16 Dec 2023" is a proceedings date, not volume 16 of a journal.
 _VOL_REPORTER_RE = re.compile(
-    r",\s*(?:"
+    r"(?!(?<=\bPMLR),\s*\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+    r"\s+(?:19|20)\d{2}\b),\s*(?:"
     r"(?P<vol>\d{1,4})\s+(?P<rep>[A-Z][A-Za-z.'’&]*(?:\s+[A-Za-z.'’&]+){0,7}?)\s+\d{1,5}\b"
     r"|(?P<rep2>[A-Z][A-Za-z.'’&]*(?:\s+[A-Za-z.'’&]+){0,3})\s+['’]\d{2}:"
     r")")
 # A name token may itself carry a parenthetical nickname ("Tae (Tom) Oh"),
 # which the plain capitalised-word repetition below cannot absorb on its own.
-_NAME_RE = r"(?:[A-Z][\w.'’-]*\s+|\([A-Z][\w.'’-]*\)\s+){1,4}[A-Z][\w.'’-]+"
+_NAME_RE = (rf"(?:[{UPPER}][\w.'’-]*\s+|\([{UPPER}][\w.'’-]*\)\s+){{1,4}}"
+            rf"[{UPPER}][\w.'’-]+")
+# A generational suffix belongs to the person it follows ("Oliver Wendell
+# Holmes, Jr., The Path of the Law"), not to the title that comes next.
+_PERSON_RE = rf"{_NAME_RE}(?:,\s*(?:Jr|Sr)\.|\s+(?:II|III|IV)\b)?"
 # Bluebook joins any number of authors with commas and closes the list on the
 # LAST one with "&" ("A, B, C & D,"), the same shape _AUTHOR_LIST_RE already
 # reads for the date anchor below.  The reporter anchor's author block used to
 # accept only a single name or an "&"-joined pair, so a four-author list past
 # the first comma was read as part of the title.
 _AUTHOR_BLOCK_RE = re.compile(
-    rf"{_NAME_RE}(?:\s*,\s*{_NAME_RE})*(?:\s*&\s*{_NAME_RE})?(?:\s+et\s+al\.?)?,\s*")
+    rf"{_PERSON_RE}(?:\s*,\s*{_PERSON_RE})*(?:\s*&\s*{_PERSON_RE})?(?:\s+et\s+al\.?)?,\s*")
 # An introductory signal may be a whole clause ("For a clear ... works, see"), so
 # the author block is taken from the LAST signal, not from the start of the note.
 _SIGNAL_RE = re.compile(
@@ -68,6 +81,14 @@ _SIGNAL_RE = re.compile(
 # no article title, and the volume-reporter shape alone cannot tell them apart.
 _NOT_A_JOURNAL_RE = re.compile(
     r"^(?:Stat|U\.N\.T\.S|T\.S|Consol\. T\.S|I\.C\.J|U\.S|S\. Ct|F\.\dd|L\. Ed)\b", re.I)
+# A treaty series or statute citation is a volume, a series and a first page or
+# section ("55 U.N.T.S. 194", "78 Stat. 241", "61 Stat. A-11").  The bare
+# abbreviation is not evidence: "J. Stat. Softw.", "J. Am. Stat. Assoc." and an
+# author's "T.S. Eliot" carry it without citing a statute or a treaty.
+_TREATY_SERIES = (
+    r"U\.N\.T\.S\.|\b\d+\s+Stat\.\s+(?:[A-Z]-?)?\d|\b\d+\s+T\.S\.\s+\d"
+    r"|Consol\. T\.S\.\s+\d"
+)
 # Markers of a treaty or a decided case rather than an article.  The word boundary
 # on "v." is load-bearing: without it the case-name test also fires on the tail of
 # "Har\ *v.* J.L." and silently rejects three genuine articles.
@@ -82,7 +103,7 @@ _NOT_A_JOURNAL_RE = re.compile(
 # characters further on).  Refusing the note is the conservative half of the same
 # rule the singular marker already states.
 _TREATY_OR_CASE_RE = re.compile(
-    r"U\.N\.T\.S\.|\bStat\.\s|\bT\.S\.\s|\[hereinafter|\barts?\.\s*\d|\bv\.\s+[A-Z]", re.I)
+    rf"{_TREATY_SERIES}|\[hereinafter|\barts?\.\s*\d|\bv\.\s+[A-Z]", re.I)
 
 # The two anchors above, named apart, because refusing to give a treaty a title is
 # not the same as failing to recognise it.
@@ -106,8 +127,10 @@ _TREATY_OR_CASE_RE = re.compile(
 # entries here, far more loosely than the two below, and claiming a source is a
 # statement about it -- one this reader should make only on evidence as
 # unambiguous as a treaty series or a "v.".
-_TREATY_SERIES_RE = re.compile(r"U\.N\.T\.S\.|\bStat\.\s|\bT\.S\.\s|Consol\. T\.S\.")
+_TREATY_SERIES_RE = re.compile(_TREATY_SERIES)
 _CASE_RE = re.compile(r"\bv\.\s+[A-Z]")
+_CLOSING_YEAR_RE = re.compile(
+    r"\((?:[^()]*?\s)?(?P<year>(?:1[6-9]|20)\d{2})\)\s*\.?\s*$")
 # Law reports: a reporter span whose reporter is a court's, not a journal's.
 _LAW_REPORT_RE = re.compile(
     r",\s*\d{1,4}\s+(?:I\.C\.J|U\.S|S\. Ct|F\.\dd|L\. Ed)\b")
@@ -126,10 +149,10 @@ def legal_instrument(entry: str) -> str | None:
     return None
 
 
-def reporter_anchored_title(text: str) -> str | None:
-    """The article title from a Bluebook journal citation, or None."""
+def _reporter_title_reading(text: str) -> tuple[str | None, bool]:
+    """Read a reporter-bounded title, flagging name-shaped comma ambiguity."""
     if _TREATY_OR_CASE_RE.search(text):
-        return None
+        return None, False
     for anchor in _VOL_REPORTER_RE.finditer(text):
         rep = anchor.group("rep") or anchor.group("rep2")
         if _NOT_A_JOURNAL_RE.match(rep):
@@ -137,9 +160,17 @@ def reporter_anchored_title(text: str) -> str | None:
         head = text[:anchor.start()]
         signals = [s.end() for s in _SIGNAL_RE.finditer(head)]
         segment = head[signals[-1] if signals else 0:]
-        authors = _AUTHOR_BLOCK_RE.match(segment)
+        # Use the closed Bluebook list grammar as the author/title boundary.
+        # The reporter reader's broader pattern can consume any number of
+        # comma-separated name-shaped clauses, including the start of a title.
+        # If it extends past a closed reading, neither interpretation is
+        # provable from this plain-text form, so leave the title absent.
+        authors = _AUTHOR_LIST_RE.match(segment)
         if not authors:
             continue
+        possible_open_list = _AUTHOR_BLOCK_RE.match(segment)
+        if possible_open_list and possible_open_list.end() > authors.end():
+            return None, True
         # "559- 65" and similar line-break debris: rejoin before normalising.
         title = re.sub(r"\s+", " ", segment[authors.end():]).strip(" ,")
         # An unbalanced "(" means the anchor matched past the citation's own date
@@ -149,8 +180,14 @@ def reporter_anchored_title(text: str) -> str | None:
             continue
         if len(title.split()) < 2 or not title[:1].isupper():
             continue
-        return title
-    return None
+        return title, False
+    return None, False
+
+
+def reporter_anchored_title(text: str) -> str | None:
+    """The article title from a Bluebook journal citation, or None."""
+    title, _ambiguous_boundary = _reporter_title_reading(text)
+    return title
 
 
 # The shape is the journal one with the volume-reporter-page anchor replaced by a
@@ -172,8 +209,8 @@ _DATE_PAREN_RE = re.compile(
 # and Vancouver styles write authors, and treating the tail as a title invented
 # 21 titles out of author names across the corpus.
 _AUTHOR_LIST_RE = re.compile(
-    rf"(?:{_NAME_RE}(?:\s*,\s*{_NAME_RE})*\s*(?:&|,\s*and)\s*{_NAME_RE}"
-    rf"|{_NAME_RE}(?:\s+et\s+al\.?)?),\s*")
+    rf"(?:{_PERSON_RE}(?:\s*,\s*{_PERSON_RE})*\s*(?:&|,\s*and)\s*{_PERSON_RE}"
+    rf"|{_PERSON_RE}(?:\s+et\s+al\.?)?),\s*")
 # A comma-only list is used by many compact bibliographies, but is not a
 # closed Bluebook author block. Its prefix can also be indistinguishable from
 # a corporate author followed by a short capitalized title, so title extraction
@@ -196,18 +233,100 @@ _VANCOUVER_AUTHOR_RE = re.compile(r"\b[A-Z]{1,4}\s*(?:,|$)")
 # signature of a continued author list, which is what survives when the author
 # block matched only the first name.  This single test removed every one of
 # those 21 inventions without costing a single genuine title.
-_BARE_INITIAL_RE = re.compile(r"(?:^|\s)[A-Z]\.(?:\s|$)")
+# "Di Giambattista, C., & Heibi, I. (2025)": the "title" opens on an initial.
+_BARE_INITIAL_RE = re.compile(rf"(?:^|\s)[A-Z]\.(?:\s|$)|^(?:-?[{UPPER}]\.)+,")
 # Trailing pinpoint of a book citation: "… Non-State Actors 193-95 (2010)".
+# A pinpoint is a separate token: the final "l" of "potential" and a year that
+# the title itself ends in ("Cancer statistics, 2023") are not pinpoints.
 _TRAILING_PINPOINT_RE = re.compile(
-    r"[\s,]*(?:at\s+)?[\dxivl]+(?:\s*[–‐-]\s*[\dxivl]+)?$", re.I)
+    r"(?:(?<=\s)|(?<=,))\s*(?:at\s+)?(?!(?:1[6-9]|20)\d{2}$)"
+    r"[\dxivl]+(?:\s*[–‐-]\s*[\dxivl]+)?$", re.I)
+# A hyphen that ends a wrapped line ("exam- ple") is dropped; the dash of "Society
+# - The Secret" and the suspended hyphen of "Pre- and Post-Market" are the
+# title's own, and removing them left a title that the raw entry does not contain.
+_SOFT_HYPHEN_RE = re.compile(r"(?<=[a-z])- (?=(?!(?:and|or|to)\b)[a-z])")
 _COMPACT_JOURNAL_TUPLE_RE = re.compile(
     r"\b(?:Phys\.\s*Rev\.\s*[A-Z]|J\.\s*[A-Z][A-Za-z.]*|"
     r"FEMS\s+[A-Z][A-Za-z.]+)\s+\d{1,4},\s*\d{4,6}"
     r"(?:\s*[–—-]\s*\d{1,6})?\s*$", re.I)
 
 
+# "J. Biol. Chem. 294, 18": journal, volume and page with no title, once the words
+# are proved to be a journal. A number that reads as a year is left alone.
+_BARE_JOURNAL_TUPLE_RE = re.compile(
+    r"(?:[A-Z][A-Za-z&'.]*\s+){1,5}(?!(?:1[5-9]|20)\d\d\b)\d{1,4},\s*"
+    r"[A-Z]?\d{1,7}(?:\s*[–—-]\s*\d{1,7})?")
+
+
+# "Corporations, 12 J.L": a one-word title with its law review still attached.  It is
+# left to the closed article shape, which reads the word alone.
+_ONE_WORD_WITH_LAW_REVIEW_RE = re.compile(
+    r"(?!(?:Note|Comment|Essay|Case)\b)[A-Z][a-z]{3,},\s*\d{1,4}\s+[^,]*?(?:\bL\.|\bJ\.\s?L\b).*")
+
+
+# Author-then-title journal citations that are not Bluebook: the journal sits
+# AFTER the title as "<Journal> <volume>" and the year is parenthesised, either
+# after the page (APS: "Phys. Rev. 47, 777 (1935)") or between volume and page
+# (Elsevier numeric: "Cell 144 (2011) 646-674").  The tuple is the journal, not
+# part of the title, and the entry is an article, not a book.
+_LEADING_INITIAL_AUTHOR_RE = re.compile(
+    rf"(?:and\s+|&\s*)?[{UPPER}]\.(?:\s*-?\s*[{UPPER}]\.)*\s*"
+    rf"(?:(?:{any_of(word_list('name_particles', 'initials_first'))})\s+)*"
+    rf"[{UPPER}][{LETTER}'’-]+(?:\s+[{UPPER}][{LETTER}'’-]+)?"
+    rf"(?:,\s*(?:Jr|Sr)\.)?\s*,\s*|et\s+al\.?\s*,\s*")
+_APS_TAIL_RE = re.compile(
+    r"(?P<body>.+?),\s*(?P<journal>[A-Z][\w&']*\.(?:\s+[A-Za-z][\w&']*\.?){0,5})"
+    r"\s+\d{1,4}\s*,\s*[A-Z]?\d[\d–—-]*")
+_ELSEVIER_TAIL_RE = re.compile(
+    r"(?P<body>.+?),\s*(?P<journal>[A-Z][\w&'.]*(?:\s+[A-Za-z&'.]+){0,5}?)\s+\d{1,4}")
+_ELSEVIER_PAGES_RE = re.compile(
+    r"\)\s*,?\s*(?:pp?\.\s*)?[A-Za-z]?\d[\d–—-]*\s*\.?"
+    r"(?:\s+(?:https?://|doi:)\S+)?\s*\.?\s*")
+
+
+def _journal_tuple_body(rest: str, after_date: str) -> str | None:
+    """The title portion of ``rest`` when it ends in a journal volume tuple.
+
+    Leading initial-led authors that the Bluebook author block did not reach
+    ("D. Hanahan, R.A. Weinberg, Title, Cell 144") are dropped.  A tail that is
+    not provably a tuple leaves ``rest`` untouched (None).
+    """
+    rest = rest.strip()
+    tail = _APS_TAIL_RE.fullmatch(rest)
+    if tail is None and _ELSEVIER_PAGES_RE.fullmatch(after_date):
+        tail = _ELSEVIER_TAIL_RE.fullmatch(rest)
+    if tail is None:
+        return None
+    body = tail.group("body")
+    while True:
+        author = _LEADING_INITIAL_AUTHOR_RE.match(body)
+        if author is None:
+            break
+        body = body[author.end():]
+    return body
+
+
+def _holds_swallowed_byline(title: str) -> bool:
+    """Whether the single-author reading left co-authors in the title.
+
+    "First Author, Second Author, and Third Author. 2018. Title" and "... Third
+    Author. “Title”": what precedes the year or the quote is a list of names. A
+    phrase quoted inside a title is ordinary Bluebook and stays.
+    """
+    return any(
+        " and " in title[:stop.start()] and given_first_byline(title, stop.start()) is not None
+        for stop in re.finditer(r"[.,]\s+(?:“|(?:1[6-9]|20)\d{2}[a-z]?\.\s)", title)
+    )
+
+
 def date_anchored_title(text: str, *, _allow_comma_author_prefix: bool = False) -> str | None:
     """Title of a Bluebook citation anchored on a date rather than a reporter."""
+    return without_journal_as_title(
+        text, _name_before_the_date(text, _allow_comma_author_prefix=_allow_comma_author_prefix))
+
+
+def _name_before_the_date(text: str, *, _allow_comma_author_prefix: bool = False) -> str | None:
+    """The title printed before the date, or the journal of an entry without a title."""
     if _TREATY_OR_CASE_RE.search(text):
         return None
     anchor = _DATE_PAREN_RE.search(text)
@@ -246,22 +365,31 @@ def date_anchored_title(text: str, *, _allow_comma_author_prefix: bool = False) 
     if _VANCOUVER_AUTHOR_RE.search(authors.group(0)):
         return None
     rest = segment[authors.end():].strip()
+    tuple_text = rest.strip(" ,")
+    if (not anchor.group("edition") and _names_a_journal(tuple_text)
+            and _BARE_JOURNAL_TUPLE_RE.fullmatch(tuple_text.rstrip("."))):
+        return None
     # The outlet, when present, is the last comma-separated segment — but only
     # when it reads like one.  "N.Y. Times" is an outlet; the ", and Disease" of
     # "The Story of the Human Body: Evolution, Health, and Disease" is the tail
     # of a title, and stripping it truncated the title mid-list.
-    if "," in rest:
+    journal_body = _journal_tuple_body(rest, text[anchor.end():])
+    if journal_body is not None:
+        rest = journal_body
+    elif "," in rest:
         body, tail = rest[:rest.rfind(",")], rest[rest.rfind(",") + 1:].strip()
         if (tail[:1].isupper() and len(tail.split()) <= 6
                 and not re.search(r"\b(?:and|or)\b", tail, re.I)):
             rest = body
-    title = re.sub(r"\s+", " ", _TRAILING_PINPOINT_RE.sub("", rest)
-                   .replace("- ", "")).strip(" ,.")
+    title = re.sub(r"\s+", " ", _SOFT_HYPHEN_RE.sub("", _TRAILING_PINPOINT_RE.sub("", rest))
+                   ).strip(" ,.")
     # An unbalanced "(" or an editor's credit means the split landed inside the
     # publication block, not at the end of the title.
     if "(" in title or re.search(r"\bed\.\s*$|\bed\.,", title):
         return None
-    if _BARE_INITIAL_RE.search(title):
+    if _BARE_INITIAL_RE.search(title) or _holds_swallowed_byline(title):
+        return None
+    if _ONE_WORD_WITH_LAW_REVIEW_RE.fullmatch(title):
         return None
     if len(title.split()) < 2 or not title[:1].isupper():
         return None
@@ -332,6 +460,14 @@ _BOOK_SHAPED_DATE_CLASSIFICATION = {
     "indexability": "low",
 }
 
+# An entry that prints its journal and no title: "In press" after it is no publisher.
+_UNTITLED_JOURNAL_CLASSIFICATION = {
+    "source_type": "unknown",
+    "source_kind": "unknown",
+    "source_type_confidence": "low",
+    "indexability": "low",
+}
+
 # A bare date does not establish a book: Bluebook uses it for news, reports and
 # webpages too.  This stricter shape is the additional no-ISBN book route.  It
 # is intentionally closed: each part is citation-owned positional evidence,
@@ -341,9 +477,7 @@ _IDENTIFIER_OR_URL_RE = re.compile(
     re.I,
 )
 _ORGANISATION_AUTHOR_RE = re.compile(
-    r"\b(?:administration|agency|association|bank|centre|center|commission|"
-    r"committee|council|department|foundation|government|institute|"
-    r"ministry|office|organisation|organization|university)\b",
+    rf"\b(?:{any_of(word_list('author_words', 'organisation_words_in_legal_entries'))})\b",
     re.I,
 )
 _SECOND_BIBLIOGRAPHIC_UNIT_RE = re.compile(
@@ -390,7 +524,7 @@ def personal_book_route(entry: str) -> dict | None:
         return None
     if not anchor.group("edition") and pinpoint is None:
         return None
-    surname_tokens = re.findall(r"[A-Za-zÀ-ÿ][\w'’-]*", author_block)
+    surname_tokens = re.findall(rf"[{LETTER}][\w'’-]*", author_block)
     if not surname_tokens:
         return None
     # The first person's surname is the final token of the first comma-delimited
@@ -398,7 +532,7 @@ def personal_book_route(entry: str) -> dict | None:
     # supply metadata absent from the citation.
     first_person = re.split(r"\s*&\s*|,\s*and\s+|,\s*", author_block,
                             maxsplit=1)[0]
-    first_tokens = re.findall(r"[A-Za-zÀ-ÿ][\w'’-]*", first_person)
+    first_tokens = re.findall(rf"[{LETTER}][\w'’-]*", first_person)
     if len(first_tokens) < 2:
         return None
     return {"title": title, "first_author_surname": first_tokens[-1]}
@@ -425,8 +559,18 @@ def _read_anchor(entry: str) -> dict | None:
         return {"reader": NAME, "title": None, "anchor": instrument,
                 "classification": dict(_ANCHOR_CLASSIFICATION[instrument])}
     for anchor, extract in (("reporter", reporter_anchored_title),
-                            ("date", date_anchored_title)):
-        title = extract(entry)
+                            ("date", _name_before_the_date)):
+        if anchor == "reporter":
+            title, ambiguous_boundary = _reporter_title_reading(entry)
+            if ambiguous_boundary:
+                return {"reader": NAME, "title": None, "anchor": "reporter",
+                        "classification": dict(_ANCHOR_CLASSIFICATION["reporter"])}
+        else:
+            title = extract(entry)
+            if title and is_the_journal(entry, title):
+                # Claimed without a title, or the words after the date ("In press") would become it.
+                return {"reader": NAME, "title": None, "anchor": "date",
+                        "classification": dict(_UNTITLED_JOURNAL_CLASSIFICATION)}
         if title:
             record = {"reader": NAME, "title": title, "anchor": anchor}
             classification = _ANCHOR_CLASSIFICATION.get(anchor)
@@ -501,6 +645,12 @@ def parse_fields(entry: str) -> dict | None:
                     and re.fullmatch(r"(?:18|19|20)\d{2}", reporter.group("vol"))):
                 year_span = reporter.span("vol")
                 year_value = reporter.group("vol")
+    elif record.get("anchor") in ("treaty", "case"):
+        # The decision or instrument year is the closing parenthetical
+        # ("(1954)", "(5th Cir. 1954)"); an "Act of 1964" in the name is not.
+        closing = _CLOSING_YEAR_RE.search(entry)
+        if closing is not None:
+            year_span, year_value = closing.span("year"), closing.group("year")
     elif record.get("anchor") == "date":
         candidate = _DATE_PAREN_RE.search(entry)
         if candidate is not None:

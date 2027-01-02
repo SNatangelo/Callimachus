@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -332,6 +333,13 @@ def _pillow_vendor_fixture(tmp_path, monkeypatch, *, library_version="1.2.1", pl
         "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
         "size_bytes": 47058631,
     }
+    cryptography_source = {
+        "name": "cryptography", "historical_version": "50.0.1", "version": "51.0.1",
+        "filename": "cryptography-51.0.1.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/example/cryptography-51.0.1.tar.gz",
+        "sha256": "1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483",
+        "size_bytes": 909613,
+    }
     pin = {
         "upstream_commit": "293218ad059d994baf1777d882911bed6a49704a",
         "path": ".github/dependencies.json",
@@ -349,7 +357,7 @@ def _pillow_vendor_fixture(tmp_path, monkeypatch, *, library_version="1.2.1", pl
         "size_bytes": 646598,
     }
     source_manifest.write_text(json.dumps({
-        "schema_version": 1, "source_overrides": [brotli_source, pillow_source],
+        "schema_version": 1, "source_overrides": [brotli_source, pillow_source, cryptography_source],
         "pillow_brotli_pin": pin, "pillow_brotli_native_source": native_source,
     }), encoding="utf-8")
     site = tmp_path / "site-packages"
@@ -679,7 +687,7 @@ def test_source_revision_accepts_only_generated_cryptography_build_outputs(tmp_p
     output_root = root / "build" / "security-cryptography"
     generated_outputs = (
         "build-venv/pyvenv.cfg",
-        "wheelhouse/cryptography-50.0.1-cp313-abi3-macosx_14_4_x86_64.whl",
+        "wheelhouse/cryptography-51.0.1-cp313-abi3-macosx_14_4_x86_64.whl",
         "build-dependency-audit.json",
         "OpenSSL-LICENSE.txt",
         "cryptography-dependency-audit.json",
@@ -936,3 +944,77 @@ def test_frozen_manifest_rejects_external_symlink(tmp_path):
 
     with pytest.raises(audit.DependencyAuditError, match="unsafe link"):
         audit._manifest(distribution)
+
+
+def _run_audit_import_with_blocked_module(blocked, *, stub_pip):
+    # Block one import by name, optionally stub a minimal pip._vendor.packaging, then import the audit.
+    path = Path(__file__).resolve().parents[1] / "packaging/dependency_audit.py"
+    code = (
+        "import importlib.abc, importlib.util, sys, types\n"
+        "blocked = sys.argv[2]\n"
+        "class Block(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name == blocked or name.startswith(blocked + '.'):\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "if sys.argv[3] == 'stub':\n"
+        "    class Version(tuple):\n"
+        "        def __new__(cls, text):\n"
+        "            return super().__new__(cls, tuple(int(part) for part in text.split('.')))\n"
+        "    class InvalidVersion(ValueError):\n"
+        "        pass\n"
+        "    for name in ('pip', 'pip._vendor', 'pip._vendor.packaging', 'pip._vendor.packaging.version'):\n"
+        "        sys.modules[name] = types.ModuleType(name)\n"
+        "    stub = sys.modules['pip._vendor.packaging.version']\n"
+        "    stub.Version, stub.InvalidVersion = Version, InvalidVersion\n"
+        "    Version.__module__ = InvalidVersion.__module__ = 'pip._vendor.packaging.version'\n"
+        "spec = importlib.util.spec_from_file_location('audit_without_packaging', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(module.Version.__module__, module._version('26.3.1') > module._version('26.3'))\n"
+    )
+    return subprocess.run([sys.executable, "-I", "-c", code, str(path), blocked, "stub" if stub_pip else "real"],
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_audit_imports_in_a_fresh_venv_that_holds_only_the_verified_pip():
+    # The Store ONNX stage audits final-venv right after bootstrap_pip.py: only pip is installed there.
+    completed = _run_audit_import_with_blocked_module("packaging", stub_pip=True)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["pip._vendor.packaging.version", "True"]
+
+
+def test_audit_reraises_import_failures_other_than_a_missing_packaging_module():
+    # A missing submodule (or any other failure) must not silently switch to pip's vendored copy.
+    completed = _run_audit_import_with_blocked_module("packaging.version", stub_pip=True)
+    assert completed.returncode != 0
+    assert "ModuleNotFoundError" in completed.stderr
+    assert "packaging.version" in completed.stderr
+    source = (Path(__file__).resolve().parents[1] / "packaging/dependency_audit.py").read_text(encoding="utf-8")
+    assert "except ModuleNotFoundError as exc:" in source
+    assert 'if exc.name != "packaging":\n        raise' in source
+    assert "except ImportError:" not in source.split("AUDITOR_VERSION", 1)[0]
+
+
+@pytest.mark.parametrize("names", [("Brotli", "Pillow"), ("Brotli", "Pillow", "cryptography", "numpy")])
+def test_security_source_overrides_must_be_exactly_brotli_pillow_and_cryptography(tmp_path, monkeypatch, names):
+    audit, root, *_rest = _pillow_vendor_fixture(tmp_path, monkeypatch)
+    manifest = root / "packaging" / "store" / "native-recipes" / "security-source-inputs.json"
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    template = raw["source_overrides"][2]
+    rows = {row["name"]: row for row in raw["source_overrides"]}
+    rows["numpy"] = dict(template, name="numpy", filename="numpy-2.5.5.tar.gz",
+                         url="https://files.pythonhosted.org/packages/example/numpy-2.5.5.tar.gz")
+    raw["source_overrides"] = [rows[name] for name in names]
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(audit.DependencyAuditError, match="exactly Brotli, Pillow and cryptography"):
+        audit._source_security_inputs(root)
+
+
+def test_security_source_override_set_accepts_the_three_verified_rows(tmp_path, monkeypatch):
+    audit, root, *_rest = _pillow_vendor_fixture(tmp_path, monkeypatch)
+    brotli, pillow, *_ = audit._source_security_inputs(root)
+    assert (brotli["version"], pillow["version"]) == ("1.2.1", "13.0.0")
+    shipped = json.loads((Path(__file__).resolve().parents[1]
+                          / "packaging/store/native-recipes/security-source-inputs.json").read_text(encoding="utf-8"))
+    assert sorted(row["name"].lower() for row in shipped["source_overrides"]) == ["brotli", "cryptography", "pillow"]

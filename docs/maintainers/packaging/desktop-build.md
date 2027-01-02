@@ -1,5 +1,9 @@
 # Desktop packaging
 
+GitHub Actions builds the published desktop packages; the Microsoft Store package is
+built locally by the maintainer. [Release channels](release-channels.md) describes
+both procedures and how each one is updated.
+
 ## Mandatory dependency security gate
 
 Every desktop build audits the actual Python environment, including transitive
@@ -78,9 +82,11 @@ Before any pip network operation, run `python packaging/bootstrap_pip.py` with
 the interpreter that will perform the installation. It verifies the pinned pip
 wheel over normal HTTPS, checks its size and SHA-256, installs it offline, and
 confirms its vendored certificate bundle is current. Release constraints pin
-certifi 2026.10.19, pip 26.2.2, setuptools 84.1.0 and wheel 0.46.3. These
-application/build-tool updates do not require rebuilding the matching Qt/PySide
-cache; preserve the original native build receipts as historical records.
+certifi 2026.11.20, pip 26.3.1, setuptools 84.2.1, wheel 0.48.0 and NumPy 2.5.5
+(the Store also builds NumPy 2.5.5 from source). The macOS
+PySide requirements overlay, cryptography build constraints and the Store
+native recipes use the same setuptools and wheel pins; preserve the original
+native build receipts as historical records.
 On macOS, the bootstrap explicitly loads the OS-provided `/etc/ssl/cert.pem`:
 Python.org's `Install Certificates.command` creates the certifi trust link later
 and itself needs a secure pip connection. If that system CA file is missing or
@@ -141,14 +147,27 @@ Qt's virtual `itemAt` methods: that instrumentation can itself create stale
 wrappers during native layout removal.
 
 Create a dedicated environment with the qualified CPython, then install from
-the repository root:
+the repository root. `packaging/release-lock.txt` pins every runtime and build
+dependency, transitive ones included, with the sha256 of each published wheel,
+for all four release targets; pip refuses any file whose hash it does not list:
 
 ```sh
-python -m pip install --only-binary=:all: -r requirements.txt -r requirements-gui.txt -r requirements-ocr.txt -r requirements-rag.txt -c packaging/release-constraints.txt
-python -m pip install --only-binary=:all: pyinstaller==6.22.3 pytest -c packaging/release-constraints.txt
+python -m pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt
 python -m pip check
 python -m pip freeze --all
 ```
+
+The release workflow installs its verified Windows Pillow and Intel macOS
+cryptography wheels before this step; they already satisfy their pins and pip
+keeps them. After changing a requirements file or `release-constraints.txt`,
+regenerate the lock with uv from the repository root, using the command in the
+lock's header, and commit both files: `tests/test_release_lock.py` fails when
+they disagree. The isolated pip-audit tool that `packaging/dependency_audit.py`
+installs comes from its own lock, `packaging/audit-tool-lock.txt`, resolved for
+every Python that runs the audit (3.10 to 3.13); regenerate it the same way after
+changing `AUDITOR_VERSION` or `release-constraints.txt`. A tool venv is reused
+only when it records the SHA-256 of that same lock; any other venv, such as one
+left by an older build, is rebuilt empty before the install.
 
 On a Windows Store builder, use the retained native Python/CRT procedure under
 `packaging/store/native-recipes/` and the
@@ -192,7 +211,7 @@ stable, but does not guarantee prompt-free Keychain updates: the legacy Keychain
 also partitions self-signed clients by their changing code hash. Do not promise
 that a one-time grant survives every rebuild. Self-signing does not satisfy
 Gatekeeper or provide Apple notarization. Document the initial **System
-Settings â†’ Privacy & Security â†’ Open Anyway** approval for a downloaded,
+Settings → Privacy & Security → Open Anyway** approval for a downloaded,
 non-notarized build. Do not instruct users to disable Gatekeeper or give every
 application access to their Keychain. Only the build machine needs its local
 certificate approved for code signing; do not install private keys on user Macs.
@@ -206,14 +225,6 @@ to load the bundled Python/Qt libraries without an Apple Team ID. It does not
 change Keychain authorization or system-wide security policy. Native qualification
 must still execute the complete frozen smoke suite; ad-hoc success is insufficient.
 
-Resign only `Contents/Frameworks/playwright/driver/node` with
-`packaging/assets/macos-playwright-node.entitlements.plist` before the final root
-reseal. Hardened Node/V8 needs `allow-jit` and `allow-unsigned-executable-memory`;
-`allow-jit` alone failed the native JavaScript probe. Do not grant these exceptions
-to the main app or Qt. Node does not need the library-validation exception.
-The seventh smoke executes the actual bundled CLI JavaScript, not just
-`node --version`, so it detects V8 startup failures before distribution.
-
 For signed manual/tagged GitHub builds, configure the encrypted PKCS#12 identity
 in `CALLIMACHUS_MACOS_CERTIFICATE_BASE64`, its password in
 `CALLIMACHUS_MACOS_CERTIFICATE_PASSWORD`, and its fingerprint in
@@ -226,7 +237,7 @@ packaging. No private identity belongs in Git or a distributed app.
 Qualify upgrades with two separately launched frozen bundles whose binary/signature
 hashes differ and whose complete designated requirements match without `cdhash`.
 The existing package self-test has an opt-in synthetic Keychain fixture controlled
-by `CALLIMACHUS_PACKAGE_KEYCHAIN_PHASE=create|check|recover|delete` and a fresh UUID in
+by `CALLIMACHUS_PACKAGE_KEYCHAIN_PHASE=create|check|recover|gui|delete` and a fresh UUID in
 `CALLIMACHUS_PACKAGE_KEYCHAIN_ID`. It uses only `Callimachus.PackageSmoke`, never
 real Callimachus credential items. Run create in A, check with a cold process in
 A and B. If B needs authorization, `check` must fail promptly without UI;
@@ -260,6 +271,8 @@ Native tests require `CALLIMACHUS_RUN_NATIVE_KEYCHAIN_TESTS=1` and an explicitly
 selected owned keychain in `CALLIMACHUS_NATIVE_KEYCHAIN_PATH`. Test queries are pinned
 to that keychain without changing the system search list; fixture names are fixed to
 `Callimachus.PackageSmoke` and UUID profiles. No personal login items are accessed.
+The **native_macos_fixture** option of a manual **Desktop packages** run executes the
+fixture in a temporary keychain that is removed afterwards.
 
 For native SSH builds, unlock the dedicated build keychain in the same foreground
 security session that runs codesign/PyInstaller. Unlocking in a previous SSH session
@@ -269,95 +282,73 @@ write a private identity or password to logs, source manifests or app resources.
 
 ### macOS 14.4 binding preparation
 
-The release workflow prepares the macOS application runtime on its ephemeral
-GitHub-hosted runner with `packaging/prepare_macos_runtime.sh`. The helper is
-CI-only: it downloads the fixed-hash Python.org universal2 CPython 3.13.15
-installer, checks the package signature, installs it on that temporary runner,
-and audits the native interpreter and framework slices against the 14.4 minimum
-before creating a virtual environment under `RUNNER_TEMP`. Local Mac machines
-are never modified by this workflow helper. The runtime and framework remain
-subject to the 14.4 minimum checks in the binding builder and frozen-package
-smoke test. Each native package artifact includes the installer URL and hash,
-Python version, runner architecture, and inspected interpreter/framework minima.
+The official PySide 6.12 wheels alone did not qualify the Intel macOS 14.4 target:
+the affected binding binaries declared a newer minimum. Keep the application
+minimum at macOS 14.4 and use the audited source-built bindings on both native
+architectures. The unmodified `pyside-setup-everywhere-src-6.12.1.tar.xz` source
+archive has SHA-256:
 
-For a fresh native CI binding build, use
-`packaging/prepare_macos_bindings.sh` after installing the application
-dependencies. Set `BUILD_PYTHON` to the native CPython 3.10.11 executable on
-either architecture, and set `RUNTIME_PYTHON` to the verified application
-CPython 3.13.15 executable, then run:
+```text
+0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300
+```
+
+The release workflow prepares the application runtime on its ephemeral
+GitHub-hosted macOS runner with `packaging/macos/prepare_runtime.sh`. The CI-only
+helper downloads the fixed-hash Python.org universal2 CPython 3.13.15 installer,
+verifies its size and Python Software Foundation installer signature before
+installation, checks the interpreter and framework architecture/minimums, then
+creates the application environment under `RUNNER_TEMP`. It installs the
+`certifi` version pinned in `packaging/release-constraints.txt`; a separate
+workflow step confirms that standard-library HTTPS uses that CA bundle and
+successfully verifies a Python.org TLS connection. The helper records runtime
+provenance and does not modify a local Mac.
+
+After installing the application dependencies, the workflow uses
+`packaging/macos/prepare_bindings.sh` with native CPython 3.10.11 as a build-only
+interpreter and the verified CPython 3.13.15 application runtime. The helper
+rejects an unsupported architecture and checks that the build interpreter's
+`MACOSX_DEPLOYMENT_TARGET` is no newer than 14.4 before compiling. It uses pinned
+PySide source and tool inputs, builds the ten audited binding files for the
+runner architecture, and records their hashes. It verifies architecture,
+Mach-O deployment minimums, RPATHs and signatures; the official `QtPdf` and
+`QtPdfWidgets` binaries remain unchanged and their hashes are checked.
+
+The helper then imports the overlaid modules with application Python, opens a
+synthetic one-page PDF through `QPdfDocument` and `QPdfView`, and verifies that
+loaded Qt frameworks resolve from the application runtime. The workflow restores
+the application Python path and roots after setup-python installs the build-only
+interpreter. Each macOS platform artifact includes binding-build and runtime
+provenance JSON files with SHA-256 sidecars. The normal package tests, frozen
+smoke checks and final binary/signature audit remain required; a 14.4 binary
+minimum checked on a newer Mac is not a test on macOS 14.4 itself.
+
+For a fresh native binding build outside the workflow, set `BUILD_PYTHON` to a
+native CPython 3.10.11 executable and `RUNTIME_PYTHON` to the verified application
+CPython 3.13.15 executable, then run on macOS:
 
 ```sh
 BUILD_PYTHON="/path/to/python3.10" RUNTIME_PYTHON="/path/to/python3.13" \
-  bash packaging/prepare_macos_bindings.sh
+  bash packaging/macos/prepare_bindings.sh
 ```
 
-The helper selects the native `arm64` or `x86_64` host architecture, verifies
-pinned source/tool inputs, builds only the affected bindings, relocates a
-ten-file overlay, preserves the PDF binaries and records a provenance manifest.
-The resulting package still needs native runtime/import checks, the full
-frozen smoke suite and a final Mach-O/signature audit. Parameterizing the Intel
-recipe does not by itself qualify Apple Silicon or a new build. Preserve the
-actual architecture-specific outcomes with the release artifacts.
+Do not package the build-only Python, its sysconfig paths, or its temporary
+toolchain. Repeat the qualification when Qt, the compiler, source bindings, PDF
+bindings or application Python changes; do not silently reuse an old overlay.
 
-Installing the official 6.12 wheels alone did not qualify the Intel 14.4 target:
-the affected binding binaries declared a newer macOS minimum. Reuse the already
-audited 14.4-compatible environment when its versions and hashes still match.
-If rebuilding it, compile the affected bindings from the unmodified official
-`pyside-setup-everywhere-src-6.12.0.tar.xz` archive, SHA-256:
-
-```text
-099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751
-```
-
-The workflow uses an isolated CPython 3.10.11 environment for the stable ABI on
-both native architectures. The previously inspected Intel 3.10.22 runner
-Python declared a 15.7 deployment minimum, which makes PySide reject the
-requested 14.4 deployment target; the inspected Intel 3.10.11 Python declares
-12.7. The helper checks both the build interpreter's exact version and native
-architecture, and rejects its sysconfig deployment target if it exceeds 14.4.
-This Python is a build tool and is not shipped; the application runtime,
-overlay, and Qt frameworks retain their strict 14.4 checks. Stage a Qt 6.12.0 macOS SDK, static
-libclang with its headers/CMake configuration, CMake 3.22 or later and Ninja.
-Verify the SDK frameworks also meet 14.4. Set
-`LLVM_INSTALL_DIR`, `MACOS_SDK`, `QTPATHS_BIN`, and `CMAKE_BIN` to these staged
-tools, then build from the extracted source directory:
-
-```sh
-export MACOSX_DEPLOYMENT_TARGET=14.4
-python setup.py install \
-  --qtpaths="$QTPATHS_BIN" --cmake="$CMAKE_BIN" --ignore-git \
-  --qt-conf-prefix='"Qt"' --rpath=@loader_path/Qt/lib \
-  --skip-docs --no-qt-tools --verbose-build --parallel=2 \
-  --module-subset=Core,Gui,Widgets,Network,DBus,Svg,Test \
-  --limited-api=yes --macos-arch=x86_64 \
-  --macos-sysroot="$MACOS_SDK" --macos-deployment-target=14.4
-```
-
-For an incremental rebuild of that same verified build directory, add
-`--reuse-build`; omit it for a fresh build. Preserve the quotes around `Qt` in
-`--qt-conf-prefix`. Keep build-only Python/sysconfig paths out of the application
-runtime. This Intel recipe does not qualify a new Apple Silicon binding build.
-
-Stage copies of the seven rebuilt Qt bindings, `libpyside6`, the Shiboken module
-and `libshiboken6` as a ten-file overlay. Record their SHA-256 digests. Preserve
-the qualified `QtPdf`/`QtPdfWidgets` bindings and verify their hashes did not
-change. On the staged copies, remove SDK/build-directory RPATHs and use
-`@loader_path`; PySide bindings additionally use
-`@loader_path/../shiboken6` and `@loader_path/Qt/lib`. Re-sign those copies ad hoc.
-Never patch a higher Mach-O deployment target downward to claim compatibility.
-
-Before replacing the corresponding files in the fresh application environment:
-
-- Check architecture and `LC_BUILD_VERSION`/`LC_VERSION_MIN_MACOSX` for every
-  overlay file with `lipo` and `otool`/`vtool`; every minimum must be at most 14.4.
-- Verify the overlay hashes and the unchanged PDF hashes.
-- Import Qt/PySide and open a synthetic PDF with the **application's Python
-  3.13.15**, including `QPdfView`.
-- Check the actual loaded Qt frameworks resolve inside that environment's
-  `PySide6/Qt/lib`, without an SDK `DYLD_FRAMEWORK_PATH` override.
-
-Repeat this qualification whenever Qt, the compiler, source bindings, PDF
-bindings or application Python change; do not silently reuse an old overlay.
+The macOS build venvs install only from hash locks, transitive dependencies
+included: `packaging/macos/aqt-tool-lock.txt` (Qt SDK download and CMake/Ninja
+tools, application Python), `packaging/macos/pyside-build-lock.txt` (PySide
+source build, Python 3.10) and `packaging/macos/cryptography-build-lock.txt`
+(Intel cryptography source build). A distribution without a matching hash fails
+the install. Each lock's header holds the `uv pip compile` command that made it
+from the `.in` file beside it, resolved for macOS with `--python-platform`. The
+aqt and PySide locks resolve to the same pins and hashes on both architectures;
+the cryptography lock is for Intel only, the one architecture that builds it.
+The PySide lock is
+compiled from `packaging/macos/pyside-build-requirements.txt`, a byte-for-byte
+copy of the requirements overlay, and `prepare_bindings.sh` stops if the overlay
+it renders differs from that copy. `tests/test_macos_build_locks.py` fails when a
+lock disagrees with its inputs, the release constraints or the pinned tools.
 
 ### Tests, freeze and artifact checks
 
@@ -372,6 +363,9 @@ the relevant desktop GUI owners. Run GUI owners in fresh processes. Use
 synthetic PDF/DOCX inputs and private settings/data directories. A native crash
 or a memory-guard interruption is a failed qualification, even when other tests
 or frozen smoke checks pass. Record skipped tests and unavailable native hosts.
+On Windows, the GUI smoke removes its private browser-capture queue, so each
+SQLite transaction connection must close at context exit to keep that cleanup
+from leaving `queue.sqlite3` locked.
 
 When a GUI owner exceeds a local process memory cap, retain the cap notification
 and process identity before classifying a native abort. Collect the complete
@@ -388,17 +382,38 @@ python packaging/archive_desktop.py linux-x64
 ```
 
 Use `windows-x64`, `macos-x64` or `macos-arm64` instead of `linux-x64` for the
-corresponding native build. The smoke suite must pass all seven checks: Qt startup,
+corresponding native build. On macOS the last command creates a disk image
+(`.dmg`) whose window shows Callimachus, an arrow and the Applications folder. Its
+background and Finder layout are in `packaging/macos/disk-image`. The layout
+stores the volume name `Callimachus`, the item names and the background path, so
+changing any of them means saving the layout again with Finder. The smoke suite must pass all seven checks: Qt startup,
 packaged self-test including Library PDF/DOCX import/review/save/reopen, CLI help,
-OCR help, synthetic PDF parse, image-only PDF OCR, and execution of the bundled
-Playwright JavaScript driver with `--version` (without opening a browser). Preserve the fail-closed
+OCR help, an answer from the Chrome native messaging host, synthetic PDF parse, and image-only PDF OCR. Preserve the fail-closed
 license/source-inventory checks.
+
+`build_desktop.py` also builds a separate console-mode `CallimachusBrowserHost`
+from `packaging/browser_native_host.py`. Chrome native messaging requires the
+host to use standard input and output, so it must stay separate from the
+windowed desktop executable. The build places it beside the desktop executable
+(`Contents/MacOS` in the macOS bundle), where both use the same libraries. The
+build stops if the host needs a file the desktop does not ship. In source mode, the desktop creates a platform launcher for the same
+entry point.
+
+The desktop's **Install extension** action writes the Chrome native-host manifest
+and registers it under the current user's Chrome Native Messaging registry key
+on Windows. macOS and Linux use Chrome's Native Messaging Hosts directory. It
+then requests installation of the Chrome Web Store extension and opens its
+listing, where the operator can choose **Add to Chrome**. A packaged build
+accepts only the Web Store extension; a source checkout also accepts the
+unpacked extension in `extensions/callimachus`.
 
 The existing `--package-self-test` also exercises historical HTML export with
 synthetic sealed reports and absent or corrupt run databases. It checks History
 discovery, SHA checksum versus authenticated HMAC labels, preserved decisions,
 redaction and manifest integrity, and rejection of tampered or unauthenticatable
-reports on the strict path. The same probe also calls the human Desktop adapter
+reports on the strict path. Its synthetic report uses the current human-report
+projection schema (version 2); the production redaction gate remains strict.
+The same probe also calls the human Desktop adapter
 without a signing key, checking its unverified-signature notice and manifest while
 preserving redaction and decisions. This permission is confined to historical
 artifact-only export; live run and default CLI integrity gates remain strict.
@@ -418,7 +433,8 @@ and the shared phase rail remains alive. This initializes `core/gui/shell/`,
 `core/gui/settings/` and the assisted-Fetch view, including lazy imports. All data callbacks are synthetic and every QSettings access is
 redirected to a temporary INI with fallbacks disabled; no user credentials or
 external service is involved. Temporary state is removed on success and failure.
-An initialization or Qt callback exception fails the self-test. The smoke runner
+Only current validated GUI preferences are seeded into the probe settings. An
+initialization or Qt callback exception fails the self-test. The smoke runner
 also requires the `GUI shell/settings probe passed` marker, so an older executable
 cannot qualify by returning zero without running the probe. The ordinary
 `--qt-probe` remains lightweight; no new public CLI command is added.
@@ -426,8 +442,8 @@ cannot qualify by returning zero without running the probe. The ordinary
 Run the corresponding source regressions before freezing, then run the existing
 smoke suite against each newly built native distribution. Source/offscreen test
 success is not evidence that an earlier executable contains the reorganized
-modules. Do not bypass a platform runtime/license gate or resume a paused MSIX
-build merely to obtain this qualification.
+modules. Do not bypass a platform runtime/license gate merely to obtain this
+qualification.
 
 Every frozen smoke child process receives empty values for the secret settings
 declared by `.env.example`, and the signing-key file override is removed. This
@@ -444,7 +460,7 @@ dependencies against the glibc 2.35 baseline; passing on a newer WSL distributio
 alone is insufficient. Before distribution, also run:
 
 ```sh
-python packaging/collect_ubuntu_sources.py
+python packaging/linux/collect_ubuntu_sources.py
 ```
 
 For macOS, verify `LSMinimumSystemVersion=14.4`, every final Mach-O minimum and
@@ -452,6 +468,23 @@ architecture, and absence of absolute non-system library dependencies/RPATHs.
 Run `codesign --verify --deep --strict` on the final `.app` after all changes.
 An ad-hoc signature is not Developer ID signing or notarization, and checking
 binary minimums on a newer Mac is not a test on macOS 14.4 itself.
+
+### OpenSSL in source-built cryptography
+
+The official Windows cryptography 51.0.1 wheel statically includes OpenSSL
+4.1.1, which fixes the OpenSSL advisory of 1 December 2026. Source builds must
+not ship an older, affected branch. The Intel macOS build in
+`packaging/macos/prepare_cryptography.py` uses OpenSSL 3.5.10
+(SHA-256 `809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03`).
+The Store recipe replaces its historical OpenSSL 4.0.2 archive with the
+`openssl_native_source` override in `security-source-inputs.json`, OpenSSL
+4.1.1 (SHA-256 `cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62`).
+That static build serves cryptography. CPython 3.13.15 does not link against
+OpenSSL 4: its `_ssl` uses `SSLv3_method`, `TLSv1_method`, `TLSv1_1_method` and
+`TLSv1_2_method`, which OpenSSL 4 removed. The Store CPython therefore links a
+second static build, OpenSSL 3.5.10 from the same pin as the Intel macOS build
+(`openssl_cpython_source` in `security-source-inputs.json`).
+Both hashes match those published by OpenSSL and were recomputed on download.
 
 ### Qt 6.12 Store-native build
 
@@ -476,12 +509,16 @@ used. Verify PDF and PDF Widgets, the PDF image plugin, wheel metadata and ABI,
 and the final frozen imports before packaging. The Windows target macros are
 not proof of Windows 10 1809 compatibility; test that baseline separately.
 Do not mix old Qt wheels or unverified binaries into the new prefix.
+`rebuild-native.ps1` runs these stages for its Qt and PySide steps, adds a
+`wheel-pyside` stage that packages the verified build, and installs the
+resulting PySide6 and shiboken6 6.12.1 wheels. They include Qt PDF, so the
+Store inventory has no separate Essentials, Addons, Pdf or WebEngine wheels.
 
 The source-built CPython must expose its matching Windows `pyconfig.h` in the
 public include directory before configuring Shiboken. For a GIL-enabled Windows
 build, verify the CPython build procedure and source hash before staging its
 matching generated header; never substitute headers from another interpreter.
-For a monolithic PySide subset, the candidate recipe contains a hash-verified
+For a monolithic PySide subset, the recipe contains a hash-verified
 Windows packaging correction for a missing Designer plugin only when Designer
 is explicitly excluded from the requested subset. It does not fabricate the
 plugin or waive checks for required bindings, Qt DLLs, PDF plugins, or wheel
@@ -496,12 +533,12 @@ Invoke the recipe once per stage, under the external guard, in this order:
 `--pyside`, `--build` and `--prefix` paths. Use short, private source/build
 paths, preserve source checksums and stage logs, and stop if a configure
 summary disables a required module. For this subset, produce the upstream
-monolithic `PySide6==6.12.0` and `shiboken6==6.12.0` wheels with
+monolithic `PySide6==6.12.1` and `shiboken6==6.12.1` wheels with
 `setup.py bdist_wheel --reuse-build`, retaining the verified build flags,
 module subset and explicit tool/prefix paths. Inspect the actual compatible
 wheel tags, metadata and Qt DLL hashes before installation. PDF/PDF Widgets
 must be present as real bindings; the optional official split-wheel constraint
-`PySide6_Pdf==6.12.0.140` does not require inventing split metadata for the
+`PySide6_Pdf==6.12.1.140` does not require inventing split metadata for the
 monolithic wheel. Do not install the generator into the application runtime or
 emit empty Essentials/Addons/WebEngine distributions. The development tool
 copy can be disabled with `--no-qt-tools`; required runtime plugins remain
@@ -528,8 +565,8 @@ just to make the private build inputs visible.
 With NSIS **3.10** on `PATH`, generate and test the standalone installer:
 
 ```sh
-python packaging/build_windows_installer.py
-python packaging/smoke_windows_installer.py
+python packaging/windows/build_installer.py
+python packaging/windows/smoke_installer.py
 ```
 
 Its OS gate must reject unsupported Windows before staging the VC-runtime
@@ -542,7 +579,7 @@ Create the MSIX with the reserved Store identity, publisher/display name, the
 qualified x64 Microsoft VCLibs APPX and MakeAppx/MakePri from the selected Windows SDK:
 
 ```sh
-python packaging/build_msix.py --identity-name "$IDENTITY_NAME" --publisher "$PUBLISHER" --publisher-display-name "$PUBLISHER_DISPLAY_NAME" --version 2.0.1.0 --framework-appx "$VCLIBS_APPX" --makeappx "$MAKEAPPX"
+python packaging/windows/build_msix.py --identity-name "$IDENTITY_NAME" --publisher "$PUBLISHER" --publisher-display-name "$PUBLISHER_DISPLAY_NAME" --version 3.0.0.0 --framework-appx "$VCLIBS_APPX" --makeappx "$MAKEAPPX"
 ```
 
 The builder selects MakePri beside MakeAppx, then on PATH; use `--makepri` to
@@ -601,6 +638,6 @@ Replace both the application and its archive at every known test-package
 location. Updating a `.app` while leaving an older TAR beside it allows the old
 application to be restored accidentally. Match each copied archive's SHA-256 to
 the qualified artifact and inspect the embedded build revision before handing
-it to the tester; the shared display version `2.0.1` does not distinguish builds.
+it to the tester; the shared display version `3.0.0` does not distinguish builds.
 Keep the deployment receipt with the new qualification evidence and preserve
 settings, credentials, runs and test papers outside application replacement.

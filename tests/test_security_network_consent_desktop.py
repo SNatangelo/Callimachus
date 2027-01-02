@@ -22,7 +22,9 @@ class DesktopNetworkConsentTests(unittest.TestCase):
     def setUp(self):
         self.wire=SimpleNamespace(CONTROL_ENV="CALLIMACHUS_NETWORK_CONSENT_KEY",cancel_pending=mock.Mock(),handle_control_line=mock.Mock(),configure=mock.Mock())
         transport=ModuleType("core.fetch.transport");transport.network_consent=self.wire
-        self.patch=mock.patch.dict("sys.modules",{"core.fetch.transport":transport})
+        # aa4078eb: the control reader also opens the source-correction inbox.
+        corrections=ModuleType("core.app.source_corrections.control");corrections.SourceCorrectionInbox=mock.Mock()
+        self.patch=mock.patch.dict("sys.modules",{"core.fetch.transport":transport,"core.app.source_corrections.control":corrections})
         self.patch.start();self.addCleanup(self.patch.stop)
         self.scope=load_driver()
 

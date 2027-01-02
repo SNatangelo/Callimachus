@@ -12,7 +12,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from ._issue_common import coordinate, target_status, text_key
+from ._issue_common import coordinate, supports_numbered_issue, target_status, text_key
 
 
 ISSUE_ATTESTATION = {
@@ -94,13 +94,7 @@ def _year(value: object) -> int | None:
 
 
 def supports_issue_attestation(ref: dict) -> bool:
-    source_kind = ref.get("source_kind") or ref.get("source_type")
-    return bool(
-        source_kind in {"article_like", "article"}
-        and text_key(coordinate(ref, "container")) in _ALIASES
-        and str(coordinate(ref, "volume") or "").isdigit()
-        and str(coordinate(ref, "issue") or "").isdigit()
-    )
+    return supports_numbered_issue(ref, _ALIASES)
 
 
 def _parse(body: str, *, volume: str, issue: str) -> list[dict]:

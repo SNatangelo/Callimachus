@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 import re
 from urllib.parse import urljoin, urlsplit
 
-from ._issue_common import coordinate, target_status, text_key
+from ._issue_common import coordinate, supports_numbered_issue, target_status, text_key
 
 
 ISSUE_ATTESTATION = {
@@ -49,13 +49,7 @@ class _Archive(HTMLParser):
 
 
 def supports_issue_attestation(ref: dict) -> bool:
-    source_kind = ref.get("source_kind") or ref.get("source_type")
-    return bool(
-        source_kind in {"article_like", "article"}
-        and text_key(coordinate(ref, "container")) in _ALIASES
-        and str(coordinate(ref, "volume") or "").isdigit()
-        and str(coordinate(ref, "issue") or "").isdigit()
-    )
+    return supports_numbered_issue(ref, _ALIASES)
 
 
 def _issue_pdf_url(body: str, *, volume: str, issue: str) -> tuple[str, str | None]:
@@ -180,6 +174,11 @@ def attest_issue(ref: dict) -> dict:
         raise ValueError("UCEA issue PDF redirected outside its attested archive URL")
     year, pdf_sha, members = _pdf_members(pdf_body, volume=volume, issue=issue, pdf_url=pdf_url)
     target, order = target_status(ref, members)
+    if target == "absent":
+        # TOC lines may be rubric names ("President's Message", "Book Review"),
+        # so the member list is not a proven list of article titles: this view
+        # can identify a present target but can never prove absence.
+        target = "inconclusive"
     observations = [
         {"key": "publication_year", "value_type": "integer", "text_value": None, "integer_value": year},
         {"key": "document_page_count", "value_type": "integer", "text_value": None, "integer_value": max(int(m["locator"]) for m in members)},
@@ -190,8 +189,11 @@ def attest_issue(ref: dict) -> dict:
     return {
         "provider": ISSUE_ATTESTATION["provider"],
         "rule_version": ISSUE_ATTESTATION["rule_version"],
-        "status": "complete",
-        "reason": "official full-issue PDF has an exact issue header and a TOC spanning the document",
+        "status": "enumerated",
+        "reason": (
+            "official full-issue PDF has an exact issue header and a TOC spanning the document; "
+            "TOC entries may be section names rather than article titles, so absence is not proven"
+        ),
         "scope": "issue",
         "target_status": target,
         "target_member_order": order,
@@ -199,7 +201,7 @@ def attest_issue(ref: dict) -> dict:
         "cited_volume": volume,
         "cited_issue": issue,
         "journal_title": _JOURNAL,
-        "completeness_basis": "official_full_issue_pdf_bounded_by_toc",
+        "completeness_basis": "official_full_issue_pdf_toc_entries_may_be_section_names",
         "members": members,
         "sources": [
             {"role": "issue_archive", "url": _ARCHIVE_URL, "response_sha256": hashlib.sha256(archive_body.encode()).hexdigest()},

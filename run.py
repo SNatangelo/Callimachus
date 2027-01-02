@@ -138,6 +138,7 @@ _PIPELINE = "core.app.run"
 _MANDATORY_RUNTIME_DEPENDENCIES = {
     "certifi": "certifi",
     "Brotli": "brotli",
+    "lingua-language-detector": "lingua",
 }
 _PDF_BACKEND_MODULES = ("pymupdf", "fitz", "pdfminer")
 
@@ -221,6 +222,7 @@ def _project_venv_is_ready(
             stderr=subprocess.DEVNULL,
             timeout=10,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -564,6 +566,7 @@ _PACKAGE_SELF_TEST_RESOURCES = (
     "LICENSE",
     "DEPLOYMENT.md",
     "build-metadata.json",
+    "pdf-extraction-manifest.json",
     "THIRD-PARTY-NOTICES/index.json",
     "docs/README.md",
     "docs/reference/README.md",
@@ -601,14 +604,35 @@ _PACKAGE_SELF_TEST_RESOURCES = (
     "docs/user/it/08-troubleshooting.md",
     "docs/deployment/agent-guide.md",
     "docs/deployment/administrator-guide.md",
-    "docs/architecture/artifact-integrity.md",
     "core/parse/parsers.json",
     "core/parse/config/bibliography_headings.json",
+    "core/parse/config/latex_typed_citations.json",
+    "core/parse/config/author_words.json",
+    "core/parse/config/manuscript_words.json",
+    "core/parse/config/mla_words.json",
+    "core/parse/config/name_particles.json",
+    "core/parse/config/noyear_dates.json",
+    "core/parse/config/number_words.json",
+    "core/parse/config/reference_words.json",
+    "core/parse/config/section_headings.json",
+    "core/parse/config/sentence_breaks.json",
+    "core/parse/config/pubmed_entries.json",
+    "core/fetch/config/opening_identity.json",
+    "core/fetch/config/supplement_signs.json",
+    "core/report/config/private_parameters.json",
     "core/resolve/providers.json",
     "core/resolve/providers/publisher_routes.json",
     "core/resolve/providers/config/institutional_sources.json",
+    "core/resolve/providers/config/author_words.json",
+    "core/resolve/providers/config/curated_records.json",
+    "core/resolve/providers/config/title_words.json",
+    "core/resolve/providers/config/venue_words.json",
+    "core/resolve/providers/config/web_pages.json",
+    "core/resolve/providers/config/journal_places.json",
+    "core/resolve/providers/config/publisher_equivalences.json",
     "core/verify/claim_evidence/contracts/prompts/jury1.json",
     "core/verify/claim_evidence/contracts/prompts/jury2.json",
+    "core/verify/claim_evidence/contracts/prompts/secondhand_select.json",
     "core/gui/assets/locales/en.json",
     "core/gui/assets/locales/it.json",
     "core/report/human/assets/app.css",
@@ -901,7 +925,7 @@ def _probe_historical_export(state_root: Path) -> None:
         "explanation": "The cited source supports the claim.",
     }
     projection_value = {
-        "schema_version": 1,
+        "schema_version": 2,
         "execution": {"debug_mode": False, "debug_labels": []},
         "manuscript": {"title": "Historical artifact"},
         "overview": {},
@@ -1168,7 +1192,8 @@ def _probe_desktop_gui(state_root: Path) -> None:
         }):
             from PySide6 import QtCore, QtWidgets
             from core.gui.desktop import create_desktop_window, load_translations
-            from core.gui.settings import preferences, services, transfer
+            from core.app.settings import preferences
+            from core.gui.settings import services, transfer
             from core.gui.shell import chrome, navigation, resize, scroll
 
             app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -1208,7 +1233,7 @@ def _probe_desktop_gui(state_root: Path) -> None:
                 try:
                     values = preferences.validate_preferences(preferences.default_preferences())
                     settings = isolated_settings()
-                    for key in ("font_size", "dark_theme", "browser_cache_policy"):
+                    for key in ("font_size", "dark_theme"):
                         settings.setValue(key, values[key])
                     settings.sync()
                     window = create_desktop_window(
@@ -1238,8 +1263,17 @@ def _probe_desktop_gui(state_root: Path) -> None:
                             "window chrome initialized")
                     require(type(window._settings_edge_scrollbar).__module__ == scroll.__name__,
                             "edge scrollbar initialized")
-                    require(getattr(window.history_table, "_atlas_resize_filter", None) is not None
-                            or getattr(window.history_table, "_atlas_resize_installed", False),
+                    # The redesigned History table sizes itself (one stretching name
+                    # column, fixed others); the Library table keeps the resize filter.
+                    from core.gui.history.rows import COL_ACTION, COL_NAME
+                    history_header = window.history_table.horizontalHeader()
+                    require(history_header.sectionResizeMode(COL_NAME)
+                            == QtWidgets.QHeaderView.ResizeMode.Stretch
+                            and history_header.sectionResizeMode(COL_ACTION)
+                            == QtWidgets.QHeaderView.ResizeMode.Fixed,
+                            "history table resize initialized")
+                    require(getattr(window.cache_table, "_atlas_resize_filter", None) is not None
+                            or getattr(window.cache_table, "_atlas_resize_installed", False),
                             "table resize initialized")
                     require(resize.install_table_resize.__module__ == resize.__name__, "resize module")
                     window.settings_search.setText("contact")
@@ -1429,8 +1463,8 @@ def _probe_macos_keychain_update(phase: str) -> int:
         elif phase == "gui":
             _probe_macos_keychain_gui(values)
         else:
-            from core.app.settings import macos_vault
-            from core.app.settings.macos_keychain import read_item, delete_item
+            from core.app.settings.platforms.macos import vault as macos_vault
+            from core.infra.platforms.credentials.macos.keychain import read_item, delete_item
             backend = store._trusted_backend()
             account = macos_vault.account(store._profile_scope())
             raw, reference = read_item(store._SERVICE_NAME, account)
@@ -1439,7 +1473,7 @@ def _probe_macos_keychain_update(phase: str) -> int:
                     raise store.CredentialStoreError("Synthetic fixture identity did not match.")
                 delete_item(store._SERVICE_NAME, account, reference)
             for name, expected in values.items():
-                from core.app.settings.macos_keychain import delete_if_matches
+                from core.infra.platforms.credentials.macos.keychain import delete_if_matches
                 delete_if_matches(store._SERVICE_NAME, store._username(name), expected)
     except Exception:
         sys.stderr.write("Synthetic Keychain update probe failed; no user credentials were accessed.\n")
@@ -1480,6 +1514,14 @@ def _package_self_test() -> int:
         failures.append("third-party notice inventory")
 
     try:
+        # The runtime's own reading: a manifest it rejects silently means no cache.
+        from core.fetch.extraction.source_pdf import frozen_identity
+
+        frozen_identity()
+    except Exception:
+        failures.append("PDF extraction manifest")
+
+    try:
         state_root = user_data_root()
         state_root.mkdir(parents=True, exist_ok=True)
         probe = state_root / f".callimachus-self-test-{os.getpid()}"
@@ -1497,9 +1539,18 @@ def _package_self_test() -> int:
     if application_argv("--package-self-test") != expected_argv:
         failures.append("frozen executable argument handling")
 
+    try:
+        from core.app.settings.credentials import _trusted_backend
+
+        _trusted_backend()
+    except Exception:
+        failures.append("operating system credential backend initialization")
+
     for label, module_path in (
         ("desktop entry point", _COMMANDS["app"]),
         ("analysis pipeline", _PIPELINE),
+        ("web research step", "core.app.phases.web_research_auto"),
+        ("title-language runtime", "lingua"),
     ):
         try:
             importlib.import_module(module_path)
@@ -1549,6 +1600,7 @@ def _package_self_test() -> int:
                 "Packaged self-test passed. OCR dependencies and model assets were found; "
                 "Library PDF/DOCX round-trip passed; Historical report export probe passed; "
                 "GUI shell/settings probe passed; "
+                "Operating system credential backend initialization passed; "
                 "OCR inference was not exercised.\n"
             )
         except (OSError, ValueError):
@@ -1637,10 +1689,21 @@ def _load_frozen_environment() -> bool:
     return True
 
 
+def _moved_to_applications() -> bool:
+    """Offer the move before secrets are read; a failure never blocks startup."""
+    try:
+        from core.gui.application_move import offer_application_move
+        return offer_application_move()
+    except Exception:
+        return False
+
+
 def _main() -> int:
     argv = sys.argv[1:]
     desktop = not argv or (argv[0] == "app" and not {"-h", "--help"}.intersection(argv[1:]))
     if is_frozen() and sys.platform == "darwin" and desktop:
+        if argv in ([], ["app"]) and _moved_to_applications():
+            return 0
         from core.app.settings.credentials import _macos_desktop_secret_session
         with _macos_desktop_secret_session():
             return _main_impl()
@@ -1649,6 +1712,14 @@ def _main() -> int:
 
 def _main_impl() -> int:
     argv = sys.argv[1:]
+    if len(argv) == 2 and argv[0] == "--browser-library-save":
+        from core.app.browser_capture.library_writer import writer_main
+
+        return writer_main(argv[1])
+    if len(argv) == 2 and argv[0] == "--register-browser-library":
+        from core.app.browser_capture.library_writer import register_protected_profile
+
+        return register_protected_profile(argv[1])
     program = Path(sys.executable).name if is_frozen() else "run.py"
     if is_frozen():
         if sys.platform == "linux" and program == "Callimachus.bin":
@@ -1665,6 +1736,10 @@ def _main_impl() -> int:
         from core.app.providers.readiness import main as readiness_main
 
         return readiness_main()
+    if argv == ["--jury-startup-check"]:
+        from core.app.providers.readiness import startup_main
+
+        return startup_main()
     startup_secret_snapshot = None
     capture_startup_secrets = is_frozen() and (
         not argv

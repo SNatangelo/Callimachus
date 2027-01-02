@@ -4,6 +4,7 @@
 """Pure presentation model for the optional guided Fetch window."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -12,7 +13,32 @@ from string import Formatter
 from typing import Any, Mapping
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlparse
 
-from core.app.guided_fetch import source_display_title
+from core.app.guided_fetch import can_request_guided_fulltext, source_display_title
+
+from .sources.summary_text import cited_authors_text
+from .guided.detail_panel_texts import (
+    _acquisition_message,
+    _elevated_suspicion_guidance,
+    _fact_value,
+    _finding_evidence_rows,
+    _finding_message,
+    _no_action_guidance,
+    _rejected_answer_guidance,
+    _resolution_status_label,
+    _retracted_guidance,
+    _review_labels_notice,
+    _rows,
+    _source_identity_confirmation_label,
+    _tier_label,
+)
+from .guided.status_presentation import (
+    _concern_reason,
+    _mapping,
+    _no_text_presentation,
+    _review_presentation,
+    _risk_presentation,
+    _string_or_none,
+)
 
 
 _STATUS = {
@@ -24,6 +50,15 @@ _STATUS = {
         "label": "Abstract", "color": "yellow", "marker": "●",
         "tooltip": "An abstract was acquired; full text was not recorded.",
     },
+}
+_OVERVIEW_AVAILABILITY = {
+    "green": "fulltext",
+    "yellow": "abstract",
+    "blue": "guided_fetch_status_known_no_text",
+    "purple": "guided_fetch_overview_access_blocked",
+    "neutral": "guided_fetch_status_identity_uncertain",
+    "amber": "guided_fetch_overview_not_found",
+    "red": "guided_fetch_overview_refuted",
 }
 _DEFAULT_SEARCH_URL = "https://www.google.com/search?q={query}"
 _DEFAULT_SEARCH_QUERY = "{raw_entry}"
@@ -57,7 +92,14 @@ class SourceRow:
 class GuidedFetchViewModel:
     """Render audit-backed inventory data without mutating run state."""
 
-    def __init__(self, inventory: dict[str, Any], *, env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        inventory: dict[str, Any],
+        *,
+        env: dict[str, str] | None = None,
+        labels: Mapping[str, str] | None = None,
+    ):
+        self._labels = labels or {}
         references = inventory.get("references") if isinstance(inventory, dict) else None
         if not isinstance(references, list):
             raise ValueError("guided Fetch inventory requires references")
@@ -79,8 +121,34 @@ class GuidedFetchViewModel:
             allowed_fields=_SEARCH_FIELDS, required_fields=None, label="search query",
         )
 
-    def rows(self) -> list[SourceRow]:
-        return [self.row(ref_id) for ref_id in self._entries]
+    def rows(self, *, staged_tiers: Mapping[str, str] | None = None) -> list[SourceRow]:
+        staged_tiers = staged_tiers or {}
+        return [self.row(ref_id, staged_tier=staged_tiers.get(ref_id)) for ref_id in self._entries]
+
+    def overview(self, *, staged_tiers: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """Summarize recorded warnings and text availability across the whole run."""
+        rows = self.rows(staged_tiers=staged_tiers)
+        suspects = set()
+        warnings = set()
+        counts = Counter(row.status_color for row in rows)
+        for row in rows:
+            level = (row.bibliographic_concern or {}).get("level")
+            if row.suspected_fabricated or level == "high_fabrication_suspicion":
+                suspects.add(row.ref_id)
+            elif (
+                row.risk_label or row.review_label or row.status_color in {"amber", "red"}
+                or self.identity_review(row.ref_id) is not None
+            ):
+                warnings.add(row.ref_id)
+        return {
+            "total": len(rows),
+            "suspect_refs": frozenset(suspects),
+            "warning_refs": frozenset(warnings),
+            "availability": tuple(
+                (tone, label, counts[tone]) for tone, label in _OVERVIEW_AVAILABILITY.items()
+                if counts[tone]
+            ),
+        }
 
     def ocr_queue(self) -> list[dict[str, Any]]:
         """Return scans that still need OCR or can be retried after failure."""
@@ -115,11 +183,11 @@ class GuidedFetchViewModel:
             })
         return result
 
-    def row(self, ref_id: str) -> SourceRow:
+    def row(self, ref_id: str, *, staged_tier: str | None = None) -> SourceRow:
         entry = self.entry(ref_id)
         parsed = _mapping(entry.get("parsed"))
         fetch = _mapping(entry.get("fetch"))
-        tier = fetch.get("tier")
+        tier = staged_tier if staged_tier in _STATUS else fetch.get("tier")
         status = tier if tier in {"fulltext", "abstract"} else "none"
         resolve = _mapping(entry.get("resolve"))
         retracted = resolve.get("retracted") is True
@@ -129,16 +197,23 @@ class GuidedFetchViewModel:
             item for item in entry.get("bibliographic_review_labels") or []
             if isinstance(item, dict)
         )
+        text = self._labels
         risk_label, risk_tooltip = _risk_presentation(
             concern, bool(suspicion.get("suspected")),
             _string_or_none(suspicion.get("reason")),
-            retracted=retracted,
+            retracted=retracted, labels=text,
         )
-        review_label, review_tooltip = _review_presentation(review_labels)
+        review_label, review_tooltip = _review_presentation(review_labels, text)
         style = (
-            _STATUS[status]
+            {
+                **_STATUS[status],
+                "label": text.get(status, _STATUS[status]["label"]),
+                "tooltip": text.get(
+                    f"guided_fetch_status_{status}_tooltip", _STATUS[status]["tooltip"]
+                ),
+            }
             if status != "none"
-            else _no_text_presentation(entry, fetch, concern, review_labels)
+            else _no_text_presentation(entry, fetch, concern, review_labels, text)
         )
         ref_number = _int_or_none(entry.get("ref_number"))
         title = source_display_title(
@@ -149,11 +224,17 @@ class GuidedFetchViewModel:
             parsed.get("raw_entry") or parsed.get("normalized_raw_entry")
         )
         title_tooltip = (
-            "Title recorded in the citation."
+            text.get("guided_fetch_title_tooltip_recorded", "Title recorded in the citation.")
             if parsed_title and title == parsed_title.strip()
-            else "Full citation shown because no displayable title was recorded."
+            else text.get(
+                "guided_fetch_title_tooltip_citation",
+                "Full citation shown because no displayable title was recorded.",
+            )
             if raw_entry and title == raw_entry.strip()
-            else "No title or original citation was recorded. Add citation details to identify this source."
+            else text.get(
+                "guided_fetch_title_tooltip_missing",
+                "No title or original citation was recorded. Add citation details to identify this source.",
+            )
         )
         return SourceRow(
             ref_id=ref_id,
@@ -218,7 +299,10 @@ class GuidedFetchViewModel:
         parsed = raw["Parsed"]
         resolved = raw["Resolved"]
         acquired = raw["Acquired"]
-        fetch = _mapping(self.entry(ref_id).get("fetch"))
+        entry = self.entry(ref_id)
+        fetch = _mapping(entry.get("fetch"))
+        concern = _mapping_or_none(entry.get("bibliographic_concern"))
+        suspicion = _mapping(entry.get("fabrication_suspicion"))
         identifier = _mapping(resolved.get("resolved_identifier"))
         pending = acquired["pending_tasks"]
         sources = acquired["sources"]
@@ -239,72 +323,113 @@ class GuidedFetchViewModel:
             )
         elif preview_kind == "guided_source_staged":
             preview_heading = labels.get(
-                "guided_fetch_staged_source_heading", "Queued source"
+                "guided_fetch_staged_source_heading", "Source received"
             )
             preview_message = labels.get(
                 "guided_fetch_staged_source_message",
-                "This provided file is queued pending Fetch checks; it has not been admitted as evidence.",
+                "Select Continue to run the Fetch checks for this file.",
             )
             preview_status = labels.get(
                 "guided_fetch_staged_source_status",
-                "Provided source is queued pending Fetch checks and is not admitted for verification.",
+                "Select Continue to apply this source to the analysis.",
             )
         else:
-            preview_heading = "Source preview"
-            preview_message = "A text preview is shown below when an acquired source is available."
+            preview_heading = labels.get(
+                "guided_fetch_preview_headline", "Source preview"
+            )
+            preview_message = labels.get(
+                "guided_fetch_preview_message",
+                "A text preview is shown below when an acquired source is available.",
+            )
             preview_status = None
         return {
             "Parsed": _detail_panel(
-                "Citation received",
-                "These are the bibliographic details Callimachus received for this reference.",
+                labels.get("guided_fetch_parsed_headline", "Citation received"),
+                labels.get(
+                    "guided_fetch_parsed_message",
+                    "These are the bibliographic details Callimachus received for this reference.",
+                ),
                 _rows((
-                    ("Authors", "; ".join(parsed.get("authors") or [])),
-                    ("Title", parsed.get("title")), ("Journal", parsed.get("journal")),
-                    ("Volume", parsed.get("volume")), ("Issue", parsed.get("issue")),
-                    ("Pages", parsed.get("pages")), ("DOI", parsed.get("doi")),
-                    ("Publication year", parsed.get("year")), ("PMID", parsed.get("pmid")),
-                    ("ISBN", parsed.get("isbn")), ("Source link", parsed.get("url")),
-                )), raw["Parsed"],
+                    (
+                        labels.get("guided_fetch_row_citation_as_received", "Citation as received"),
+                        _citation_as_received(parsed),
+                    ),
+                    (labels.get("guided_fetch_row_authors", "Authors"),
+                     cited_authors_text(parsed, "; ".join(parsed.get("authors") or []))),
+                    (labels.get("guided_fetch_row_title", "Title"), parsed.get("title")),
+                    (labels.get("guided_fetch_row_journal", "Journal"), parsed.get("journal")),
+                    (labels.get("guided_fetch_row_volume", "Volume"), parsed.get("volume")),
+                    (labels.get("guided_fetch_row_issue", "Issue"), parsed.get("issue")),
+                    (labels.get("guided_fetch_row_pages", "Pages"), parsed.get("pages")),
+                    ("DOI", parsed.get("doi")),
+                    (labels.get("guided_fetch_row_year", "Publication year"), parsed.get("year")),
+                    ("PMID", parsed.get("pmid")),
+                    ("ISBN", parsed.get("isbn")),
+                ), labels=labels), raw["Parsed"],
             ),
             "Resolved": _detail_panel(
-                "Bibliographic lookup",
-                _resolved_message(resolved),
+                labels.get("guided_fetch_resolved_headline", "Bibliographic lookup"),
+                _finding_message(
+                    resolved, concern, suspicion,
+                    labels=labels,
+                ),
                 _rows((
-                    ("Lookup result", _resolution_status_label(resolved.get("status"))),
-                    ("Lookup route", resolved.get("via")),
-                    ("Resolved identifier", _identifier_text(identifier)),
-                    ("Matched title", resolved.get("matched_title")),
-                    ("Resolved link", resolved.get("url")),
-                    ("Full-text links recorded", len(resolved.get("fulltext_links") or [])),
-                    ("Search attempts recorded", len(resolved.get("attempts") or [])),
-                    ("Recorded explanation", resolved.get("reason")),
-                )), raw["Resolved"],
+                    (labels.get("guided_fetch_row_lookup_result", "Lookup result"),
+                     _resolution_status_label(resolved.get("status"), labels=labels)),
+                    (labels.get("guided_fetch_row_lookup_route", "Lookup route"),
+                     resolved.get("via")),
+                    (labels.get("guided_fetch_identity_resolved_identifier", "Resolved identifier"),
+                     _identifier_text(identifier)),
+                    (labels.get("guided_fetch_row_matched_title", "Matched title"),
+                     resolved.get("matched_title")),
+                    (labels.get("guided_fetch_row_resolved_link", "Resolved link"),
+                     resolved.get("url")),
+                    (labels.get("guided_fetch_row_fulltext_links", "Full-text links recorded"),
+                     len(resolved.get("fulltext_links") or [])),
+                    (labels.get("guided_fetch_row_search_attempts", "Search attempts recorded"),
+                     len(resolved.get("attempts") or [])),
+                    (labels.get("guided_fetch_row_recorded_explanation", "Recorded explanation"),
+                     resolved.get("reason")),
+                ), labels=labels), raw["Resolved"],
+                evidence_rows=_finding_evidence_rows(
+                    entry, concern, suspicion, labels=labels,
+                ),
             ),
             "Acquired": _detail_panel(
-                "Source acquisition",
-                _acquisition_message(fetch, pending),
+                labels.get("guided_fetch_acquired_headline", "Source acquisition"),
+                _acquisition_message(fetch, pending, labels=labels),
                 _rows((
-                    ("Available text", _tier_label(acquired.get("tier"))),
-                    ("Sources recorded", len(sources)),
-                    ("Fetch attempts recorded", len(attempts)),
-                    ("Pending actions", len(pending)),
-                    ("Best source", _source_label(acquired.get("best_source"))),
+                    (labels.get("guided_fetch_row_available_text", "Available text"),
+                     _tier_label(acquired.get("tier"), labels=labels)),
+                    (labels.get("guided_fetch_row_sources_recorded", "Sources recorded"),
+                     len(sources)),
+                    (labels.get("guided_fetch_row_fetch_attempts", "Fetch attempts recorded"),
+                     len(attempts)),
+                    (labels.get("guided_fetch_row_pending_actions", "Pending actions"),
+                     len(pending)),
+                    (labels.get("guided_fetch_row_best_source", "Best source"),
+                     _source_label(acquired.get("best_source"))),
                     (
-                        "Identity confirmation",
-                        _source_identity_confirmation_label(acquired.get("best_source")),
+                        labels.get(
+                            "guided_fetch_row_identity_confirmation", "Identity confirmation"
+                        ),
+                        _source_identity_confirmation_label(
+                            acquired.get("best_source"), labels=labels,
+                        ),
                     ),
-                )), raw["Acquired"],
+                ), labels=labels), raw["Acquired"],
             ),
             "Preview": _detail_panel(
                 preview_heading,
                 preview_message,
                 _rows((
                     (
-                        "Preview status",
+                        labels.get("guided_fetch_row_preview_status", "Preview status"),
                         preview_status,
                     ),
-                    ("Preview file", raw["Preview"].get("path")),
-                )),
+                    (labels.get("guided_fetch_row_preview_file", "Preview file"),
+                     raw["Preview"].get("path")),
+                ), labels=labels),
                 raw["Preview"],
             ),
         }
@@ -315,6 +440,23 @@ class GuidedFetchViewModel:
         return any(
             isinstance(task, dict) and task.get("task_kind") in {"fetch", "browser_challenge"}
             for task in fetch.get("pending_tasks") or []
+        )
+
+    def can_request_fulltext(
+        self, ref_id: str, *, replace_existing: bool = False,
+        allow_flagged_no_text: bool = False,
+    ) -> bool:
+        """Return whether the paused run can request a new source for this entry."""
+        return can_request_guided_fulltext(
+            self.inventory, self.entry(ref_id), replace_existing=replace_existing,
+            allow_flagged_no_text=allow_flagged_no_text,
+        )
+
+    def flagged_no_text_request_available(self, ref_id: str) -> bool:
+        """Identify the explicit-only request path for a flagged reference without text."""
+        return (
+            self.can_request_fulltext(ref_id, allow_flagged_no_text=True)
+            and not self.can_request_fulltext(ref_id)
         )
 
     def identity_review(self, ref_id: str) -> dict[str, Any] | None:
@@ -375,7 +517,9 @@ class GuidedFetchViewModel:
             for ref_id in self._entries
         )
 
-    def rejected_source_guidance(self, ref_id: str) -> str | None:
+    def rejected_source_guidance(
+        self, ref_id: str, *, labels: Mapping[str, str] | None = None
+    ) -> str | None:
         """Explain a reopened Fetch answer without exposing its raw traceback."""
         fetch = _mapping(self.entry(ref_id).get("fetch"))
         for task in fetch.get("pending_tasks") or []:
@@ -384,22 +528,7 @@ class GuidedFetchViewModel:
             error = _mapping(task.get("last_error"))
             if error.get("stage") not in {"fetch_answer_ingest", "browser_challenge_ingest"}:
                 continue
-            message = str(error.get("message") or "").casefold()
-            if "challenge_or_login_page" in message:
-                reason = "The previous capture was a login or browser-challenge page."
-            elif "identity_mismatch" in message:
-                reason = "The previous file conflicted with the cited work's identity."
-            elif "insufficient_identity" in message:
-                reason = "The previous file did not establish full text for the cited work."
-            elif "unreadable" in message:
-                reason = "The previous file could not be admitted as readable full text."
-            else:
-                reason = "The previous source answer was rejected."
-            return (
-                f"{reason} Choose another file, use Abstract only for an authentic abstract, "
-                "or leave this source unresolved and select Proceed / skip remaining. "
-                "The rejected answer remains in the audit history."
-            )
+            return _rejected_answer_guidance(error.get("message"), labels=labels or {})
         return None
 
     def browser_compatibility_notice(
@@ -428,8 +557,8 @@ class GuidedFetchViewModel:
                 if challenged or recorded_cloudflare:
                     return (labels or {}).get("guided_fetch_cloudflare_notice") or (
                         "Automatic retrieval encountered a Cloudflare challenge for this "
-                        "source. The assisted browser may not complete it; use the system "
-                        "browser instead, then provide the acquired file in Callimachus."
+                        "source. Open the source in your browser, then use the browser "
+                        "extension to capture an acquired file or provide a local copy."
                     )
         return None
 
@@ -440,40 +569,59 @@ class GuidedFetchViewModel:
         labels = labels or {}
         row = self.row(ref_id)
         if row.retracted:
-            return (
-                "This cited work is recorded as retracted. Capture only the exact cited work "
-                "if needed for the audit; do not substitute another source. The retraction "
-                "will remain a material finding in the final report."
-            )
-        review_notice = (
-            f" Review labels: {row.review_label}. They are informational only and not proof "
-            "of fabrication."
-            if row.review_label else ""
-        )
+            return _retracted_guidance(labels)
+        review_notice = _review_labels_notice(row.review_label, labels=labels)
         if row.suspected_fabricated or (
             row.bibliographic_concern is not None
             and row.bibliographic_concern.get("level") in {
                 "reference_refuted", "high_fabrication_suspicion",
             }
         ):
-            reason = row.fabrication_reason or _concern_reason(row.bibliographic_concern)
-            return (
-                f"Why this is flagged: {reason}. What to do: submit a document only if it is "
-                "the exact cited work. What not to do: do not substitute a similar paper, "
-                "reconstruct missing text, or invent a source. If you cannot verify the exact "
-                f"work, leave it unresolved and use Proceed / skip remaining.{review_notice}"
+            concern_level = (row.bibliographic_concern or {}).get("level")
+            reason = (
+                _concern_reason(row.bibliographic_concern, labels)
+                if concern_level == "reference_refuted"
+                else row.fabrication_reason
+                or _concern_reason(row.bibliographic_concern, labels)
+            )
+            finding_notice = labels.get(
+                "guided_fetch_action_guidance_refuted"
+                if concern_level == "reference_refuted"
+                else "guided_fetch_action_guidance_high_suspicion",
+                "Resolve recorded a bibliographic finding; review the structured evidence in the Resolved tab."
+                if concern_level == "reference_refuted"
+                else "Resolve recorded high fabrication suspicion; this is not a positive refutation of an identified different work.",
+            )
+            basis_notice = (
+                labels.get(
+                    "guided_fetch_action_guidance_recorded_basis",
+                    "Recorded basis: {reason}.",
+                ).format(reason=reason)
+                if reason else ""
+            )
+            manual_notice = (
+                labels.get(
+                    "guided_fetch_action_guidance_manual_flagged_source",
+                    "Use Upload source or Open in Chrome for a manual source check. The file must pass the normal identity checks, and providing it does not clear this finding.",
+                )
+                if self.flagged_no_text_request_available(ref_id)
+                else labels.get(
+                    "guided_fetch_action_guidance_flagged_exact_source",
+                    "Supply only the exact cited work you can verify; providing a file does not clear this finding.",
+                )
+            )
+            return " ".join(
+                part for part in (
+                    finding_notice, basis_notice, manual_notice, review_notice,
+                ) if part
             )
         if (
             row.bibliographic_concern is not None
             and row.bibliographic_concern.get("level")
             == "elevated_bibliographic_suspicion"
         ):
-            return (
-                "Elevated bibliographic suspicion is non-diagnostic and not a fabrication "
-                "finding. Supply only a captured file for the exact cited work; do not "
-                "substitute a similar paper, reconstruct missing text, or invent a source. "
-                "If you cannot verify it, leave it pending and use Proceed / skip remaining."
-                f"{review_notice}"
+            return " ".join(
+                part for part in (_elevated_suspicion_guidance(labels), review_notice) if part
             )
         if row.bibliographic_review_labels:
             return labels.get("guided_fetch_action_guidance_review_labels", "").format(
@@ -481,7 +629,7 @@ class GuidedFetchViewModel:
             ) or (
                 f"Review labels: {row.review_label}. They are informational only and not proof "
                 "of fabrication. Inspect the recorded evidence, then supply only a captured "
-                "file for the exact cited work; otherwise leave it pending and use Proceed / "
+                "file for the exact cited work; otherwise leave it pending and use Continue / "
                 "skip remaining."
             )
         if row.status == "fulltext":
@@ -489,22 +637,23 @@ class GuidedFetchViewModel:
                 "Full text is already available. No action is required unless the acquired "
                 "document is visibly the wrong work."
             )
+        if self.can_request_fulltext(ref_id):
+            return labels.get("guided_fetch_action_guidance_request_fulltext") or (
+                "Use Open in browser to look for the full text of this reference."
+            )
         if self.can_submit_source(ref_id):
             if row.status == "abstract":
                 return labels.get("guided_fetch_action_guidance_abstract") or (
                     "Callimachus currently has an abstract. Supply only a captured file for "
                     "the exact cited work. If you cannot verify it, leave it pending and use "
-                    "Proceed / skip remaining; it will remain unavailable for verification."
+                    "Continue / skip remaining; it will remain unavailable for verification."
                 )
             return labels.get("guided_fetch_action_guidance_no_text") or (
                 "Callimachus currently has no usable text. Supply only a captured file for "
                 "the exact cited work. If you cannot verify it, leave it pending and use "
-                "Proceed / skip remaining; it will remain unavailable for verification."
+                "Continue / skip remaining; it will remain unavailable for verification."
             )
-        return (
-            "No Fetch action is available for this reference. Inspect the recorded evidence, "
-            "but do not attach a different work or reconstruct missing source text."
-        )
+        return _no_action_guidance(labels)
 
     def preview_path(self, ref_id: str) -> str | None:
         """Return only the pre-validated inventory preview path, if readable."""
@@ -549,16 +698,33 @@ def _detail_panel(
     message: str,
     rows: list[tuple[str, str]],
     raw: Any,
+    *, evidence_rows: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    return {"headline": headline, "message": message, "rows": rows, "raw": raw}
+    return {
+        "headline": headline,
+        "message": message,
+        "rows": rows,
+        "raw": raw,
+        "evidence_rows": evidence_rows or [],
+    }
 
 
-def _rows(values: tuple[tuple[str, Any], ...]) -> list[tuple[str, str]]:
-    return [
-        (label, _fact_value(value))
-        for label, value in values
-        if value not in (None, "", [], {})
-    ]
+def _citation_as_received(parsed: dict[str, Any]) -> Any:
+    """Display text only: drop a trailing doi.org URL that repeats the shown DOI.
+
+    The recorded raw entry and the raw JSON payload are left untouched; the URL
+    is removed only when the parsed DOI field already carries the same DOI.
+    """
+    raw = parsed.get("raw_entry")
+    doi = _string_or_none(parsed.get("doi"))
+    if not isinstance(raw, str) or doi is None:
+        return raw
+    doi = _normalise_doi(doi).casefold()
+    match = re.search(r"\s*(?:https?://(?:dx\.)?doi\.org/)(\S+?)[.\s]*$", raw, re.IGNORECASE)
+    if match is None or unquote(match.group(1)).casefold().rstrip(".") != doi.rstrip("."):
+        return raw
+    trimmed = raw[: match.start()].rstrip()
+    return trimmed or raw
 
 
 def _identifier_text(identifier: dict[str, Any]) -> str | None:
@@ -569,44 +735,6 @@ def _identifier_text(identifier: dict[str, Any]) -> str | None:
     return f"{kind.upper()}: {value}" if kind else value
 
 
-def _resolved_message(resolved: dict[str, Any]) -> str:
-    status = _string_or_none(resolved.get("status"))
-    route = _string_or_none(resolved.get("via"))
-    route_suffix = f" using {route}" if route else ""
-    messages = {
-        "resolved": f"Callimachus matched the citation to a bibliographic record{route_suffix}.",
-        "not_found": (
-            "Callimachus completed the recorded bibliographic searches but did not find "
-            "a compatible work."
-        ),
-        "identifier_mismatch": (
-            "Callimachus found a record, but its identifier or bibliographic details did "
-            "not match the citation."
-        ),
-        "unresolved": "The recorded searches did not establish a reliable bibliographic match.",
-        "unverified": "The recorded lookup could not verify this bibliographic identity.",
-    }
-    if status in messages:
-        return messages[status]
-    if status:
-        return "Callimachus recorded a bibliographic result; see the facts below."
-    return "No bibliographic lookup result was recorded for this reference."
-
-
-def _resolution_status_label(value: Any) -> str | None:
-    return {
-        "resolved": "Matched",
-        "not_found": "No compatible work found",
-        "identifier_mismatch": "Bibliographic mismatch",
-        "unresolved": "Not resolved",
-        "unverified": "Not verified",
-    }.get(value, _string_or_none(value))
-
-
-def _tier_label(value: Any) -> str | None:
-    return {"fulltext": "Full text", "abstract": "Abstract", None: "No usable text"}.get(value)
-
-
 def _source_label(value: Any) -> str | None:
     source = _mapping(value)
     for key in ("source_ref", "url", "source_text_id", "path"):
@@ -614,183 +742,6 @@ def _source_label(value: Any) -> str | None:
         if text:
             return text
     return None
-
-
-def _source_identity_confirmation_label(value: Any) -> str | None:
-    source = _mapping(value)
-    confirmation = _mapping(source.get("identity_confirmation"))
-    if confirmation.get("status") == "confirmed":
-        if confirmation.get("basis") == "controlled_source_provision":
-            return "Confirmed by an operator when this exact source was provided."
-        return "Confirmed by an operator for this exact source."
-    if confirmation.get("status") == "unverified":
-        return "An operator reviewed this exact source and kept it unverified."
-    if (
-        source.get("supplied_by") == "user"
-        or str(source.get("supplied_via") or "").startswith("controlled_task_answer:")
-    ):
-        return "Provided manually; identity has not been separately confirmed."
-    return None
-
-
-def _acquisition_message(fetch: dict[str, Any], pending: list[Any]) -> str:
-    tier = _tier_label(fetch.get("tier"))
-    if fetch.get("tier") in {"fulltext", "abstract"}:
-        return f"Callimachus acquired {tier.lower()} for this reference."
-    if pending:
-        return (
-            "Callimachus has not acquired usable text yet and is awaiting the recorded "
-            "Fetch action."
-        )
-    return "Callimachus did not acquire usable text for this reference."
-
-
-def _concern_reason(concern: dict[str, Any] | None) -> str:
-    if concern is None:
-        return "bibliographic checks found a strong conflict"
-    conclusion = _string_or_none(concern.get("conclusion"))
-    return conclusion or "bibliographic checks found a strong conflict"
-
-
-def _risk_presentation(
-    concern: dict[str, Any] | None,
-    suspected: bool,
-    reason: str | None,
-    *,
-    retracted: bool = False,
-) -> tuple[str, str]:
-    if retracted:
-        return (
-            "Retracted source",
-            "The resolved cited work is recorded as retracted.",
-        )
-    level = None if concern is None else concern.get("level")
-    if level == "reference_refuted":
-        return "Reference refuted", _concern_reason(concern)
-    if level == "high_fabrication_suspicion" or suspected:
-        return "High fabrication suspicion", reason or _concern_reason(concern)
-    if level == "elevated_bibliographic_suspicion":
-        detail = _concern_reason(concern)
-        return (
-            "Elevated bibliographic suspicion",
-            f"Non-diagnostic; not a fabrication finding. {detail}",
-        )
-    return "", ""
-
-
-_REVIEW_LABELS = {
-    "incomplete_bibliographic_source": "Incomplete bibliographic source",
-    "not_found_after_completed_searches": "Not found after completed bibliographic searches",
-    "no_compatible_article_at_cited_coordinates": "No compatible article at cited coordinates",
-    "author_list_discrepancy": "Cited author absent from returned metadata",
-}
-
-
-def _review_presentation(labels: tuple[dict[str, Any], ...]) -> tuple[str, str]:
-    display = [
-        _REVIEW_LABELS[item["code"]]
-        for item in labels
-        if isinstance(item.get("code"), str) and item["code"] in _REVIEW_LABELS
-    ]
-    if not display:
-        return "", ""
-    detail = "; ".join(
-        ", ".join(str(value) for value in item.get("providers", []) if isinstance(value, str))
-        for item in labels if item.get("providers")
-    )
-    suffix = f" Recorded evidence: {detail}." if detail else ""
-    return "; ".join(display), f"Informational only; not proof of fabrication.{suffix}"
-
-
-def _no_text_presentation(
-    entry: dict[str, Any],
-    fetch: dict[str, Any],
-    concern: dict[str, Any] | None,
-    review_labels: tuple[dict[str, Any], ...],
-) -> dict[str, str]:
-    """Present recorded no-text facts without changing their audit meaning."""
-    resolved = _mapping(entry.get("resolve"))
-    profile = _mapping(resolved.get("evidence_profile")) or _mapping(
-        entry.get("evidence_profile")
-    )
-    adjudication = _mapping(profile.get("bibliographic_adjudication"))
-    outcome = _string_or_none(adjudication.get("outcome"))
-    concern_level = None if concern is None else _string_or_none(concern.get("level"))
-    if outcome == "refuted" or (not adjudication and concern_level == "reference_refuted"):
-        return {
-            "label": "Cited reference contradicted · no text",
-            "color": "red",
-            "marker": "✕",
-            "tooltip": (
-                "Recorded bibliographic evidence contradicts the cited reference. "
-                "This is not itself a finding of fabrication."
-            ),
-        }
-
-    identity_status = _string_or_none(adjudication.get("identity_status"))
-    identity_known = identity_status in {"identified", "identified_with_errors"} or (
-        _string_or_none(resolved.get("status")) == "resolved"
-    )
-    attempts = [item for item in fetch.get("attempts") or [] if isinstance(item, dict)]
-    access_blocked = any(
-        item.get("paywalled") is True or item.get("challenge_blocked") is True
-        for item in attempts
-    ) or _string_or_none(resolved.get("oa_status")) in {
-        "closed", "paywalled", "closed_access", "paywall",
-    }
-    if access_blocked:
-        label = (
-            "Access blocked · no text"
-            if identity_known
-            else "Retrieval blocked · identity uncertain"
-        )
-        return {
-            "label": label,
-            "color": "purple",
-            "marker": "◆",
-            "tooltip": (
-                "A recorded paywall or access challenge blocked retrieval. "
-                + (
-                    "The bibliographic identity was identified."
-                    if identity_known
-                    else "The bibliographic identity was not established by this access signal."
-                )
-            ),
-        }
-
-    if identity_known:
-        return {
-            "label": "Known work · no text",
-            "color": "blue",
-            "marker": "●",
-            "tooltip": "The bibliographic identity was identified, but no usable text was acquired.",
-        }
-
-    review_codes = {
-        item.get("code") for item in review_labels if isinstance(item.get("code"), str)
-    }
-    if (
-        (identity_status == "not_identified"
-         and _string_or_none(adjudication.get("check_status")) == "complete"
-         and outcome == "not_corroborated")
-        or "not_found_after_completed_searches" in review_codes
-    ):
-        return {
-            "label": "Not found in completed searches",
-            "color": "amber",
-            "marker": "△",
-            "tooltip": (
-                "Completed bibliographic searches did not find a compatible work. "
-                "This is informational only and not proof of fabrication."
-            ),
-        }
-
-    return {
-        "label": "Identity uncertain · no text",
-        "color": "neutral",
-        "marker": "○",
-        "tooltip": "No usable text was acquired and the bibliographic identity remains uncertain.",
-    }
 
 
 def present_facts(value: Any, *, _indent: int = 0) -> str:
@@ -807,7 +758,7 @@ def present_facts(value: Any, *, _indent: int = 0) -> str:
                 lines.append(f"{prefix}{label}:")
                 lines.append(present_facts(item, _indent=_indent + 1))
             else:
-                lines.append(f"{prefix}{label}: {_fact_value(item)}")
+                lines.append(f"{prefix}{label}: {_fact_value(item, labels={})}")
         return "\n".join(lines)
     if isinstance(value, list):
         if not value:
@@ -818,19 +769,9 @@ def present_facts(value: Any, *, _indent: int = 0) -> str:
                 lines.append(f"{prefix}•")
                 lines.append(present_facts(item, _indent=_indent + 1))
             else:
-                lines.append(f"{prefix}• {_fact_value(item)}")
+                lines.append(f"{prefix}• {_fact_value(item, labels={})}")
         return "\n".join(lines)
-    return f"{prefix}{_fact_value(value)}"
-
-
-def _fact_value(value: Any) -> str:
-    if value is None:
-        return "Not recorded"
-    if isinstance(value, bool):
-        return "Yes" if value else "No"
-    # Values are audit evidence (and may be URLs, identifiers, or paths), so
-    # presentation must not rewrite them.  Only field labels are humanized.
-    return str(value)
+    return f"{prefix}{_fact_value(value, labels={})}"
 
 
 def _validate_template(
@@ -919,14 +860,6 @@ def _normalise_doi(value: str) -> str:
     if parsed.scheme.lower() in {"http", "https"} and parsed.hostname and parsed.hostname.casefold() == "doi.org":
         doi = unquote(parsed.path.lstrip("/"))
     return doi
-
-
-def _mapping(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _string_or_none(value: Any) -> str | None:
-    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _int_or_none(value: Any) -> int | None:

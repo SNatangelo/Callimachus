@@ -20,10 +20,11 @@ Run the complete pipeline
   Resume:  {command} --run runs/<id> --resume
   Guided Fetch: {command} --run runs/<id> --resume --guided-fetch
   Status:  {command} --run runs/<id> --status
+  AI summary: {command} --run runs/<id> --ai-summary [--ai-summary-regenerate]
   Tasks:   {command} tasks list --run runs/<id>
 
 The persisted state machine is:
-  parse -> resolve -> fetch -> gaps -> style -> verify -> web_research -> report -> done
+  parse -> resolve -> fetch -> gaps -> style -> verify -> report -> done
 
 The SQLite run database is the system of record. Callimachus fails closed when it
 cannot establish required configuration, source identity, evidence provenance,
@@ -36,7 +37,7 @@ Specialist commands
   preprocess     prepare source text or a bounded verification context
   authoryear     resolve an author-year citation against candidate references
   resolve        resolve one DB-native reference and optionally export text
-  provide        ingest, map, record, or locate operator-provided source material
+  provide        locate a reference's stored source text (supply sources with tasks answer-fetch)
   fetch          run targeted full-text retrieval for one reference
   ocr            OCR a PDF into normalized text
   verify         run completion and authenticity gates for a prepared run
@@ -84,25 +85,7 @@ DEFAULT_ACCURACY_CHOICES = (
     "standard_web",
 )
 DEFAULT_HTTP_PROFILE_CHOICES = ("browser_like", "plain")
-DEFAULT_CHALLENGE_MODE_CHOICES = (
-    "off",
-    "queue",
-    "browser_challenge",
-    "institutional",
-    "interactive_challenge",
-    "interactive",
-    "playwright",
-    "interactive_browser",
-    "interactive_closed",
-    "interactive_access",
-    "interactive_browser_closed",
-    "interactive_fallback",
-    "interactive_recovery",
-    "browser_fallback",
-    "interactive_fallback_closed",
-    "interactive_recovery_closed",
-    "browser_fallback_closed",
-)
+DEFAULT_CHALLENGE_MODE_CHOICES = ("off", "queue", "browser_challenge")
 
 
 def build_parser(
@@ -157,6 +140,13 @@ def build_parser(
         help="pause after Parse and emit DB-native review tasks before Resolve",
     )
     ap.add_argument(
+        "--ignore-saved-answers",
+        action="store_true",
+        help=("during Resolve, ask the bibliographic archives everything again "
+              "instead of reusing the answers saved by earlier runs "
+              "or the works already checked in the Library"),
+    )
+    ap.add_argument(
         "--manual-review-ref-number",
         metavar="N",
         type=int,
@@ -192,11 +182,18 @@ def build_parser(
               "and applies the currently configured LLM policy"),
     )
     ap.add_argument(
+        "--fork-completed-source-correction",
+        metavar="RUN",
+        help="create a source-correction revision from a verified completed run using the authenticated desktop control channel",
+    )
+    ap.add_argument("--await-source-correction", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument(
         "--fork-reference-only-fetch",
         metavar="PARENT_RUN",
-        help=("create --run as a fresh Fetch child of a completed "
-              "references-only run; reuses authenticated parse/resolve/source "
-              "evidence and resumes normal Fetch task handling"),
+        help=("create --run as a Fetch child of a completed references-only "
+              "run; reuses authenticated parse/resolve/source evidence and the "
+              "parent's Fetch tasks and recorded answers, then resumes normal "
+              "Fetch task handling"),
     )
     ap.add_argument(
         "--remediate-completed",
@@ -220,6 +217,21 @@ def build_parser(
         help="with --status, print only the machine-readable JSON snapshot",
     )
     ap.add_argument(
+        "--ai-summary",
+        action="store_true",
+        help="write the report of --run with its AI summary, when the run has the summary enabled",
+    )
+    ap.add_argument(
+        "--ai-summary-regenerate",
+        action="store_true",
+        help="with --ai-summary, write a new report even when the current one has a summary",
+    )
+    ap.add_argument(
+        "--ai-summary-language",
+        choices=("it", "en"),
+        help="with --ai-summary, use this language for the new summary",
+    )
+    ap.add_argument(
         "--autonomous",
         action="store_true",
         help=("mark the run as unattended and shorten pause messages; "
@@ -234,8 +246,10 @@ def build_parser(
     )
     ap.add_argument(
         "--style",
-        choices=["vancouver", "apa7", "chicago", "mla9"],
-        help="citation style; if omitted it is auto-detected",
+        # Same set as core.style.check.STYLES (a test keeps them equal).
+        choices=["ama", "apa7", "chicago", "chicago_nb", "ieee", "mla9", "vancouver"],
+        help="citation style; if omitted it is auto-detected and stored only "
+             "when detection is confident",
     )
     ap.add_argument("--mailto", help="contact email for the polite pool (sent to APIs)")
     ap.add_argument(

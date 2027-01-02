@@ -16,7 +16,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 import certifi
@@ -669,8 +669,12 @@ def catalog_verify_preview(
     selected: Mapping[str, Any],
     *,
     jury2_level: str,
+    remembered_selectors: Collection[str] = (),
 ) -> dict[str, object]:
     """Re-export the validated, non-persisting Verify catalog preview helper."""
     from core.app.settings.config import catalog_verify_preview as preview
 
-    return preview(environ, catalogs, selected, jury2_level=jury2_level)
+    return preview(
+        environ, catalogs, selected, jury2_level=jury2_level,
+        remembered_selectors=remembered_selectors,
+    )

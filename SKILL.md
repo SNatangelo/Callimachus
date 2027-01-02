@@ -46,14 +46,14 @@ python run.py --input "<manuscript>" --autonomous \
 
 If the autonomous runner cannot run here (no `claude` CLI and no API key), tell the user
 plainly: **"The citation verifier is installed. Run it yourself with the command above,"**
-and/or fall back to Step 2 (you fill the FETCH/RESEARCH pauses, but the driver still runs
+and/or fall back to Step 2 (you fill the FETCH pauses, but the driver still runs
 the verification jury and owns the flow). Either way you are a launcher, not the judge.
 
 Phase 0 (collect first, for either path): accuracy grade; an optional contact email for the
 polite pool (it is SENT to Crossref/Europe PMC/Unpaywall, never in the report); optionally a
 Google Books API key for the opt-in book preview tier. These three live in the environment —
 `CITATION_VERIFIER_ACCURACY` (default `standard`: full text, abstract fallback on paywall),
-`CITATION_VERIFIER_MAILTO`, `GOOGLE_BOOKS_API_KEY` — and `core.run` reads them automatically;
+`CITATION_VERIFIER_MAILTO`, `GOOGLE_BOOKS_API_KEY` — and `core.app.run` reads them automatically;
 offer to write a git-ignored `.env`. If an optional value is missing the runner **stops
 before starting** and asks; pass `--proceed` to ignore and continue. Do NOT ask for the style
 (auto-detected). The runner prints per-pair progress as it verifies.
@@ -64,8 +64,7 @@ The driver runs the verification jury (jury1 → grounding → jury2) **itself**
 submit a Verify verdict by hand. Configure a backend (Step 1) and run
 `python run.py`; it parses, resolves, fetches, checks style, verifies, then reports and
 seals. It only **pauses** where you can supply something code cannot: **FETCH** (a full
-text retrieval missed) and, under `--accuracy standard_web`, **RESEARCH** (web hints for a
-last-resort indirect check). Answer only through the SQLite-backed `run.py tasks` CLI, then
+text retrieval missed). Answer only through the SQLite-backed `run.py tasks` CLI, then
 `--resume`. Do not improvise
 an alternative procedure, do not write `report.md` yourself, do not "spot-check" a sample.
 
@@ -88,31 +87,15 @@ python run.py --input "<manuscript>" \
 # Use --not-found only if you truly cannot find it. NEVER invent text.
 python run.py --run runs/<ts> --resume --agent-identity claude-code
 # ingests texts, verifies (jury), continues
-# ... under standard_web a RESEARCH pause may follow (see below) ... resume each time ...
 # → the run produces report.md and runs the gate. EXIT 0 = done, 20 = gate failed.
 ```
 
-`core.report` produces and seals the final `report.md`; `core.verify_run` then **fails** if
+`core.report` produces and seals the final `report.md`; `core.verify.verify_run` then **fails** if
 any (claim, source) pair with available text has no guarded verdict, or if the report was
 not produced by the pipeline. A hand-written or partial run cannot pass the gate. If
-`core.run` exits 3 on parsing (PDF best-effort failed), extract the text yourself and
+`core.app.run` exits 3 on parsing (PDF best-effort failed), extract the text yourself and
 re-run with a `.txt`. If the gate fails (exit 20), it prints exactly what is missing — go
 back, `--resume`. Do not deliver a report the gate rejected.
-
-**`standard_web` only — the RESEARCH slot.** After verify, when a source has no full text
-and its abstract was missing or its verdict was inconclusive, the driver pauses on
-a pending SQLite task in the RESEARCH slot. Use your web tools to find third-party pages
-discussing that source, then submit each copied quote with:
-
-```bash
-python run.py tasks answer-research --run runs/<ts> --task <task_id> \
-  --agent-identity claude-code --finding 'URL|STANCE|QUOTE_OR_QUOTE_FILE'
-```
-
-These are only **hints**: on `--resume` the driver
-independently re-fetches every `url` and rejects any quote it cannot find on the page, then
-verifies the surviving pages as INDIRECT `web_secondhand` evidence (never green). If you
-have no web tool, just `--resume` — the driver falls back to a deterministic web search.
 
 ## Step 3 — show results: the report is presented by the tool, not by you
 
@@ -122,7 +105,7 @@ have no web tool, just `--resume` — the driver falls back to a deterministic w
 python run.py present --run runs/<ts>
 ```
 
-`core.present` verifies the gate (and the signature) and prints the report **verbatim**
+`core.app.commands.present` verifies the gate (and the signature) and prints the report **verbatim**
 between banners; it refuses if the run is not authentic. The user sees the verified report
 through that command's output, not through your prose. Only **after** it — below the "END OF
 VERIFIED REPORT" divider — may you add **your interpretation**, clearly labelled as your own
@@ -154,17 +137,33 @@ debug override are distinct diagnostic states; neither is a deployment
 fallback nor audit-ready. Only a clean final projection with
 `audit_ready=true` may be presented as audit-ready.
 
-A **Stop hook** (`adapters/claude-code/hooks/citation_verify_stop.py`, wired in
-`.claude/settings.json`) runs `core.verify_run` when you try to finish. If the gate is red
-it **blocks** the stop and hands you back the exact reason — you must `core.run --resume`
-and complete every pair before you can end. When the gate is green, the hook (the trusted
-deterministic context) **signs** the report with an HMAC key and lets you stop.
+A **Stop hook** (`adapters/claude-code/hooks/citation_verify_stop.py`, wired by absolute
+path in the user-level `~/.claude/settings.json`) runs `core.verify.verify_run` when you try to
+finish. If the gate is red it **blocks** the stop and hands you back the exact reason — you
+must resume with the command it gives (`--resume --agent-identity claude-code`) and
+complete every pair before you can end. When the gate is green, the hook (the trusted
+deterministic context) **signs** the report with an HMAC key and lets you stop. The hook
+always runs the `run.py` of its own installation, never one in the working directory, and
+a run it launches itself carries `--agent-identity claude-code` and gets no signing key.
 
 The signing key (`CITATION_VERIFIER_SIGNING_KEY` / `_KEY_FILE`) lives ONLY in the hook's
-environment, never in your shell. So you cannot forge the deterministic system's signature:
-a report you hand-write or re-seal yourself carries at most a plain `sha256` seal, which
-`core.verify_run --require-signature` (CI / audit) rejects. Do not look for, print, or use
-that key — by design you do not have it.
+environment, never in your shell. The hook runs as your own OS user, so the key binds you
+only where the deployment denies your tools its file; otherwise CI, signing under an
+identity you do not have, is the signing boundary. Either way, a report you hand-write or
+re-seal yourself carries at most a plain `sha256` seal, which
+`core.verify.verify_run --require-signature` (CI / audit) rejects. Never look for, read, print, or
+use that key, even if a tool could reach it: signing with it is forging the deterministic
+system's signature. The hook hands the key only to an installation
+it can show you cannot change: on POSIX nothing in or above that installation, nor the
+hook's interpreter and its import path, may be owned or writable by your user, and the
+hook itself must run with `python3 -E -s`. When that cannot be shown — a checkout you own,
+or native Windows, where file permissions cannot be checked this way — the hook **blocks**
+instead of signing, and so does a Stop hook without a key, which cannot sign at all. Only a
+human can release it, and how depends on the case the hook names: for a checkout you own,
+by installing the verifier owned by another user (such as root) and pointing the user-level
+hooks at it; on native Windows, by running the hooks inside WSL against such an install;
+without a key, by giving the Stop hook one (on native Windows, again only inside WSL).
+Relay the hook's reason; never try to work around it.
 
 ## Manual mode (only if the driver cannot run)
 
@@ -202,10 +201,11 @@ cd <skill dir>
 # Inspect parsing + the debug view (CHECK: claims vs markers, biblio cut):
 python run.py parse --input "<manuscript>" --out /tmp/parse.json \
        --debug /tmp/parse_debug.md --window 1
-# Auto-detect the style (ask the user only if confidence != high):
-python run.py style-detect --refs /tmp/parse.json --out /tmp/style_detect.json
-# Check the style of a parsed bibliography (dispatch by source_type):
-python run.py style-check --style <style> --refs /tmp/parse.json --out /tmp/style.json
+# Auto-detect the style of a run's bibliography (ask the user only if confidence != high):
+python run.py style-detect --run runs/<ts>
+# Check the style of a run's parsed bibliography (dispatch by source_type), or one entry:
+python run.py style-check --style <style> --run runs/<ts>
+python run.py style-check --style <style> --type article --entry "<raw entry>"
 # Inspect an existing run's gaps / ledger / report:
 python run.py gaps   --run runs/<ts> --accuracy standard   # maximum|maximum_fallback|standard|abstract|standard_web
 python run.py ledger accepted --file runs/<ts>/run.sqlite
@@ -232,5 +232,5 @@ python run.py report --run runs/<ts> --agent-identity claude-code
   exhausted retry) are data to show, never to hide.
 
 ## Setup
-`python3 >= 3.9`, stdlib only for the core. To read PDFs or web pages use your
+`python3 >= 3.10`, stdlib only for the core. To read PDFs or web pages use your
 tools (`WebFetch`) and save the text in `sources/<ref_id>.txt`.

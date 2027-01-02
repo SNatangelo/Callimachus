@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 _OUTCOMES = frozenset({"supports", "partial", "contradicts", "related", "off_topic", "non_decidable"})
 _TERMINAL = frozenset({"accepted", "uncertain", "exhausted", "deadline_exceeded", "cancelled", "infrastructure_error"})
-_RESOLUTIONS = frozenset({"jury2_accepted", "jury2_off", "jury2_not_eligible", "jury2_rejected_nonbinding", "majority_fallback", "jury1_guard", "jury1_technical", "jury2_technical", "jury2_rejected", "no_consensus", "jury1_provider_uncertain", "jury2_provider_uncertain", "cancelled", "bibliographic_identity_not_corroborated", "structural_claim_contamination", "source_integrity_unavailable", "source_identity_target_unavailable", "source_identity_check_unavailable"})
+_RESOLUTIONS = frozenset({"jury2_accepted", "jury2_off", "jury2_not_eligible", "jury2_rejected_nonbinding", "majority_fallback", "jury1_guard", "jury1_technical", "jury2_technical", "jury2_rejected", "no_consensus", "jury2_provider_uncertain", "cancelled", "bibliographic_identity_not_corroborated", "structural_claim_contamination", "source_integrity_unavailable", "source_identity_target_unavailable", "source_identity_check_unavailable", "retracted_source", "identity_conflict_blocked", "fulltext_required_by_regime"})
 _RESULT_CLASSES = {
     "supports": "positive",
     "partial": "incomplete",
@@ -26,6 +26,61 @@ _KNOWN_SCOPES = frozenset({
     "web_secondhand",
 })
 _ABSTRACT_SCOPES = frozenset({"abstract_only", "abstract_fallback"})
+# Assurances of a recorded verdict Jury2 did not confirm: refused by Jury2,
+# never checked by it because it failed technically, or left open by an answer
+# below its confidence floor. Each with the note of its claim's badge.
+UNCONFIRMED_NOTES = {
+    "contested": "semantic outcome contested by Jury2",
+    "pertinence_unchecked": "pertinence not checked (Jury2 technical failure)",
+    "pertinence_uncertain": "pertinence uncertain (Jury2 not sure enough)",
+}
+UNDOCUMENTED_ASSURANCES = frozenset(UNCONFIRMED_NOTES)
+# Low and Medium keep Jury1's verdict although Jury2 refused its passages: a
+# support or a partial support then counts as accepted, with this note. A
+# contradiction does not: a refused passage never accuses a source.
+REFUSAL_OVERRULED_NOTE = "outcome accepted although Jury2 refused its passages"
+_OUTCOMES_KEPT_ON_REFUSAL = frozenset({"supports", "partial"})
+
+
+def accepted_despite_refusal(outcome, assurance):
+    """Whether the severity in force accepts a verdict whose passages Jury2 refused."""
+    return assurance == "contested" and outcome in _OUTCOMES_KEPT_ON_REFUSAL
+
+
+def is_unconfirmed(outcome, assurance):
+    """Whether a recorded verdict is only a proposal, which counts for nothing."""
+    return assurance in UNDOCUMENTED_ASSURANCES and not accepted_despite_refusal(outcome, assurance)
+
+
+def unconfirmed_notes(verdicts):
+    """The notes due to the verdicts that are only proposals, as (outcome, assurance) pairs."""
+    names = {assurance for outcome, assurance in verdicts if is_unconfirmed(outcome, assurance)}
+    return [note for name, note in UNCONFIRMED_NOTES.items() if name in names]
+
+
+def overruled_notes(verdicts):
+    """The note due when any of these (outcome, assurance) pairs stands despite Jury2's refusal."""
+    stands = any(accepted_despite_refusal(outcome, assurance) for outcome, assurance in verdicts)
+    return [REFUSAL_OVERRULED_NOTE] if stands else []
+
+
+def overruled_refusal_pairs(rows):
+    """The (claim, source) pairs whose verdict stands although Jury2 refused its passages."""
+    return {
+        (row["claim_id"], row["ref_id"]) for row in rows
+        if accepted_despite_refusal(row["semantic_outcome"], row["assurance"])
+    }
+
+
+def states_as_reported(states, overruled):
+    """The latest state of each pair, with the lifecycle's ``uncertain`` read as accepted when its verdict stands."""
+    return {
+        pair: {**state, "status": "accepted"}
+        if pair in overruled and state.get("status") == "uncertain" else state
+        for pair, state in states.items()
+    }
+
+
 _INCONCLUSIVE_OUTCOMES = frozenset({"partial", "related", "off_topic", "non_decidable"})
 _NONSEMANTIC_UNCERTAIN_RESOLUTIONS = frozenset({
     "bibliographic_identity_not_corroborated",
@@ -33,21 +88,92 @@ _NONSEMANTIC_UNCERTAIN_RESOLUTIONS = frozenset({
     "source_integrity_unavailable",
     "source_identity_target_unavailable",
     "source_identity_check_unavailable",
+    "retracted_source",
+    "identity_conflict_blocked",
+    "fulltext_required_by_regime",
 })
 
 
-def verification_reliability(row):
-    """Return the deterministic report reliability for one selected terminal."""
+# Text tier of the stored source a verification scope was judged on.
+TEXT_TIER_BY_SCOPE = {
+    "fulltext_complete": "fulltext",
+    "abstract_only": "abstract",
+    "abstract_fallback": "abstract",
+    "preview_snippet": "web",
+}
+
+
+_BASIS_BY_SCOPE = {
+    "fulltext_complete": "full_text",
+    "abstract_only": "abstract_only",
+    "abstract_fallback": "abstract_only",
+    "preview_snippet": "preview_snippet",
+}
+
+
+def verification_basis(scope, request_payload, *, partly_read=False):
+    """Name the text a pair was judged on, or ``None`` when no request records it.
+
+    ``cited_source_mode`` of the request says how the text was selected, not
+    which text it was: the scope does.
+    """
+    if not isinstance(request_payload, dict) or not isinstance(
+        request_payload.get("cited_source_mode"), str
+    ):
+        return None
+    basis = _BASIS_BY_SCOPE.get(scope)
+    if partly_read and basis in ("full_text", "abstract_only"):
+        return f"{basis}_read_in_part"
+    return basis
+
+
+def low_reliability_basis(row, source_entries=()):
+    """Name the weak text basis of a judged pair, or ``None``.
+
+    A preview snippet, or a text whose identity rests only on external
+    corroboration, can never yield a conclusive verdict in either direction.
+    Fail closed: any externally corroborated entry of the judged tier counts.
+    """
     if row.get("scope") == "preview_snippet":
+        return "preview snippet"
+    tier = TEXT_TIER_BY_SCOPE.get(row.get("scope"))
+    if tier is None:
+        return "unclassified text basis"
+    if any(
+        entry.get("tier") == tier
+        and entry.get("identity_status") == "externally_corroborated_text"
+        for entry in source_entries or ()
+    ):
+        return "externally corroborated text"
+    return None
+
+
+def verification_reliability(row, source_entries=()):
+    """Return the deterministic report reliability for one selected terminal."""
+    if low_reliability_basis(row, source_entries) is not None:
         return "low"
     return "high" if row.get("assurance") == "jury2_passed" else "medium"
 
 
+def pair_totals(rows):
+    """Count the pairs by outcome and by result class; a support nobody confirmed is no support."""
+    outcomes, classes = Counter(), Counter()
+    for row in rows:
+        outcome = row.get("semantic_outcome") or "no_outcome"
+        result_class = row.get("result_class") or "unresolved"
+        if outcome == "supports" and is_unconfirmed(outcome, row.get("assurance")):
+            outcome, result_class = "supports_unconfirmed", "positive_unconfirmed"
+        outcomes[outcome] += 1
+        classes[result_class] += 1
+    return outcomes, classes
+
+
 def _is_inconclusive_for_preview(row):
+    outcome = row.get("semantic_outcome", row.get("terminal_outcome"))
     return (
-        row.get("semantic_outcome", row.get("terminal_outcome")) in _INCONCLUSIVE_OUTCOMES
+        outcome in _INCONCLUSIVE_OUTCOMES
         or row.get("result_class") == "unresolved"
-        or row.get("assurance") == "contested"
+        or is_unconfirmed(outcome, row.get("assurance"))
         or row.get("status") in {"uncertain", "exhausted", "deadline_exceeded", "cancelled", "infrastructure_error"}
     )
 
@@ -58,6 +184,11 @@ def select_verification_pair_rows(rows):
     The raw verification projection remains one row per pair and evidence
     scope for sealing and audit. Pair-level consumers must use this selector
     so source quality, rather than insertion order, determines the terminal.
+
+    Known limit: an inconclusive abstract row yields to a ``preview_snippet``
+    row of the same pair.  The pipeline produces one scope per pair, so this
+    is not reached today; a preview verdict is in any case never conclusive
+    (see ``low_reliability_basis``).
     """
     by_pair = defaultdict(dict)
     for row in rows or ():
@@ -100,7 +231,7 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
     """
     by_pair = defaultdict(list)
     for candidate in candidates or ():
-        by_pair[(candidate.get("claim_id"), candidate.get("ref_id"), candidate.get("scope") or "")].append(candidate)
+        by_pair[(candidate.get("claim_id"), candidate.get("ref_id"), candidate.get("scope") or "", candidate.get("input_generation") or "")].append(candidate)
     events = defaultdict(list)
     for event in candidate_events or ():
         events[event.get("candidate_id")].append(event)
@@ -109,7 +240,7 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
         status = state.get("status")
         if status not in _TERMINAL:
             continue
-        key = (state.get("claim_id"), state.get("ref_id"), state.get("scope") or "")
+        key = (state.get("claim_id"), state.get("ref_id"), state.get("scope") or "", state.get("input_generation") or "")
         resolution = str(state.get("terminal_cause") or "")
         if resolution not in _RESOLUTIONS:
             raise ValueError("verification terminal resolution is missing or invalid")
@@ -121,10 +252,9 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
             "majority_fallback": {"uncertain"},
             "jury1_guard": {"exhausted"},
             "jury1_technical": {"exhausted"},
-            "jury2_technical": {"exhausted"},
+            "jury2_technical": {"uncertain"},
             "jury2_rejected": {"exhausted"},
             "no_consensus": {"exhausted"},
-            "jury1_provider_uncertain": {"uncertain"},
             "jury2_provider_uncertain": {"uncertain"},
             "cancelled": {"cancelled"},
             "bibliographic_identity_not_corroborated": {"uncertain"},
@@ -132,6 +262,9 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
             "source_integrity_unavailable": {"uncertain"},
             "source_identity_target_unavailable": {"uncertain"},
             "source_identity_check_unavailable": {"uncertain"},
+            "retracted_source": {"uncertain"},
+            "identity_conflict_blocked": {"uncertain"},
+            "fulltext_required_by_regime": {"uncertain"},
         }
         if status not in allowed_statuses[resolution]:
             raise ValueError("terminal status contradicts its resolution")
@@ -159,10 +292,7 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
             jury2 = None
             result_class = "unresolved"
             crediting = False
-        elif (
-            status in {"exhausted", "deadline_exceeded", "cancelled", "infrastructure_error"}
-            or resolution in {"jury1_provider_uncertain", "jury2_provider_uncertain"}
-        ):
+        elif status in {"exhausted", "deadline_exceeded", "cancelled", "infrastructure_error"}:
             if outcome is not None or state.get("winner_call_id") is not None:
                 raise ValueError("terminal without a semantic outcome cannot expose an outcome")
             assurance = "non_crediting"
@@ -192,12 +322,20 @@ def project_verification_pairs(pair_states, candidates=(), candidate_events=()):
                 if outcome not in {"supports", "partial", "contradicts"}:
                     raise ValueError("contested terminal has a non-evidence outcome")
                 assurance, jury2 = "contested", False
+            elif resolution == "jury2_technical":
+                if outcome not in {"supports", "partial", "contradicts"}:
+                    raise ValueError("unchecked terminal has a non-evidence outcome")
+                assurance, jury2 = "pertinence_unchecked", None
+            elif resolution == "jury2_provider_uncertain":
+                if outcome not in {"supports", "partial", "contradicts"}:
+                    raise ValueError("uncertain Jury2 terminal has a non-evidence outcome")
+                assurance, jury2 = "pertinence_uncertain", None
             else:
                 raise ValueError("semantic terminal resolution is inconsistent")
             result_class = _RESULT_CLASSES[outcome]
-        crediting = result_class == "positive" and assurance != "contested"
+        crediting = result_class == "positive" and not is_unconfirmed(outcome, assurance)
         raw_assurance = terminal.get("assurance")
-        expected_raw = {"jury2_passed": "passed", "not_evaluated": "not_evaluated", "contested": "contested", "non_crediting": "non_crediting"}[assurance]
+        expected_raw = {"jury2_passed": "passed", "not_evaluated": "not_evaluated", "contested": "contested", "pertinence_unchecked": "pertinence_unchecked", "pertinence_uncertain": "pertinence_uncertain", "non_crediting": "non_crediting"}[assurance]
         if raw_assurance is not None and raw_assurance != expected_raw:
             raise ValueError("terminal assurance contradicts pair state")
         evidence = (

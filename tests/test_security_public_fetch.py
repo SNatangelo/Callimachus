@@ -56,6 +56,7 @@ def _load_header_components(public_http):
     wanted = {
         "_http_origin",
         "_strip_provider_credentials",
+        "_withhold_contact",
         "_consent_cookie_for_url",
         "_ConsentCookieRedirectHandler",
         "_trusted_ssl_context",
@@ -70,7 +71,7 @@ def _load_header_components(public_http):
             selected.append(node)
         elif isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name)
-            and target.id == "_PROVIDER_CREDENTIAL_HEADERS"
+            and target.id in {"_PROVIDER_CREDENTIAL_HEADERS", "_CONTACT_HOSTS", "_CONTACT_SUFFIX"}
             for target in node.targets
         ):
             selected.append(node)

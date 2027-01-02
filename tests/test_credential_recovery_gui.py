@@ -62,7 +62,7 @@ def test_mac_native_reader_forbids_ui_and_releases_resources(monkeypatch):
     from ctypes import c_void_p
     from types import SimpleNamespace
     import sys
-    from core.app.settings.macos_keychain import read_without_ui
+    from core.infra.platforms.credentials.macos.keychain import read_without_ui
     query = {};released = []
     def create_query(**kwargs):query.update(kwargs);return 123
     def release(ptr):released.append(ptr.value if isinstance(ptr,c_void_p) else ptr)

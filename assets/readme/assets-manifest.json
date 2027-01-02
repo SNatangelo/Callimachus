@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "report_copy": "byte-for-byte from the latest supplied index.html",
+  "report_copy": "public redacted copy of a Callimachus 3.0.0 test run; hashes in examples/report/index.html.redaction.json",
   "files": {
     "assets/readme/logo-dark.png": {
       "sha256": "67cd48b4e91d7d868e8f513cb9f184cefb382cf184a0ec9f6b5bb3505689e935",
@@ -11,20 +11,20 @@
       "bytes": 47759
     },
     "assets/readme/report-detail.png": {
-      "sha256": "07e6db147215fbbe7aeccac6cc8c571ea9e3a8f22ecb3c6ba949523bf889d376",
-      "bytes": 120169
+      "sha256": "3067e1e7597d9f3b680e5a0ac8588c129899c66aa2af54d4a33f3f7d2a1917e4",
+      "bytes": 281122
     },
     "assets/readme/report-overview.png": {
-      "sha256": "49243dac1928d9ffd86848f97f89d9c25130e1c9844a8aec197faf764003b5c0",
-      "bytes": 238891
+      "sha256": "c34355a2d60aa31d0e64a0440ee8403e2f180e9e0bf317c89dbd1e10abcd59b5",
+      "bytes": 102720
     },
     "assets/readme/report-source.png": {
-      "sha256": "be28008905cc2bc4d5c3d3b530c908bf121debbcb1facb9211b983956e63e35e",
-      "bytes": 97447
+      "sha256": "9ae8b4a4d6e52dbdeebb0c5c4eb8954dcdb56724196f5ee37efac3f5cf5f77ca",
+      "bytes": 197722
     },
     "examples/report/index.html": {
-      "sha256": "8329a0414e68d09b6bfcd838ba67a8fcc6ccb6bbaa97455cc77b809fab2d31a1",
-      "bytes": 12042981
+      "sha256": "807bc5720ca43e8077edcd32cef2488580d5ed998c9ad6ccd986496f8d461185",
+      "bytes": 3710362
     }
   }
 }

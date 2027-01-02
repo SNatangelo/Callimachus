@@ -10,6 +10,7 @@ import os
 import urllib.parse
 
 from .. import transport
+from . import normalize_results
 
 ENV_MOJEEK_KEY = "MOJEEK_API_KEY"
 MOJEEK_URL = "https://api.mojeek.com/search"
@@ -33,8 +34,9 @@ def search(query: str, max_results: int, *, run_dir: str | None = None) -> list[
         data = json.loads(got[1].decode("utf-8", "replace"))
     except (ValueError, TypeError):
         return None
-    results = ((data or {}).get("response") or {}).get("results")
-    if not isinstance(results, list):
+    if not isinstance(data, dict):
         return None
-    return [{"url": item.get("url"), "title": item.get("title") or ""}
-            for item in results if isinstance(item, dict) and item.get("url")]
+    response = data.get("response")
+    if not isinstance(response, dict):
+        return None
+    return normalize_results(response.get("results"))

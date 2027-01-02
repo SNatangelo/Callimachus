@@ -76,6 +76,7 @@ class ClaimRecord:
     marker_group_count: int | None
     marker_start: int | None
     marker_end: int | None
+    marker_display: str | None
     structural_provenance: JsonDict | None
     claim_order: int
 
@@ -100,6 +101,7 @@ class ReferenceRecord:
     source_type_confidence: str | None
     cited_coordinates: tuple[JsonDict, ...] = ()
     bibliographic_parse: JsonDict | None = None
+    source_type_evidence: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -138,7 +140,20 @@ class ResolveResultRecord:
     identifier_validations: JsonDict | list[JsonDict] | None
     retraction_checks: JsonDict | list[JsonDict] | None
     weak_corroboration_events: JsonDict | list[JsonDict] | None
+    matched_title_aliases: list[JsonDict] | None
+    identifiers: JsonDict | None
     updated_at: str
+    coordinate_identity_proof: JsonDict | None = None
+    coordinate_identity_proof_roles: tuple[str, ...] = ()
+    title_discrepancy: JsonDict | None = None
+    bibliographic_integrity: JsonDict | None = None
+    selected_metadata_receipt: JsonDict | None = None
+    venue_notice: JsonDict | None = None
+    published_edition_observation: JsonDict | None = None
+    library_checked_at: str | None = None
+    # The resolver's own fields kept in resolve_result_fields (title check,
+    # existence corroboration, recovered identifier, selected metadata).
+    resolver_fields: JsonDict | None = None
 
 
 @dataclass(frozen=True)
@@ -185,6 +200,10 @@ class SourceTextRecord:
     extraction_method: str | None
     arxiv_version: JsonDict | None
     recorded_at: str
+    library_checked_at: str | None = None
+    library_user_supplied_at: str | None = None
+    library_skip_reason: str | None = None
+    accepted_identity_warnings: str | None = None
 
 
 @dataclass(frozen=True)

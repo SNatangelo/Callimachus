@@ -13,13 +13,13 @@ def check(entry: str, source_type: str) -> dict:
 
     if source_type == "article":
         # Authors "Surname AB, Surname CD." without dots between initials.
-        if not c.INITIALS_VANC.search(entry):
+        if not c.vanc_authors_at_start(entry):
             d.append(c.dev("authors_format",
                            "Expected 'Surname AB' (initials without dots) at the start."))
-        if re.search(r"[A-Z][a-zà-ÿ]+,\s+[A-Z]\.", entry):
+        if re.search(r"[A-Z][a-zà-ÿ]+,\s+[A-Z]\.", entry) or c.first_author_dotted(entry):
             d.append(c.dev("authors_dotted",
                            "Dotted initials: Vancouver wants them without dots (e.g. 'Smith AB')."))
-        if not c.PAGES.search(entry):
+        if not c.has_pages(entry):
             d.append(c.dev("no_pages", "Page range not detected.", "warning"))
         if c.DOI.search(entry) and not re.search(r"doi:|https?://doi\.org", entry, re.I):
             d.append(c.dev("doi_prefix", "DOI present but without 'doi:' prefix or doi.org URL."))

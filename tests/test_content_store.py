@@ -7,8 +7,10 @@ from tests._bootstrap import *  # noqa: F401,F403
 import sys
 import sqlite3
 import hashlib
+import shutil
 import subprocess
 import threading
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -59,12 +61,78 @@ class TestContentStore(unittest.TestCase):
         repo.close()
         return run_dir
 
+    def test_parallel_abstract_saves_do_not_upgrade_a_stale_wal_snapshot(self):
+        from core.fetch.storage import content_store
+
+        run = self._make_run("parallel-abstracts")
+        first_ref = dict(self.REF)
+        second_ref = {**self.REF, "id": "ref-2", "ref_number": 2,
+                      "doi": "10.1000/parallel", "title": "Parallel article"}
+        content_store.record_parsed_text(run, first_ref, "abstract", "crossref", "seed abstract")
+        real_connect = content_store._connect
+        first_at_update = threading.Event()
+        second_done = threading.Event()
+        outcomes = {}
+        errors = []
+
+        def connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            if threading.current_thread().name == "library-writer-a":
+                fired = False
+
+                def trace(sql):
+                    nonlocal fired
+                    if not fired and " ".join(sql.split()).startswith("UPDATE works"):
+                        fired = True
+                        first_at_update.set()
+                        # The contender commits here with a deferred transaction,
+                        # invalidating this reader's snapshot. With a reservation
+                        # it waits, and the first writer can safely finish.
+                        second_done.wait(0.5)
+                conn.set_trace_callback(trace)
+            return conn
+
+        def save_first():
+            try:
+                outcomes["first"] = content_store.record_parsed_text(
+                    run, first_ref, "abstract", "crossref", "first updated abstract")
+            except Exception as exc:
+                errors.append(exc)
+
+        def save_second():
+            try:
+                if not first_at_update.wait(10):
+                    raise AssertionError("first writer did not reach the existing work")
+                outcomes["second"] = content_store.record_parsed_text(
+                    run, second_ref, "abstract", "crossref", "second independent abstract")
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                second_done.set()
+
+        threads = [threading.Thread(target=save_first, name="library-writer-a"),
+                   threading.Thread(target=save_second, name="library-writer-b")]
+        with mock.patch.object(content_store, "_connect", side_effect=connect):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(15)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(set(outcomes), {"first", "second"})
+        for key, expected in (("first", "first updated abstract"),
+                              ("second", "second independent abstract")):
+            self.assertEqual(Path(outcomes[key]["stored_path"]).read_text(encoding="utf-8"), expected)
+        with closing(sqlite3.connect(content_store.db_path(run))) as conn:
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(conn.execute("SELECT count(*) FROM works").fetchone()[0], 2)
+
     def test_default_storage_root_survives_content_store_relocation(self):
         from core.fetch.storage import content_store
 
         root = content_store.storage_root(environ={"UNRELATED_SETTING": "1"})
 
-        self.assertEqual(root, os.path.join(ROOT, "core", "storage"))
+        self.assertEqual(root, os.path.join(ROOT, "storage"))
 
     def test_frozen_default_storage_uses_writable_user_data_root(self):
         from core.fetch.storage import content_store
@@ -119,15 +187,17 @@ class TestContentStore(unittest.TestCase):
         from core.resolve import sources
 
         run1 = self._make_run("run-1")
+        stored_ref = dict(self.REF)
         sources.store_text(
             run1,
-            dict(self.REF),
+            stored_ref,
             "fulltext",
             "user",
             "Example article full text.",
             supplied_by="user",
             supplied_via="user_txt",
             file_format="txt",
+            library_ref=stored_ref,
         )
 
         snap = content_store.debug_snapshot(run1)
@@ -148,15 +218,17 @@ class TestContentStore(unittest.TestCase):
         from core.resolve import sources
 
         run = self._make_run("run-agent-source")
+        stored_ref = dict(self.REF)
         sources.store_text(
             run,
-            dict(self.REF),
+            stored_ref,
             "fulltext",
             "webfetch",
             "Agent-recovered full text.",
             supplied_by="agent:codex",
             supplied_via="controlled_task_answer:answer-1",
             file_format="txt",
+            library_ref=stored_ref,
         )
         row = content_store.debug_snapshot(run)["tables"]["parsed_texts"][0]
         self.assertEqual(row["supplied_by"], "agent:codex")
@@ -171,7 +243,8 @@ class TestContentStore(unittest.TestCase):
 
         run1 = self._make_run("run-missing-a")
         run2 = self._make_run("run-missing-b")
-        sources.store_text(run1, dict(self.REF), "abstract", "crossref", "An abstract.")
+        stored_ref = dict(self.REF)
+        sources.store_text(run1, stored_ref, "abstract", "crossref", "An abstract.", library_ref=stored_ref)
         cached = content_store.find_reusable_parsed_text(run2, dict(self.REF), tiers=("abstract",))
         self.assertIsNotNone(cached)
         os.remove(cached["stored_path"])
@@ -183,10 +256,43 @@ class TestContentStore(unittest.TestCase):
         self.assertEqual(row["active"], 0)
         self.assertEqual(row["missing"], 1)
 
-    def test_v4_flag_relations_replace_and_retain_only_string_flags(self):
+    def test_corrupt_catalogue_text_is_retired_only_by_maintenance_lookup(self):
+        from core.fetch.storage import content_store
+        from core.resolve import sources
+
+        for fault in ("digest", "utf8", "length"):
+            with self.subTest(fault=fault):
+                run = self._make_run("run-" + fault)
+                ref = {**self.REF, "doi": "10.1000/" + fault, "title": fault,
+                       "raw_entry": fault}
+                sources.store_text(run, ref, "abstract", "crossref", "An abstract.", library_ref=ref)
+                hit = content_store.find_reusable_parsed_text(run, ref)
+                self.assertIsNotNone(hit)
+                path = Path(hit["stored_path"])
+                if fault == "digest":
+                    path.write_bytes(b"damaged")
+                else:
+                    with closing(content_store._connect(run, None)) as conn, conn:
+                        if fault == "utf8":
+                            path.write_bytes(b"\xff")
+                            conn.execute("UPDATE parsed_texts SET sha256=? WHERE parsed_text_id=?",
+                                         (hashlib.sha256(b"\xff").hexdigest(), hit["parsed_text_id"]))
+                        else:
+                            conn.execute("UPDATE parsed_texts SET char_count=char_count+1 WHERE parsed_text_id=?",
+                                         (hit["parsed_text_id"],))
+                for materialize, expected_active in ((True, 1), (False, 0)):
+                    self.assertIsNone(content_store.find_reusable_parsed_text(
+                        run, ref, for_materialization=materialize,
+                    ))
+                    with closing(content_store._connect(run, None)) as conn:
+                        row = conn.execute("SELECT active, missing FROM parsed_texts WHERE parsed_text_id=?",
+                                           (hit["parsed_text_id"],)).fetchone()
+                    self.assertEqual(tuple(row), (expected_active, 0))
+
+    def test_v5_flag_relations_replace_and_retain_only_string_flags(self):
         from core.fetch.storage import content_store
 
-        run = self._make_run("run-v4-flags")
+        run = self._make_run("run-v5-flags")
         first = content_store.record_parsed_text(
             run, dict(self.REF), "abstract", "crossref", "An abstract.",
             extraction_flags=[" first ", "second"],
@@ -226,9 +332,11 @@ class TestContentStore(unittest.TestCase):
         from core.resolve import sources
 
         run = self._make_run("run-source-flags")
+        stored_ref = dict(self.REF)
         sources.store_text(
-            run, dict(self.REF), "abstract", "crossref", "An abstract.",
+            run, stored_ref, "abstract", "crossref", "An abstract.",
             extraction_flags=["repeated_line"], extraction_method="fixture",
+            library_ref=stored_ref,
         )
         cached = content_store.find_reusable_parsed_text(
             run, dict(self.REF), tiers=("abstract",)
@@ -316,12 +424,27 @@ class TestContentStore(unittest.TestCase):
         for thread in threads: thread.start()
         for thread in threads: thread.join()
         self.assertEqual(errors, [])
-        self.assertEqual(results, ["4", "4"])
+        self.assertEqual(results, ["9", "9"])
         conn = sqlite3.connect(content_store.db_path(environ={"CITATION_VERIFIER_STATE_DIR": state}))
         try:
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
-            self.assertTrue(content_store._v4_schema_is_valid(conn))
+            self.assertTrue(content_store._current_schema_is_valid(conn))
+            tables = {
+                row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            self.assertTrue({
+                "work_resolution_title_discrepancy",
+                "work_resolution_title_discrepancy_records",
+            } <= tables)
+            columns = {
+                row[1] for row in conn.execute(
+                    "PRAGMA table_info(work_resolution_cache)"
+                )
+            }
+            self.assertIn("title_discrepancy_present", columns)
         finally:
             conn.close()
 
@@ -377,7 +500,7 @@ class TestContentStore(unittest.TestCase):
             second.join()
 
         self.assertEqual(errors, [])
-        self.assertEqual(results, ["4", "4"])
+        self.assertEqual(results, ["9", "9"])
 
     def test_external_cache_allows_fresh_bootstrap_but_other_siblings_do_not(self):
         from core.fetch.storage import content_store
@@ -423,9 +546,9 @@ class TestContentStore(unittest.TestCase):
         try:
             self.assertEqual(
                 conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
-                "4",
+                "9",
             )
-            self.assertTrue(content_store._v4_schema_is_valid(conn))
+            self.assertTrue(content_store._current_schema_is_valid(conn))
         finally:
             conn.close()
         with open(watch_path, "rb") as handle:
@@ -935,6 +1058,8 @@ class TestContentStore(unittest.TestCase):
         ref = {
             **self.REF,
             "doi": None,
+            # A tool-fetched text is reused only for a work with a scholarly identifier.
+            "arxiv_id": "1412.6980",
             "title": "Adam: A Method for Stochastic Optimization",
             "raw_entry": (
                 "Diederik P. Kingma and Jimmy Ba. Adam: A Method for Stochastic "
@@ -979,7 +1104,7 @@ class TestContentStore(unittest.TestCase):
 
         self.assertEqual(cached["parsed_text_id"], entry["parsed_text_id"])
 
-    def test_resolve_conflict_does_not_override_exact_cited_url_provenance(self):
+    def test_web_only_exact_cited_url_text_is_not_reused_across_runs(self):
         from core.fetch.storage import content_store
         from core.parse.source_text import PREPARATION_VERSION
 
@@ -1035,7 +1160,10 @@ class TestContentStore(unittest.TestCase):
             resolve_result=resolve_result,
         )
 
-        self.assertEqual(cached["parsed_text_id"], entry["parsed_text_id"])
+        # A page known only by its URL is never reused across runs (A8 D9), so
+        # the conflicting Resolve result is moot: the page is fetched again.
+        self.assertIsNone(cached)
+        self.assertIsNotNone(entry["parsed_text_id"])
 
     def test_official_report_catalogue_identity_is_reusable_without_live_context(self):
         from core.fetch.storage import content_store
@@ -1053,24 +1181,20 @@ class TestContentStore(unittest.TestCase):
             "https://cdn.openai.com/research-covers/language-unsupervised/"
             "language_understanding_paper.pdf"
         )
-        path = os.path.join(self.tmp.name, "openai-report.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(
-                "Improving Language Understanding by Generative Pre-Training\n"
-                "Alec Radford\nAbstract\n" + "Substantive report body. " * 100
-            )
+        text = (
+            "Improving Language Understanding by Generative Pre-Training\n"
+            "Alec Radford\nAbstract\n" + "Substantive report body. " * 100
+        )
 
         self.assertTrue(
-            content_store._reusable_fulltext_identity_ok(ref, path, source_ref)
+            content_store._reusable_fulltext_identity_ok(ref, text, source_ref)
         )
 
     def test_externally_corroborated_cache_retains_capped_identity_contract(self):
         from core.fetch.storage import content_store
         from core.resolve import sources
 
-        path = os.path.join(self.tmp.name, "institutional-award.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("Official institutional award text. " * 100)
+        text = "Official institutional award text. " * 100
         ref = {
             "title": "ARB/01/8, Award, 12 May",
             "raw_entry": "CMS Gas Transmission v Argentina, ARB/01/8, Award, 12 May.",
@@ -1095,7 +1219,7 @@ class TestContentStore(unittest.TestCase):
             self.assertTrue(
                 content_store._reusable_fulltext_identity_ok(
                     ref,
-                    path,
+                    text,
                     "https://official.example/award.pdf",
                     **kwargs,
                 )
@@ -1103,7 +1227,7 @@ class TestContentStore(unittest.TestCase):
             self.assertFalse(
                 content_store._reusable_fulltext_identity_ok(
                     ref,
-                    path,
+                    text,
                     "https://official.example/award.pdf",
                     **{**kwargs, "match_score": 0.8},
                 )
@@ -1116,7 +1240,7 @@ class TestContentStore(unittest.TestCase):
             self.assertFalse(
                 content_store._reusable_fulltext_identity_ok(
                     ref,
-                    path,
+                    text,
                     "https://official.example/award.pdf",
                     **kwargs,
                 )
@@ -1128,12 +1252,12 @@ class TestContentStore(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"core.parse.source_text": None}):
             self.assertIsNone(content_store._current_preparation_version())
 
-    def test_cached_quality_oserror_is_unavailable(self):
+    def test_cached_quality_is_unavailable_without_quality_checker(self):
         from core.fetch.storage import content_store
 
-        with mock.patch("builtins.open", side_effect=OSError):
+        with mock.patch.dict(sys.modules, {"core.fetch.extraction.pdf": None}):
             self.assertEqual(
-                content_store._cached_fulltext_quality_status("unreadable.txt"),
+                content_store._cached_fulltext_quality_status("Cached text"),
                 "unavailable",
             )
 
@@ -1194,13 +1318,36 @@ class TestContentStore(unittest.TestCase):
 
     def test_seed_reusable_sources_rehydrates_run_before_fetch(self):
         from core.app.phases import fetch as fetch_phase
-        from core.resolve import sources
+        from core.fetch.storage import content_store
         from core.infra.db import RunRepository
 
         run1 = self._make_run("run-seed-a")
         run2 = self._make_run("run-seed-b")
-        sources.store_text(run1, dict(self.REF), "fulltext", "user", "Reusable full text.",
-                           supplied_by="user", supplied_via="user_txt", file_format="txt")
+        # Older Windows catalogue writes translated LF even when the input
+        # already had CRLF. Preserve the recorded representation in the run.
+        text = "Reusable full text.\r\nSecond line with an accented character: é."
+        original = Path(self.tmp.name, "capture.txt")
+        original.write_text(text, encoding="utf-8")
+        identity = dict(self.REF)
+        library_item = content_store.archive_user_original(
+            run1, str(original), ref=identity, supplied_via="user_library_review",
+            file_format="txt", move=False, protect_existing_fulltext=True,
+            fulltext_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            fulltext_char_count=len(text),
+        )
+        cached = content_store.record_parsed_text(
+            run1, identity, "fulltext", "user", text,
+            source_ref="https://example.org/browser-capture", mapping="cited_url",
+            supplied_by="user", supplied_via="user_library_review", file_format="txt",
+            provenance_relation="officially_surfaced_copy",
+            library_item_id=library_item["library_item_id"],
+            extraction_method="html", extraction_flags=["repeated_line"],
+            preparation={"preparation_flags": ["fixture_preparation"]},
+            _reuse_library_content=True, protect_existing_fulltext=True,
+        )
+        windows_cache_bytes = text.replace("\n", "\r\n").encode("utf-8")
+        Path(cached["stored_path"]).write_bytes(windows_cache_bytes)
+        before = content_store.debug_snapshot(run1)
 
         checkpointed = []
         seeded = fetch_phase._seed_reusable_sources(
@@ -1218,12 +1365,44 @@ class TestContentStore(unittest.TestCase):
 
         repo = RunRepository.open(run2)
         try:
-            exists = repo.source_text_exists("ref-1", tier="fulltext")
+            entry, = repo.source_manifest_payload()["entries"]
             completion = repo.list_integrity_unit_completions("fetch_cache_seed")[0]
         finally:
             repo.close()
-        self.assertTrue(exists)
+        self.assertEqual(entry["source_ref"], "https://example.org/browser-capture")
+        self.assertEqual(entry.get("provenance_relation"), "officially_surfaced_copy")
+        self.assertIn("repeated_line", entry["extraction_flags"])
+        self.assertEqual(
+            Path(run2, "sources", entry["stored_as"]).read_bytes(), text.encode("utf-8")
+        )
         self.assertEqual(completion["payload"]["document_relation"]["decision"], "inconclusive")
+        self.assertEqual(content_store.debug_snapshot(run1), before)
+        self.assertEqual(Path(cached["stored_path"]).read_bytes(), windows_cache_bytes)
+
+        run3 = self._make_run("run-seed-corrupt")
+        # Same character count and readable UTF-8: the digest must catch this.
+        Path(cached["stored_path"]).write_bytes(text.replace("é", "a").encode("utf-8"))
+        self.assertEqual(
+            fetch_phase._seed_reusable_sources(run3, {"ref-1": identity}),
+            {"fulltext": 0, "abstract": 0},
+        )
+        self.assertEqual(content_store.debug_snapshot(run1), before)
+
+        # v9 enforces NOT NULL but can still contain an invalid empty digest.
+        # A cache row without trustworthy verification metadata is a miss.
+        Path(cached["stored_path"]).write_bytes(text.encode("utf-8"))
+        with closing(sqlite3.connect(before["db_path"])) as conn, conn:
+            conn.execute(
+                "UPDATE parsed_texts SET sha256 = '' WHERE parsed_text_id = ?",
+                (cached["parsed_text_id"],),
+            )
+        run4 = self._make_run("run-seed-missing-digest")
+        before = content_store.debug_snapshot(run1)
+        self.assertEqual(
+            fetch_phase._seed_reusable_sources(run4, {"ref-1": identity}),
+            {"fulltext": 0, "abstract": 0},
+        )
+        self.assertEqual(content_store.debug_snapshot(run1), before)
 
     def test_fresh_state_isolates_cold_paper_without_disabling_ordinary_reuse(self):
         from core.app.phases import fetch as fetch_phase
@@ -1236,15 +1415,17 @@ class TestContentStore(unittest.TestCase):
         run_b = self._make_run("run-cold-target")
 
         os.environ["CITATION_VERIFIER_STATE_DIR"] = state_a
+        stored_ref = dict(self.REF)
         sources.store_text(
             run_a,
-            dict(self.REF),
+            stored_ref,
             "fulltext",
             "user",
             "Reusable outside a cold benchmark.",
             supplied_by="user",
             supplied_via="user_txt",
             file_format="txt",
+            library_ref=stored_ref,
         )
         self.assertIsNotNone(
             content_store.find_reusable_parsed_text(
@@ -1364,7 +1545,8 @@ class TestContentStore(unittest.TestCase):
         identity_hash = hashlib.sha256(identity_key.encode("utf-8")).hexdigest()
         expected_name = hashlib.sha256(
             f"{identity_hash}{source_hash}".encode("ascii")
-        ).hexdigest() + ".pdf"
+        ).hexdigest()[:48] + ".pdf"
+        expected_name = f"{content_store._slug(ref['title'])}_{expected_name}"
         stored = Path(archived["stored_path"])
         self.assertEqual(stored.name, expected_name)
         self.assertLessEqual(len(stored.name), 76)
@@ -1439,6 +1621,38 @@ class TestContentStore(unittest.TestCase):
             Path(snapshot["storage_root"], first["stored_relpath"]).read_bytes(),
             b"same bytes on every archive",
         )
+
+    def test_archive_user_original_keeps_path_after_title_enrichment(self):
+        from core.app.library import catalog
+        from core.fetch.storage import content_store
+
+        run = self._make_run("run-archive-title-enrichment")
+        ref = dict(self.REF)
+        source_a = Path(self.tmp.name, "title-a.pdf")
+        source_b = Path(self.tmp.name, "title-b.pdf")
+        source_a.write_bytes(b"same original bytes after metadata enrichment")
+        source_b.write_bytes(source_a.read_bytes())
+        first = content_store.archive_user_original(
+            run, str(source_a), ref=ref, supplied_via="test", move=False,
+        )
+        enriched_title = "An Enriched Bibliographic Title"
+        catalog.record_work(
+            run,
+            {**ref, "title": enriched_title},
+            metadata={"title": enriched_title},
+            provenance={"kind": "manual"},
+        )
+        second = content_store.archive_user_original(
+            run,
+            str(source_b),
+            ref={**ref, "title": enriched_title},
+            supplied_via="test",
+            move=False,
+        )
+
+        assert second["library_item_id"] == first["library_item_id"]
+        assert second["stored_relpath"] == first["stored_relpath"]
+        assert len(content_store.debug_snapshot(run)["tables"]["library_items"]) == 1
 
     def test_archive_user_original_keeps_different_bytes_for_same_identity_and_basename(self):
         from core.fetch.storage import content_store
@@ -1539,9 +1753,10 @@ class TestContentStore(unittest.TestCase):
         pair_hash = hashlib.sha256(
             f"{identity_hash}{source_hash}".encode("ascii")
         ).hexdigest()
-        destination = Path(
-            content_store.user_library_dir(run_dir, "pdf"), f"{pair_hash}.pdf"
+        relative = content_store.library_original_relpath(
+            ref, source_hash, "pdf", source.name,
         )
+        destination = Path(content_store.storage_root(run_dir), *relative.split("/"))
         content_store.preflight(run_dir)
         destination.parent.mkdir(parents=True, exist_ok=True)
         original_exists = content_store.os.path.exists
@@ -1633,3 +1848,593 @@ class TestContentStore(unittest.TestCase):
             b"owned source bytes",
         )
         self.assertEqual(len(content_store.debug_snapshot(run_dir)["tables"]["library_items"]), 2)
+
+    def _make_legacy_store(self, name="legacy-store"):
+        from core.fetch.storage import content_store
+
+        run_dir = str(Path(self.tmp.name, "runs", name, ".desktop-cache-anchor"))
+        environ = {content_store.ENV_STATE_DIR: str(Path(self.tmp.name, name))}
+        root = Path(content_store.storage_root(run_dir, environ=environ))
+        root.mkdir(parents=True)
+        db = sqlite3.connect(root / content_store.DB_FILENAME)
+        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT INTO meta VALUES('schema_version', '4')")
+        db.execute("INSERT INTO meta VALUES('fixture', 'preserve me')")
+        db.commit()
+        db.close()
+        files = {
+            "user_library/original.pdf": b"original PDF bytes",
+            "parsed_cache/fulltext/article.txt": b"parsed full text",
+            "external_cache/provider/item.bin": b"external cache bytes",
+            "resolver-coverage.sqlite": b"resolver catalog bytes",
+            "resolver-coverage.sqlite-wal": b"resolver wal bytes",
+            "resolver-coverage.sqlite-shm": b"resolver shm bytes",
+            "journal-authority/catalog.bin": b"journal catalog bytes",
+        }
+        for relative, contents in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(contents)
+        return run_dir, environ, root, files
+
+    def _make_opaque_owned_store(self, name="opaque-store"):
+        from core.fetch.storage import content_store
+
+        run_dir = str(Path(self.tmp.name, "runs", name, ".desktop-cache-anchor"))
+        environ = {content_store.ENV_STATE_DIR: str(Path(self.tmp.name, name))}
+        root = Path(content_store.storage_root(run_dir, environ=environ))
+        root.mkdir(parents=True)
+        db = sqlite3.connect(root / content_store.DB_FILENAME)
+        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT INTO meta VALUES('unrecognized_key', 'opaque value')")
+        db.commit()
+        db.close()
+        files = {
+            "user_library/original.pdf": b"opaque original bytes",
+            "parsed_cache/fulltext/article.txt": b"opaque parsed text",
+            "external_cache/provider/item.bin": b"opaque cache bytes",
+        }
+        for relative, contents in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(contents)
+        return run_dir, environ, root, files
+
+    def _make_missing_database_owned_store(self, name="missing-database-store"):
+        from core.fetch.storage import content_store
+
+        run_dir, environ, root, _ = self._make_opaque_owned_store(name)
+        (root / content_store.DB_FILENAME).unlink()
+        shutil.rmtree(root / content_store.PARSED_CACHE_SUBDIR)
+        shutil.rmtree(root / content_store._EXTERNAL_CACHE_SUBDIR)
+        (root / ".content-store-bootstrap.lock").write_bytes(b"")
+        (root / "resolver-coverage.sqlite").write_bytes(b"catalog bytes")
+        (root / "journal-authority").mkdir()
+        return run_dir, environ, root
+
+    @staticmethod
+    def _tree_bytes(root):
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()
+        }
+
+    def test_legacy_library_backup_preserves_whole_store_and_bootstraps_current_store(self):
+        from core.app.library_recovery import inspect_library_store, recover_legacy_library_store
+        from core.fetch.storage import content_store
+
+        run_dir, environ, root, _ = self._make_legacy_store()
+        before = self._tree_bytes(root)
+
+        status = inspect_library_store(run_dir, environ=environ)
+        self.assertEqual(status.state, "legacy")
+        self.assertEqual(status.schema_version, "4")
+
+        backup = recover_legacy_library_store(
+            run_dir, "backup", environ=environ,
+        )
+
+        self.assertFalse(root.joinpath("user_library").exists())
+        self.assertEqual(self._tree_bytes(Path(backup)), before)
+        fresh = sqlite3.connect(content_store.db_path(run_dir, environ=environ))
+        try:
+            self.assertEqual(
+                fresh.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
+                "9",
+            )
+        finally:
+            fresh.close()
+        self.assertEqual(inspect_library_store(run_dir, environ=environ).state, "current")
+
+    def test_legacy_library_delete_only_removes_selected_store_and_rechecks_version(self):
+        from core.app.library_recovery import recover_legacy_library_store
+        from core.fetch.storage import content_store
+
+        run_dir, environ, root, _ = self._make_legacy_store("delete-store")
+        state = Path(environ[content_store.ENV_STATE_DIR])
+        runs = state / "runs"
+        runs.mkdir(parents=True)
+        (runs / "kept-run.sqlite").write_bytes(b"run history")
+        (state / ".env").write_bytes(b"settings")
+
+        changed = sqlite3.connect(root / content_store.DB_FILENAME)
+        changed.execute(
+            "UPDATE meta SET value=? WHERE key='schema_version'",
+            (str(content_store.SCHEMA_VERSION),),
+        )
+        changed.commit()
+        changed.close()
+        before = self._tree_bytes(root)
+        with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+            recover_legacy_library_store(run_dir, "delete", environ=environ)
+        self.assertEqual(self._tree_bytes(root), before)
+
+        changed = sqlite3.connect(root / content_store.DB_FILENAME)
+        changed.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+        changed.commit()
+        changed.close()
+        recover_legacy_library_store(run_dir, "delete", environ=environ)
+
+        self.assertTrue((runs / "kept-run.sqlite").is_file())
+        self.assertEqual((state / ".env").read_bytes(), b"settings")
+        self.assertTrue(Path(content_store.db_path(run_dir, environ=environ)).is_file())
+        self.assertFalse((root / "user_library").exists())
+        self.assertFalse((root / "parsed_cache").exists())
+        fresh = sqlite3.connect(content_store.db_path(run_dir, environ=environ))
+        try:
+            self.assertEqual(
+                fresh.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
+                "9",
+            )
+        finally:
+            fresh.close()
+
+    def test_legacy_library_backup_uses_collision_safe_sibling(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("collision-store")
+        with mock.patch.object(recovery, "_utc_stamp", return_value="fixed-stamp"):
+            collision = root.with_name(
+                f"{root.name}.legacy-v4-backup-fixed-stamp"
+            )
+            collision.mkdir()
+            (collision / "kept.txt").write_bytes(b"prior backup")
+            backup = recovery.recover_legacy_library_store(
+                run_dir, "backup", environ=environ,
+            )
+
+        self.assertNotEqual(backup, collision)
+        self.assertEqual((collision / "kept.txt").read_bytes(), b"prior backup")
+        self.assertTrue(Path(backup).is_dir())
+
+    def test_legacy_library_move_uses_chosen_parent_without_overwriting_archives(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("move-store")
+        destination = Path(self.tmp.name, "chosen-destination")
+        destination.mkdir()
+        before = self._tree_bytes(root)
+        collision = destination / f"{root.name}.legacy-v4-moved-fixed-stamp"
+        collision.mkdir()
+        (collision / "keep.txt").write_bytes(b"prior archive")
+
+        with mock.patch.object(recovery, "_utc_stamp", return_value="fixed-stamp"):
+            archive = recovery.recover_legacy_library_store(
+                run_dir, "move", environ=environ,
+                expected=recovery.inspect_library_store(run_dir, environ=environ),
+                destination_parent=destination,
+            )
+
+        archive = Path(archive)
+        self.assertEqual(archive.parent, destination)
+        self.assertNotEqual(archive, collision)
+        self.assertEqual((collision / "keep.txt").read_bytes(), b"prior archive")
+        self.assertEqual(self._tree_bytes(archive / root.name), before)
+        self.assertFalse((root / "user_library" / "original.pdf").exists())
+        self.assertFalse((root / "parsed_cache" / "fulltext" / "article.txt").exists())
+        self.assertEqual(recovery.inspect_library_store(run_dir, environ=environ).state, "current")
+
+    def test_legacy_library_move_rejects_destination_inside_source(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("nested-destination-store")
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+        before = self._tree_bytes(root)
+        nested_destination = root / "user_library" / "archive-parent"
+        nested_destination.mkdir()
+
+        with self.assertRaisesRegex(ValueError, "inside the selected content store"):
+            recovery.recover_legacy_library_store(
+                run_dir, "move", environ=environ, expected=status,
+                destination_parent=nested_destination,
+            )
+
+        self.assertEqual(self._tree_bytes(root), before)
+
+    def test_legacy_library_move_rejects_destination_that_resolves_to_source(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("aliased-destination-store")
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+        destination = Path(self.tmp.name, "alias-destination")
+        destination.mkdir()
+        before = self._tree_bytes(root)
+        samefile = recovery.os.path.samefile
+
+        def aliased_path(left, right):
+            if Path(left) == destination and Path(right) == root:
+                return True
+            return samefile(left, right)
+
+        with mock.patch.object(recovery.os.path, "samefile", side_effect=aliased_path):
+            with self.assertRaisesRegex(ValueError, "inside the selected content store"):
+                recovery.recover_legacy_library_store(
+                    run_dir, "move", environ=environ, expected=status,
+                    destination_parent=destination,
+                )
+
+        self.assertEqual(self._tree_bytes(root), before)
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_cross_volume_library_move_copy_failure_preserves_source_and_cleans_partial_target(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("copy-failure-store")
+        destination = Path(self.tmp.name, "copy-failure-destination")
+        destination.mkdir()
+        before = self._tree_bytes(root)
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+
+        def fail_after_partial_copy(source, target, **_kwargs):
+            Path(target).mkdir()
+            (Path(target) / "partial.bin").write_bytes(b"partial copy")
+            raise OSError("synthetic copy failure")
+
+        with mock.patch.object(recovery, "_same_volume", return_value=False), mock.patch.object(
+            recovery.shutil, "copytree", side_effect=fail_after_partial_copy,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "the original was kept: synthetic copy failure",
+            ):
+                recovery.recover_legacy_library_store(
+                    run_dir, "move", environ=environ, expected=status,
+                    destination_parent=destination,
+                )
+
+        self.assertEqual(self._tree_bytes(root), before)
+        self.assertEqual(recovery.inspect_library_store(run_dir, environ=environ).state, "legacy")
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_cross_volume_library_move_verifies_copy_before_removing_source(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("copy-success-store")
+        destination = Path(self.tmp.name, "copy-success-destination")
+        destination.mkdir()
+        before = self._tree_bytes(root)
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+
+        with mock.patch.object(recovery, "_same_volume", return_value=False):
+            archive = recovery.recover_legacy_library_store(
+                run_dir, "move", environ=environ, expected=status,
+                destination_parent=destination,
+            )
+
+        self.assertEqual(self._tree_bytes(Path(archive) / root.name), before)
+        self.assertFalse((root / "user_library" / "original.pdf").exists())
+        self.assertFalse((root / "parsed_cache" / "fulltext" / "article.txt").exists())
+        self.assertEqual(recovery.inspect_library_store(run_dir, environ=environ).state, "current")
+
+    def test_move_bootstrap_failure_reports_verified_archive_and_preserves_new_store(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("move-bootstrap-failure")
+        destination = Path(self.tmp.name, "move-bootstrap-destination")
+        destination.mkdir()
+        before = self._tree_bytes(root)
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+
+        def fail_after_partial_bootstrap(selected_run, *, environ=None):
+            root.mkdir()
+            (root / "partial-bootstrap.txt").write_bytes(b"preserve this failed output")
+            raise OSError("synthetic bootstrap failure")
+
+        with mock.patch.object(recovery.content_store, "preflight", side_effect=fail_after_partial_bootstrap):
+            with self.assertRaisesRegex(RuntimeError, "verified move archive is at"):
+                recovery.recover_legacy_library_store(
+                    run_dir, "move", environ=environ, expected=status,
+                    destination_parent=destination,
+                )
+
+        archive = next(destination.glob("content_store.legacy-v4-moved-*"))
+        self.assertEqual(self._tree_bytes(archive / root.name), before)
+        self.assertEqual((root / "partial-bootstrap.txt").read_bytes(), b"preserve this failed output")
+
+    def test_opaque_owned_store_can_only_be_recovered_after_explicit_inspection(self):
+        import core.app.library_recovery as recovery
+        from core.fetch.storage import content_store
+
+        destination = Path(self.tmp.name, "opaque-destination")
+        destination.mkdir()
+        for missing_database in (False, True):
+            with self.subTest(missing_database=missing_database):
+                if missing_database:
+                    run_dir, environ, root = self._make_missing_database_owned_store(
+                        "missing-db-move-store",
+                    )
+                else:
+                    run_dir, environ, root, _ = self._make_opaque_owned_store(
+                        "opaque-move-store",
+                    )
+                status = recovery.inspect_library_store(run_dir, environ=environ)
+                self.assertEqual(status.state, "blocked")
+                self.assertTrue(status._opaque_recovery)
+                if missing_database:
+                    self.assertEqual(status.reason, "content store database is missing")
+                before = self._tree_bytes(root)
+
+                with self.assertRaisesRegex(ValueError, "requires confirmation"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "move", environ=environ, destination_parent=destination,
+                    )
+
+                archive = recovery.recover_legacy_library_store(
+                    run_dir, "move", environ=environ, expected=status,
+                    destination_parent=destination,
+                )
+                self.assertEqual(self._tree_bytes(Path(archive) / root.name), before)
+                self.assertFalse((root / "user_library" / "original.pdf").exists())
+                if not missing_database:
+                    self.assertFalse((root / "parsed_cache" / "fulltext" / "article.txt").exists())
+                fresh = sqlite3.connect(content_store.db_path(run_dir, environ=environ))
+                try:
+                    self.assertEqual(
+                        fresh.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
+                        str(content_store.SCHEMA_VERSION),
+                    )
+                finally:
+                    fresh.close()
+
+    def test_opaque_recovery_rejects_unowned_protected_and_changed_stores(self):
+        import core.app.library_recovery as recovery
+        from core.fetch.storage import content_store
+
+        for missing_database in (False, True):
+            with self.subTest(missing_database=missing_database):
+                if missing_database:
+                    run_dir, environ, root = self._make_missing_database_owned_store(
+                        "missing-db-changed-store",
+                    )
+                else:
+                    run_dir, environ, root, _ = self._make_opaque_owned_store(
+                        "opaque-changed-store",
+                    )
+                expected = recovery.inspect_library_store(run_dir, environ=environ)
+                self.assertTrue(expected._opaque_recovery)
+                destination = Path(
+                    self.tmp.name,
+                    "missing-db-changed-destination" if missing_database
+                    else "opaque-changed-destination",
+                )
+                destination.mkdir()
+                original = root / "user_library" / "original.pdf"
+                original.write_bytes(b"changed after inspection")
+                before = self._tree_bytes(root)
+                with self.assertRaisesRegex(ValueError, "changed after"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "move", environ=environ, expected=expected,
+                        destination_parent=destination,
+                    )
+                self.assertEqual(self._tree_bytes(root), before)
+                self.assertEqual(list(destination.iterdir()), [])
+
+                unowned = root / "unowned.txt"
+                unowned.write_bytes(b"not an owned store entry")
+                blocked = recovery.inspect_library_store(run_dir, environ=environ)
+                self.assertEqual(blocked.state, "blocked")
+                self.assertFalse(blocked._opaque_recovery)
+                unowned_before = self._tree_bytes(root)
+                with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "delete", environ=environ, expected=blocked,
+                    )
+                self.assertEqual(self._tree_bytes(root), unowned_before)
+
+                unowned.unlink()
+                protected_before = self._tree_bytes(root)
+                protected = {**environ, "CITATION_VERIFIER_INTEGRITY_SOCKET": "authority.sock"}
+                protected_status = recovery.inspect_library_store(run_dir, environ=protected)
+                self.assertFalse(protected_status._opaque_recovery)
+                with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "delete", environ=protected, expected=protected_status,
+                    )
+                self.assertEqual(self._tree_bytes(root), protected_before)
+
+                wrong_environment = {
+                    **environ,
+                    content_store.ENV_STATE_DIR: str(Path(
+                        self.tmp.name,
+                        "wrong-state-missing-db" if missing_database else "wrong-state-opaque",
+                    )),
+                }
+                wrong_root = Path(content_store.storage_root(run_dir, environ=wrong_environment))
+                with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "delete", environ=wrong_environment, expected=expected,
+                    )
+                self.assertFalse(wrong_root.exists())
+                self.assertEqual(self._tree_bytes(root), protected_before)
+
+                with self.subTest(missing_database=missing_database, guard="symlink"):
+                    link = root / "user_library" / "linked-directory"
+                    link_target = Path(
+                        self.tmp.name,
+                        "missing-db-link-target" if missing_database else "opaque-link-target",
+                    )
+                    link_target.mkdir()
+                    try:
+                        link.symlink_to(link_target, target_is_directory=True)
+                    except OSError as exc:
+                        self.skipTest(f"directory symlinks unavailable: {exc}")
+                    linked_status = recovery.inspect_library_store(run_dir, environ=environ)
+                    self.assertFalse(linked_status._opaque_recovery)
+                    linked_before = self._tree_bytes(root)
+                    with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+                        recovery.recover_legacy_library_store(
+                            run_dir, "delete", environ=environ, expected=linked_status,
+                        )
+                    self.assertTrue(link.is_symlink())
+                    self.assertEqual(self._tree_bytes(root), linked_before)
+
+        run_dir, environ, root = self._make_missing_database_owned_store(
+            "missing-db-without-user-data",
+        )
+        shutil.rmtree(root / "user_library")
+        before = self._tree_bytes(root)
+        status = recovery.inspect_library_store(run_dir, environ=environ)
+        self.assertEqual(status.state, "fresh")
+        self.assertFalse(status._opaque_recovery)
+        with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+            recovery.recover_legacy_library_store(
+                run_dir, "delete", environ=environ, expected=status,
+            )
+        self.assertEqual(self._tree_bytes(root), before)
+
+    def test_opaque_recovery_rejects_a_store_that_becomes_current(self):
+        import core.app.library_recovery as recovery
+        from core.fetch.storage import content_store
+
+        for missing_database in (False, True):
+            with self.subTest(missing_database=missing_database):
+                if missing_database:
+                    run_dir, environ, root = self._make_missing_database_owned_store(
+                        "missing-db-current-transition",
+                    )
+                else:
+                    run_dir, environ, root, _ = self._make_opaque_owned_store(
+                        "opaque-current-transition",
+                    )
+                expected = recovery.inspect_library_store(run_dir, environ=environ)
+                self.assertTrue(expected._opaque_recovery)
+                shutil.rmtree(root)
+                content_store.preflight(run_dir, environ=environ)
+                sidecars = {
+                    f"{content_store.DB_FILENAME}-wal",
+                    f"{content_store.DB_FILENAME}-shm",
+                }
+                before = {
+                    path: contents for path, contents in self._tree_bytes(root).items()
+                    if path not in sidecars
+                }
+                self.assertEqual(
+                    recovery.inspect_library_store(run_dir, environ=environ).state,
+                    "current",
+                )
+
+                with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+                    recovery.recover_legacy_library_store(
+                        run_dir, "delete", environ=environ, expected=expected,
+                    )
+
+                after = {
+                    path: contents for path, contents in self._tree_bytes(root).items()
+                    if path not in sidecars
+                }
+                self.assertEqual(after, before)
+
+    def test_legacy_library_delete_failure_keeps_staged_store_and_skips_bootstrap(self):
+        import core.app.library_recovery as recovery
+
+        run_dir, environ, root, _ = self._make_legacy_store("failed-delete-store")
+        before = self._tree_bytes(root)
+        with mock.patch.object(
+            recovery.shutil, "rmtree", side_effect=PermissionError("busy file"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "remaining files are preserved at"):
+                recovery.recover_legacy_library_store(
+                    run_dir, "delete", environ=environ,
+                )
+
+        staged = next(root.parent.glob(root.name + ".legacy-v4-delete-*"))
+        self.assertEqual(self._tree_bytes(staged), before)
+        self.assertFalse(root.exists())
+
+    def test_legacy_recovery_rejects_future_corrupt_and_protected_stores(self):
+        from core.app.library_recovery import inspect_library_store, recover_legacy_library_store
+        from core.fetch.storage import content_store
+
+        run_dir, environ, root, _ = self._make_legacy_store("unsupported-store")
+        db_path = root / content_store.DB_FILENAME
+        db = sqlite3.connect(db_path)
+        db.execute(
+            "UPDATE meta SET value=? WHERE key='schema_version'",
+            (str(content_store.SCHEMA_VERSION),),
+        )
+        db.commit()
+        db.close()
+        before = self._tree_bytes(root)
+        self.assertEqual(inspect_library_store(run_dir, environ=environ).state, "blocked")
+        with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+            recover_legacy_library_store(run_dir, "backup", environ=environ)
+        self.assertEqual(self._tree_bytes(root), before)
+
+        db = sqlite3.connect(db_path)
+        db.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+        db.commit()
+        db.close()
+        protected = {**environ, "CITATION_VERIFIER_INTEGRITY_SOCKET": "authority.sock"}
+        self.assertEqual(inspect_library_store(run_dir, environ=protected).state, "blocked")
+        with self.assertRaisesRegex(ValueError, "no longer an eligible legacy store"):
+            recover_legacy_library_store(run_dir, "delete", environ=protected)
+        self.assertTrue(root.is_dir())
+
+        db_path.write_bytes(b"not a sqlite database")
+        self.assertEqual(inspect_library_store(run_dir, environ=environ).state, "blocked")
+        self.assertEqual(db_path.read_bytes(), b"not a sqlite database")
+
+
+def test_store_in_a_data_folder_with_uri_special_characters_stays_readable(tmp_path):
+    from core.fetch.storage import content_store
+
+    name = "data #1 %41" + ("" if sys.platform == "win32" else " ?x")  # '?' is not a Windows file name character
+    state = tmp_path / name
+    state.mkdir()
+    environ = {content_store.ENV_STATE_DIR: str(state)}
+    run_dir = str(tmp_path / "runs" / "special")
+    Path(run_dir).mkdir(parents=True)
+
+    content_store.preflight(run_dir, environ)
+    content_store.preflight(run_dir, environ)  # the second open inspects the existing store
+    db_file = content_store.db_path(run_dir, environ)
+
+    content_store._inspect_existing_store(db_file)
+    assert content_store._probe_existing_schema_version(db_file) == str(content_store.SCHEMA_VERSION)
+
+
+def test_an_original_on_another_windows_drive_enters_the_library(tmp_path, monkeypatch):
+    from core.fetch.storage import content_store
+
+    environ = {content_store.ENV_STATE_DIR: str(tmp_path / "state")}
+    run_dir = tmp_path / "runs" / "other-drive"
+    run_dir.mkdir(parents=True)
+    original = tmp_path / "usb" / "article.txt"
+    original.parent.mkdir()
+    original.write_text("The text of the article.", encoding="utf-8")
+    relpath = os.path.relpath
+
+    def across_drives(path, start=os.curdir):
+        if Path(path).is_relative_to(original.parent) != Path(start).is_relative_to(original.parent):
+            raise ValueError("path is on mount 'E:', start on mount 'C:'")
+        return relpath(path, start)
+
+    monkeypatch.setattr(os.path, "relpath", across_drives)
+    ref = {"ref_id": "r1", "title": "A Study", "authors": ["Ada Smith"], "year": "2020",
+           "doi": "10.1234/other-drive"}
+    for _again in range(2):  # the second time it is already there
+        item = content_store.archive_user_original(
+            str(run_dir), str(original), ref=ref, supplied_via="user_txt",
+            file_format="txt", move=False, environ=environ,
+        )
+        stored = Path(content_store.storage_root(str(run_dir), environ), item["stored_relpath"])
+        assert stored.read_bytes() == original.read_bytes()

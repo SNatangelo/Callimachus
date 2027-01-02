@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from core.infra.db import RunRepository
 from core.infra.integrity import IntegrityGateError, RunIntegrityGate
+from core.report.user_supplied_not_found import derived_resolve_map
 from core.shared.typed_canonical import encode
 
 
@@ -54,7 +55,10 @@ def read_snapshot(run_dir: str) -> dict:
         repo._conn.execute("BEGIN")
         run = repo.get_run()
         parse = repo.effective_parse_payload()
-        results = repo.resolve_payload_map()
+        manifest_entries = repo.source_manifest_payload().get("entries", [])
+        # Same derivation as the report: a source the user supplied confirms
+        # identity, and Verify's admission of a user text the program did not find.
+        results = derived_resolve_map(repo, manifest_entries)
         refs = parse.get("references") or []
         if not refs:
             raise ValueError("no parsed references: complete Parse before exporting")

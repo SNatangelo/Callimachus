@@ -17,9 +17,19 @@ import sys
 import tempfile
 import venv
 
-from packaging.version import InvalidVersion, Version
+try:
+    from packaging.version import InvalidVersion, Version
+except ModuleNotFoundError as exc:
+    # The Store recipe audits a fresh runtime venv that holds only the hash-verified pip
+    # (packaging/bootstrap_pip.py); use the copy pip vendors rather than installing another package.
+    # Only a missing top-level 'packaging' qualifies: any other import failure stays fatal.
+    if exc.name != "packaging":
+        raise
+    from pip._vendor.packaging.version import InvalidVersion, Version
 
 AUDITOR_VERSION = "2.10.1"
+AUDITOR_LOCK = "packaging/audit-tool-lock.txt"
+AUDITOR_LOCK_MARKER = "callimachus-audit-tool-lock.sha256"
 REPORT_NAME = "dependency-audit.json"
 RECEIPT_NAME = "_dependency-audit-receipt.json"
 
@@ -111,8 +121,8 @@ def _source_security_inputs(root: Path) -> tuple[dict, dict, dict, dict, str]:
                 or type(row["size_bytes"]) is not int or row["size_bytes"] <= 0):
             raise DependencyAuditError(f"invalid verified {name} source coordinates")
         by_name[name] = row
-    if set(by_name) != {"brotli", "pillow"}:
-        raise DependencyAuditError("security source overrides must contain exactly Brotli and Pillow")
+    if set(by_name) != {"brotli", "pillow", "cryptography"}:
+        raise DependencyAuditError("security source overrides must contain exactly Brotli, Pillow and cryptography")
     native_source = raw.get("pillow_brotli_native_source")
     expected_native_source = {
         "filename": "brotli-1.2.1-github.tar.gz",
@@ -407,16 +417,25 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int = 6
 def _auditor_python(root: Path, work: Path) -> Path:
     tool = work / "tool-venv"
     python = tool / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.is_file():
-        venv.EnvBuilder(with_pip=True).create(tool)
+    # pip in hash mode keeps an installed distribution that satisfies its pin without checking
+    # it, so only a venv filled from this very lock is reused; any other one is rebuilt empty.
+    try:
+        lock_sha256 = hashlib.sha256((root / AUDITOR_LOCK).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise DependencyAuditError("the isolated audit tool lock is missing") from exc
+    marker = tool / AUDITOR_LOCK_MARKER
+    if not (python.is_file() and marker.is_file()
+            and marker.read_bytes() == lock_sha256.encode("ascii") + b"\n"):
+        venv.EnvBuilder(with_pip=True, clear=True).create(tool)
     env = _environment(work)
     bootstrap = _run([str(python), str(root / "packaging/bootstrap_pip.py")], cwd=root, env=env)
     if bootstrap.returncode:
         raise DependencyAuditError("could not qualify the isolated auditor's pip")
+    # Every distribution of the tool, transitive ones included, is hash-locked.
     install = _run([
         str(python), "-m", "pip", "--isolated", "install", "--only-binary=:all:",
-        "--index-url", "https://pypi.org/simple", "-c",
-        str(root / "packaging/release-constraints.txt"), f"pip-audit=={AUDITOR_VERSION}",
+        "--index-url", "https://pypi.org/simple", "--require-hashes",
+        "-r", str(root / AUDITOR_LOCK),
     ], cwd=root, env=env)
     if install.returncode:
         raise DependencyAuditError("could not install the pinned isolated pip-audit tool")
@@ -426,6 +445,7 @@ def _auditor_python(root: Path, work: Path) -> Path:
     ], cwd=root, env=env, timeout=30)
     if version.returncode or version.stdout.strip() != AUDITOR_VERSION:
         raise DependencyAuditError("the isolated audit tool version is not qualified")
+    marker.write_bytes(lock_sha256.encode("ascii") + b"\n")
     return python
 
 

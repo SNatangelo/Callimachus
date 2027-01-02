@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
 import logging
 import threading
@@ -14,6 +15,8 @@ import time
 import urllib.error
 import urllib.parse
 import uuid
+
+from core.fetch.transport import public_http as _public_http
 
 _LOCAL = threading.local()
 _LOG = logging.getLogger(__name__)
@@ -49,9 +52,12 @@ def _endpoint(url: str) -> str:
             host = f"[{host}]"
         if parsed.port:
             host += f":{parsed.port}"
-        return urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+        endpoint = urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
     except Exception:
-        return ""
+        endpoint = ""
+    # The store refuses an empty endpoint: the row would be lost, and with it
+    # the trace of an empty, query-only or too malformed URL.
+    return endpoint or "invalid-url"
 
 
 def _request_url_identity(url: str) -> str:
@@ -224,6 +230,13 @@ def record_attempt(*, attempt_kind: str, method: str, url: str, started: float,
         if record.get("strategy") == "provider_callback":
             attempt_kind = "provider_callback"
         record["attempt_index"] = record.get("attempt_index", 0) + 1
+        credential = getattr(_LOCAL, "credential", None)
+        # A URL nobody can read is refused here, before connecting. The endpoint
+        # check leaves out a redirect to a bad URL: its first request did leave.
+        refused_here = (http.client.InvalidURL, _public_http.PublicFetchPolicyError)
+        if isinstance(error, refused_here) and _endpoint(url) == "invalid-url":
+            credential = None
+            admission_started_at_ms = admitted_at_ms = sent_at_ms = None
         payload = {
             "attempt_id": str(uuid.uuid4()), "request_id": record["request_id"],
             "attempt_index": record["attempt_index"], "attempt_kind": attempt_kind,
@@ -240,8 +253,6 @@ def record_attempt(*, attempt_kind: str, method: str, url: str, started: float,
                 "admitted_at_ms": admitted_at_ms,
                 "sent_at_ms": sent_at_ms,
             })
-        repo.append_fetch_transport_attempt(
-            payload, credential=getattr(_LOCAL, "credential", None)
-        )
+        repo.append_fetch_transport_attempt(payload, credential=credential)
     except Exception as exc:
         _failure(repo, "attempt", record.get("ref_id") if record else None, exc)

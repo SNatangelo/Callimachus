@@ -21,7 +21,9 @@ from __future__ import annotations
 import html
 import re
 import threading
+import unicodedata
 import urllib.parse
+from ..word_lists import word_list
 
 NAME = "scholar_archive_search"
 MANIFEST = {}
@@ -48,14 +50,7 @@ _ACCESS_RE = re.compile(r"^/work/(?P<ident>[a-z0-9]+)/access/(?P<atype>[a-z_]+)/
 # "Session Verification" interstitial served with HTTP 200 but no result list.
 # These markers identify that page so it is treated as a transient block rather
 # than a genuine empty result.
-_CHALLENGE_MARKERS = (
-    "session verification",
-    "checking your browser",
-    "enable javascript",
-    "verifying you are human",
-    "verifying your browser",
-    "just a moment",
-)
+_CHALLENGE_MARKERS = word_list("web_pages", "access_check_phrases")
 _LOCAL = threading.local()
 
 
@@ -186,29 +181,102 @@ def _entry_matches(ref: dict, entry: dict) -> bool:
     matched_title = entry.get("title") or ""
     if not cited_title or not matched_title:
         return False
+    # A shared title is not a shared work: the cited authors must be the
+    # entry's authors even when the title is identical (the result list
+    # carries no year to compare).
+    profile = _profile(ref, entry)
+    if not _first_listed_author_is_cited(profile.get("cited_first_author"), entry):
+        return False
     if _norm(matched_title) == _norm(cited_title):
         return True
-    profile = _profile(ref, entry)
     overlap = profile.get("title_overlap")
-    return bool(
-        profile.get("author_match") is True
-        and overlap is not None
-        and overlap >= 0.90
-    )
+    return overlap is not None and overlap >= 0.90
 
 
 def _profile(ref: dict, entry: dict) -> dict:
     from core.resolve import service as resolve_mod
 
-    authors = entry.get("authors") or ""
     msg = {
         "title": [entry.get("title") or ""],
-        "author": [
-            {"family": token}
-            for token in re.findall(r"[A-Za-z][A-Za-z'’-]+", authors)
-        ],
+        "author": [{"family": name} for name in _listed_names(entry)],
     }
     return resolve_mod._metadata_match_profile(ref, msg, entry.get("title") or "")
+
+
+def _listed_names(entry: dict) -> list[str]:
+    # A middle dot is a letter mark only between two l's (Catalan "Gal·la");
+    # anywhere else, spaced or not, it separates two names, as a bullet does.
+    names = re.split(
+        r"\s*(?:[,;&|/\n\r\u2022]|\band\b|(?<![lL])\u00b7|\u00b7(?![lL]))\s*",
+        entry.get("authors") or "",
+    )
+    return [name for name in names if _name_words(name)]
+
+
+# Letters NFKD leaves whole, as a manuscript written in ASCII spells them;
+# the second spelling of each is tried as well (Soerensen, Sorensen).
+_ASCII_LETTERS = (
+    str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ð": "d", "æ": "ae", "œ": "oe",
+                   "ß": "ss", "ı": "i", "þ": "th"}),
+    str.maketrans({"ø": "oe", "ł": "l", "đ": "d", "ð": "d", "æ": "ae", "œ": "oe",
+                   "ß": "ss", "ı": "i", "þ": "th"}),
+)
+_UMLAUT_DIGRAPHS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+
+
+def _name_words(name: str, letters=_ASCII_LETTERS[0]) -> list[str]:
+    text = unicodedata.normalize("NFKD", name)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    return re.findall(r"[^\W\d_]+", text.translate(letters))
+
+
+def _name_forms(name: str) -> list[list[str]]:
+    """The name's spellings as word lists.
+
+    Folded; with ä/ö/ü written ae/oe/ue (Mueller for Müller); with ø written
+    oe; and with the parts of an apostrophe name written together (OBrien for
+    O'Brien). Words a space or a hyphen separates are never joined: "Li-Ang"
+    is two given names, not "Liang", and a double-barrelled surname still
+    matches word by word ("García-López J").
+    """
+    texts = [name, unicodedata.normalize("NFC", name).casefold().translate(_UMLAUT_DIGRAPHS)]
+    texts += [re.sub(r"(?<=\w)['’](?=\w)", "", text) for text in texts]
+    forms: list[list[str]] = []
+    for text in texts:
+        for letters in _ASCII_LETTERS:
+            words = _name_words(text, letters)
+            if words and words not in forms:
+                forms.append(words)
+    return forms
+
+
+def _is_word_run(cited: list[str], listed: list[str]) -> bool:
+    """*cited* is a run of whole words of *listed*."""
+    return any(
+        listed[start:start + len(cited)] == cited
+        for start in range(len(listed) - len(cited) + 1)
+    )
+
+
+def _first_listed_author_is_cited(cited_first_author: str | None, entry: dict) -> bool:
+    """The cited first author's surname is a run of words in the first listed name.
+
+    The result list prints a name as "Given Family", "Family Given" or a bare
+    family, so the surname is looked for word by word anywhere in the name: a
+    particle ("De Luca") or a diacritic ("García", "Sorensen" or "Soerensen"
+    for "Sørensen", "Mueller" for "Müller") keeps the match, and a short surname cannot match
+    inside another word ("Li" in "Giulia"). A surname that is also a given
+    name ("James" in "James Smith") does match: the gate cannot tell which.
+    """
+    cited_forms = _name_forms(cited_first_author or "")
+    names = _listed_names(entry)
+    if not cited_forms or not names:
+        return False
+    return any(
+        _is_word_run(cited, listed)
+        for cited in cited_forms
+        for listed in _name_forms(names[0])
+    )
 
 
 def _choose_entry(ref: dict, entries: list[dict]) -> dict | None:

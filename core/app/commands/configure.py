@@ -39,6 +39,8 @@ import tempfile
 from pathlib import Path
 
 from core.invocation import format_run_examples, run_command
+from core.app.commands.hook_install_check import key_log_line
+from core.search.keys import STANDARD_WEB_KEY_REQUIRED, WEB_SEARCH_KEY_ENVS, web_search_key_configured
 
 try:
     from core.infra.integrity import signing as _signing
@@ -53,8 +55,8 @@ ACCURACY_NOTES = {
     "maximum_fallback": "full text; abstract provisional when existence is unknown",
     "standard": "full text preferred, abstract fallback on paywall  (recommended default)",
     "abstract": "abstract is the final tier",
-    "standard_web": "legacy alias of standard; generic third-party web pages are not "
-                    "admitted as citation evidence",
+    "standard_web": "standard plus a web search (Tavily or Mojeek key) for full text not found "
+                    "elsewhere; third-party pages are indirect warnings, never evidence",
 }
 ENV_ACCURACY = "CITATION_VERIFIER_ACCURACY"
 ENV_MAILTO = "CITATION_VERIFIER_MAILTO"
@@ -177,7 +179,12 @@ def _running_under_wsl(environ=None):
 # --------------------------------------------------------------------------- #
 
 def render_env(mailto, google_key, accuracy):
-    """The .env text. Mirrors .env.example, with the values filled in."""
+    """Render the minimal dotenv defaults for when the template is absent.
+
+    The fallback uses the browser_like HTTP profile. When the template is
+    available, write_env_updates initializes the file from it, including its
+    explicit plain profile.
+    """
     if accuracy not in ACCURACY_CHOICES:
         accuracy = DEFAULT_ACCURACY
     return (
@@ -457,7 +464,7 @@ def hook_command(pkg, script_rel, *, key_file=None, state_dir=None, executable=N
         argv = ["wsl.exe", "--distribution", wsl_distro, "--cd", posixpath.abspath(pkg),
                 "--exec", "env"]
         argv.extend(f"{name}={value}" for name, value in env.items())
-        argv.extend([executable, script])
+        argv.extend([executable, "-E", "-s", script])
         return subprocess.list2cmdline(argv)
     paths = ntpath if platform_name == "nt" else posixpath
     script = paths.join(pkg, *script_rel.replace("\\", "/").split("/"))
@@ -469,11 +476,11 @@ def hook_command(pkg, script_rel, *, key_file=None, state_dir=None, executable=N
     executable = paths.abspath(executable or sys.executable)
     prefix = _env_prefix(env, platform_name=platform_name)
     if platform_name == "nt":
-        base = subprocess.list2cmdline([executable, script])
+        base = subprocess.list2cmdline([executable, "-E", "-s", script])
         if prefix:
             base = f'cmd /c "{prefix}{base}"'
     else:
-        base = f"{prefix}{shlex.quote(executable)} {shlex.quote(script)}"
+        base = f"{prefix}{shlex.quote(executable)} -E -s {shlex.quote(script)}"
     return base
 
 
@@ -485,7 +492,7 @@ def _env_file_values(path):
             for line in f:
                 match = _ENV_ASSIGNMENT_RE.match(line.rstrip("\r\n"))
                 if match and match.group("name") in (
-                    ENV_MAILTO, ENV_GBOOKS, ENV_ACCURACY,
+                    ENV_MAILTO, ENV_GBOOKS, ENV_ACCURACY, *WEB_SEARCH_KEY_ENVS,
                 ):
                     name = match.group("name")
                     body = line.rstrip("\r\n")
@@ -641,6 +648,8 @@ def apply_all(*, env_path, mailto=None, google_key=None, accuracy=None,
 
     if is_frozen():
         return False, ["ERROR: " + FROZEN_CONFIGURE_MESSAGE]
+    if accuracy == "standard_web" and not web_search_key_configured({**_env_file_values(env_path), **os.environ}):
+        return False, ["ERROR: " + STANDARD_WEB_KEY_REQUIRED]  # fail closed, no downgrade
     pkg = pkg_dir()
     log = []
     instructions = None
@@ -662,11 +671,7 @@ def apply_all(*, env_path, mailto=None, google_key=None, accuracy=None,
         instructions = wire_hooks(sp, pkg, key_file=key_file, state_dir=state_dir,
                                   target=claude_hook_target, wsl_distro=wsl_distro)
         log.append(f"prepared Claude Code arm + Stop hook instructions → {instructions}")
-        if key_file:
-            log.append("  signing key path is present only in trusted Hook/CI instructions, not in .env")
-        if not key_file:
-            log.append("  ⚠ no signing key selected — the Stop hook can seal only with a "
-                       "weak sha256 (not the un-forgeable HMAC). Generate a key for full strength.")
+        log.append(key_log_line(pkg, key_file, claude_hook_target))
     ok, test_lines = self_test(key_file=key_file,
                                settings_path=None,
                                instructions_path=instructions if prepare_claude_hooks else None)

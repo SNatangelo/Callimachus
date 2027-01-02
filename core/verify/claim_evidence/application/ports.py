@@ -12,6 +12,7 @@ from ..domain.replies import (
     ExplanationEvidenceAnswer,
     FullSupportGateAnswer,
     Jury2Answer,
+    OverclaimGateAnswer,
     TopicGateAnswer,
 )
 from ..domain.types import (
@@ -25,6 +26,7 @@ from ..domain.types import (
 
 JuryReply: TypeAlias = (
     SupportGateAnswer
+    | OverclaimGateAnswer
     | FullSupportGateAnswer
     | ContraryGateAnswer
     | TopicGateAnswer
@@ -38,14 +40,44 @@ class FatalDispatchError(RuntimeError):
     """Audit or shared-state persistence failed around a physical dispatch."""
 
 
+class ProviderRateLimitedError(FatalDispatchError):
+    """Every lane admitted for one jury role is excluded by a typed rate limit.
+
+    The run stops in order: no pair is terminalized and Resume retries the
+    excluded lanes once the provider allows requests again.
+    """
+
+    def __init__(
+        self,
+        role: str,
+        lanes: tuple[tuple[str, str, str], ...],
+        retry_at_ms: int | None = None,
+    ) -> None:
+        self.role, self.lanes, self.retry_at_ms = role, lanes, retry_at_ms
+        models = ", ".join(f"{provider}:{model}" for provider, _alias, model in lanes)
+        super().__init__(
+            f"provider rate limit excluded every {role} lane ({models})"
+        )
+
+
+class DispatchStoppedError(FatalDispatchError):
+    """The user stopped the run: no pair is terminalized, Resume goes on."""
+
+
 class RequestFactoryPort(Protocol):
     def jury1_flow_request(
         self,
         stage: str,
         candidate_cycle: int,
+        excluded_span_ids: tuple[str, ...] = (),
         *,
         determined_outcome: str | None = None,
     ) -> LogicalRequest: ...
+
+    def has_selectable_spans(
+        self,
+        excluded_span_ids: tuple[str, ...],
+    ) -> bool: ...
 
     def prior_technical_failures(
         self,

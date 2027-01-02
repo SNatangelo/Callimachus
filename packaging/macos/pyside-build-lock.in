@@ -1,0 +1,7 @@
+# Inputs of pyside-build-lock.txt: the macOS PySide 6.12 source-build venv
+# (prepare_bindings.sh, Python 3.10.11). pyside-build-requirements.txt is, byte for byte,
+# the requirements overlay patch_pyside_requirements.py renders from the pinned PySide
+# source; the build refuses to go on if they differ. release-constraints.txt is not
+# applied, because its NumPy pin needs Python >= 3.11; tests check the other pins agree.
+# Regenerate the lock (from the repository root) with the command in its header.
+-r pyside-build-requirements.txt

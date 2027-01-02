@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def owned_keychain(monkeypatch,tmp_path):
     from ctypes import POINTER, byref, c_int32, c_void_p, c_char_p
-    from core.app.settings import macos_keychain as native, macos_vault
+    from core.infra.platforms.credentials.macos import keychain as native
+    from core.app.settings.platforms.macos import vault as macos_vault
     api=native._native_api()
     reference=c_void_p()
     open_keychain=api._sec.SecKeychainOpen
@@ -51,7 +52,7 @@ def owned_keychain(monkeypatch,tmp_path):
 
 
 def test_native_item_update_and_rollback_target_the_same_reference():
-    from core.app.settings import macos_keychain as native
+    from core.infra.platforms.credentials.macos import keychain as native
     service='Callimachus.PackageSmoke'
     account='native-reference-'+str(uuid.uuid4())
     reference=None
@@ -72,7 +73,9 @@ def test_native_item_update_and_rollback_target_the_same_reference():
 
 
 def test_native_legacy_import_preserves_values_and_removes_only_copied_items(monkeypatch,tmp_path):
-    from core.app.settings import credentials as store, macos_keychain as native, macos_vault as aggregate
+    from core.app.settings import credentials as store
+    from core.infra.platforms.credentials.macos import keychain as native
+    from core.app.settings.platforms.macos import vault as aggregate
     service='Callimachus.PackageSmoke'
     monkeypatch.setattr(store,'_SERVICE_NAME',service)
     monkeypatch.setenv('CALLIMACHUS_DATA_DIR', str(tmp_path/str(uuid.uuid4())))

@@ -4,22 +4,37 @@
 """Native release assembly regressions."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import zipfile
 import tarfile
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _build_folders_stay_in_their_test():
+    """``build.main()`` sets TMPDIR for its own process, which here is the suite's.
+
+    Left inside a deep test folder, it keeps Chrome from starting on Linux in
+    every later test: its socket path becomes too long.
+    """
+    with mock.patch.dict(os.environ):
+        yield
 
 
 def test_intel_mac_ocr_dependency_has_platform_specific_pin():
@@ -31,7 +46,7 @@ def test_intel_mac_ocr_dependency_has_platform_specific_pin():
     assert f"onnxruntime>=1.23; {intel_marker}" in requirements
     assert f"onnxruntime>=1.24; {other_marker}" in requirements
     assert f"onnxruntime==1.23.2; {intel_marker}" in constraints
-    assert f"onnxruntime==1.29.0; {other_marker}" in constraints
+    assert f"onnxruntime==1.32.0; {other_marker}" in constraints
 
 
 def test_qt_release_constraints_select_exact_versions_per_platform():
@@ -40,22 +55,22 @@ def test_qt_release_constraints_select_exact_versions_per_platform():
     )
     expected = {
         "win32": {
-            "pyside6": {"6.12.0"}, "pyside6-essentials": {"6.12.0"},
-            "pyside6-addons": {"6.12.0"}, "shiboken6": {"6.12.0"},
-            "pyside6-pdf": {"6.12.0.140"},
-            "pyside6-webengine": {"6.12.0.140"},
+            "pyside6": {"6.12.1"}, "pyside6-essentials": {"6.12.1"},
+            "pyside6-addons": {"6.12.1"}, "shiboken6": {"6.12.1"},
+            "pyside6-pdf": {"6.12.1.140"},
+            "pyside6-webengine": {"6.12.1.140"},
         },
         "linux": {
-            "pyside6": {"6.12.0"}, "pyside6-essentials": {"6.12.0"},
-            "pyside6-addons": {"6.12.0"}, "shiboken6": {"6.12.0"},
-            "pyside6-pdf": {"6.12.0.140"},
-            "pyside6-webengine": {"6.12.0.140"},
+            "pyside6": {"6.12.1"}, "pyside6-essentials": {"6.12.1"},
+            "pyside6-addons": {"6.12.1"}, "shiboken6": {"6.12.1"},
+            "pyside6-pdf": {"6.12.1.140"},
+            "pyside6-webengine": {"6.12.1.140"},
         },
         "darwin": {
-            "pyside6": {"6.12.0"}, "pyside6-essentials": {"6.12.0"},
-            "pyside6-addons": {"6.12.0"}, "shiboken6": {"6.12.0"},
-            "pyside6-pdf": {"6.12.0.140"},
-            "pyside6-webengine": {"6.12.0.140"},
+            "pyside6": {"6.12.1"}, "pyside6-essentials": {"6.12.1"},
+            "pyside6-addons": {"6.12.1"}, "shiboken6": {"6.12.1"},
+            "pyside6-pdf": {"6.12.1.140"},
+            "pyside6-webengine": {"6.12.1.140"},
         },
     }
     for platform, expected_versions in expected.items():
@@ -98,10 +113,10 @@ def test_release_runner_requires_binary_dependency_wheels(tmp_path):
     workflow = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(
         encoding="utf-8"
     )
-    bindings = (ROOT / "packaging" / "prepare_macos_bindings.sh").read_text(
+    bindings = (ROOT / "packaging" / "macos" / "prepare_bindings.sh").read_text(
         encoding="utf-8"
     )
-    runtime_setup = (ROOT / "packaging" / "prepare_macos_runtime.sh").read_text(
+    runtime_setup = (ROOT / "packaging" / "macos" / "prepare_runtime.sh").read_text(
         encoding="utf-8"
     )
     assert "Install Certificates.command" in runtime_setup
@@ -152,11 +167,12 @@ def test_release_runner_requires_binary_dependency_wheels(tmp_path):
         assert "checked failure path" in failure_probe.stdout
         assert "unreachable" not in failure_probe.stdout
 
-    assert "pip install --only-binary=:all: -r requirements.txt" in workflow
-    assert "pip install --only-binary=:all: pyinstaller==6.22.3 pytest -c packaging/release-constraints.txt" in workflow
+    assert "pip install --only-binary=:all: --require-hashes -r packaging/release-lock.txt" in workflow
+    assert "-r requirements.txt" not in workflow
     assert 'python-version: "3.13.15"' in workflow
     assert "if: github.event_name == 'workflow_dispatch'" in workflow
     assert "python packaging/assemble_sources.py build/source-audit" in workflow
+    assert 'CALLIMACHUS_REQUIRE_GUI_PACKAGE_PROBE: "1"' in workflow
 
     # Keep the stable-ABI build tool at a version whose sysconfig target lets
     # PySide honor the requested 14.4 deployment target on both architectures.
@@ -211,27 +227,33 @@ def test_release_runner_requires_binary_dependency_wheels(tmp_path):
         + "\n".join(line[4:] if line else "" for line in body_lines)
         + "\n"
     )
-    pyside_site = Path(__import__("PySide6").__file__).resolve().parent.parent
-    safe_environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name.casefold() in {
-            "path", "systemroot", "windir", "comspec", "pathext",
-            "ld_library_path", "home", "userprofile", "temp", "tmp", "tmpdir",
-        }
-    }
-    safe_environment.update({"QT_QPA_PLATFORM": "offscreen", "PYTHONDONTWRITEBYTECODE": "1"})
-    pdf_fixture = tmp_path / "single-page.pdf"
-    pdf_probe = subprocess.run(
-        [sys.executable, "-c", pdf_probe_source, str(pyside_site), str(pdf_fixture)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-        env=safe_environment,
+    pyside_available = importlib.util.find_spec("PySide6") is not None
+    gui_probe_required = os.environ.get("CALLIMACHUS_REQUIRE_GUI_PACKAGE_PROBE") == "1"
+    assert not gui_probe_required or pyside_available, (
+        "the desktop package test job requires PySide6 for its PDF probe"
     )
-    assert pdf_probe.returncode == 0, pdf_probe.stdout + "\n" + pdf_probe.stderr
-    assert "QPdfView loaded one page." in pdf_probe.stdout
+    if pyside_available:
+        pyside_site = Path(__import__("PySide6").__file__).resolve().parent.parent
+        safe_environment = {
+            name: value
+            for name, value in os.environ.items()
+            if name.casefold() in {
+                "path", "systemroot", "windir", "comspec", "pathext",
+                "ld_library_path", "home", "userprofile", "temp", "tmp", "tmpdir",
+            }
+        }
+        safe_environment.update({"QT_QPA_PLATFORM": "offscreen", "PYTHONDONTWRITEBYTECODE": "1"})
+        pdf_fixture = tmp_path / "single-page.pdf"
+        pdf_probe = subprocess.run(
+            [sys.executable, "-c", pdf_probe_source, str(pyside_site), str(pdf_fixture)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+            env=safe_environment,
+        )
+        assert pdf_probe.returncode == 0, pdf_probe.stdout + "\n" + pdf_probe.stderr
+        assert "QPdfView loaded one page." in pdf_probe.stdout
 
     # The app runtime comes from the verified universal2 package before pip
     # runs; setup-python's build-only tool is never restored as the runtime.
@@ -324,13 +346,13 @@ def test_release_runner_builds_and_smokes_windows_installer():
     workflow = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(
         encoding="utf-8"
     )
-    build = workflow.index("python packaging/build_windows_installer.py")
-    smoke = workflow.index("python packaging/smoke_windows_installer.py")
+    build = workflow.index("python packaging/windows/build_installer.py")
+    smoke = workflow.index("python packaging/windows/smoke_installer.py")
     archive = workflow.index("python packaging/archive_desktop.py")
     assert build < smoke < archive
     for command in (
-        "python packaging/build_windows_installer.py",
-        "python packaging/smoke_windows_installer.py",
+        "python packaging/windows/build_installer.py",
+        "python packaging/windows/smoke_installer.py",
     ):
         matching_steps = [
             step for step in workflow.split("\n      - ") if command in step
@@ -339,12 +361,74 @@ def test_release_runner_builds_and_smokes_windows_installer():
         assert "\n        if: runner.os == 'Windows'\n" in matching_steps[0]
 
 
+_HOST_ANSWER = '\x40\x00\x00\x00{"id": "package-check", "ok": true, "result": {}}'
+
+
+def _write_smoke_host(folder):
+    name = "CallimachusBrowserHost.exe" if sys.platform == "win32" else "CallimachusBrowserHost"
+    (folder / name).write_bytes(b"host")
+    return folder / name
+
+
+def test_smoke_asks_the_browser_host_for_an_answer(monkeypatch, tmp_path):
+    from core.app.browser_capture import install, validation
+
+    smoke = _load("desktop_smoke_browser_host", "smoke_desktop.py")
+    monkeypatch.setattr(smoke, "ROOT", tmp_path)
+    monkeypatch.setattr(smoke, "DIST", tmp_path)
+    host = _write_smoke_host(tmp_path)
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((argv, kwargs["env"], kwargs["stdin"].read()))
+        return subprocess.CompletedProcess(argv, 0, _HOST_ANSWER, "")
+
+    monkeypatch.setattr(smoke.subprocess, "run", run)
+    smoke.smoke_browser_host(tmp_path / "Callimachus", {"CALLIMACHUS_DATA_DIR": "elsewhere"})
+
+    [(argv, environment, request)] = seen
+    profile = str(tmp_path / "build" / "desktop" / "smoke-browser-host")
+    assert argv == [
+        str(host), "--profile", profile, f"chrome-extension://{install.STORE_EXTENSION_ID}/",
+    ]
+    assert environment["CALLIMACHUS_DATA_DIR"] == profile
+    assert environment["CITATION_VERIFIER_STATE_DIR"] == profile
+    assert int.from_bytes(request[:4], sys.byteorder) == len(request) - 4
+    assert json.loads(request[4:]) == {
+        "id": "package-check", "version": validation.PROTOCOL_VERSION, "type": "hello",
+    }
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [(0, ""), (2, _HOST_ANSWER), (0, _HOST_ANSWER.replace("true", "false"))],
+    ids=("no-answer", "failed-exit", "refused"),
+)
+def test_smoke_rejects_a_browser_host_without_a_good_answer(
+    monkeypatch, tmp_path, returncode, stdout,
+):
+    smoke = _load("desktop_smoke_broken_browser_host", "smoke_desktop.py")
+    monkeypatch.setattr(smoke, "ROOT", tmp_path)
+    monkeypatch.setattr(smoke, "DIST", tmp_path)
+    with pytest.raises(SystemExit, match="missing frozen native messaging host"):
+        smoke.smoke_browser_host(tmp_path / "Callimachus", {})
+    _write_smoke_host(tmp_path)
+    monkeypatch.setattr(
+        smoke.subprocess, "run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, returncode, stdout, "detail"),
+    )
+    with pytest.raises(SystemExit, match="did not answer"):
+        smoke.smoke_browser_host(tmp_path / "Callimachus", {})
+
+
 def test_smoke_reports_qt_failure_before_aggregate_check(monkeypatch, tmp_path):
     smoke = _load("desktop_smoke", "smoke_desktop.py")
     executable = tmp_path / "Callimachus"
     executable.write_bytes(b"executable")
+    _write_smoke_host(tmp_path)
     monkeypatch.setattr(smoke, "DIST", tmp_path)
     monkeypatch.setattr(smoke, "ROOT", tmp_path)
+    monkeypatch.setattr(smoke, "SOURCE_ROOT", tmp_path)
     (tmp_path / ".env.example").write_text("SMOKE_PROBE_API_KEY=\n", encoding="utf-8")
     monkeypatch.setenv("SMOKE_PROBE_API_KEY", "synthetic-inherited-secret")
     monkeypatch.setenv("CITATION_VERIFIER_SIGNING_KEY", "synthetic-inherited-signing-key")
@@ -361,6 +445,8 @@ def test_smoke_reports_qt_failure_before_aggregate_check(monkeypatch, tmp_path):
         assert kwargs["env"]["SMOKE_PROBE_API_KEY"] == ""
         assert kwargs["env"]["CITATION_VERIFIER_SIGNING_KEY"] == ""
         assert "CITATION_VERIFIER_SIGNING_KEY_FILE" not in kwargs["env"]
+        if argv[1:2] == ["--profile"]:
+            return subprocess.CompletedProcess(argv, 0, _HOST_ANSWER, "")
         if argv[1:2] == ["parse"]:
             debug = Path(argv[argv.index("--debug") + 1])
             debug.parent.mkdir(parents=True, exist_ok=True)
@@ -380,13 +466,13 @@ def test_smoke_reports_qt_failure_before_aggregate_check(monkeypatch, tmp_path):
             return subprocess.CompletedProcess(
                 argv, 0,
                 "Library PDF/DOCX round-trip passed; "
-                "Historical report export probe passed; GUI shell/settings probe passed",
+                "Historical report export probe passed; GUI shell/settings probe passed; "
+                "Operating system credential backend initialization passed",
                 "",
             )
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(smoke.subprocess, "run", run)
-    monkeypatch.setattr(smoke, "smoke_browser_driver", lambda _environment: None)
     smoke.main()
     assert os.environ["SMOKE_PROBE_API_KEY"] == "synthetic-inherited-secret"
     assert os.environ["CITATION_VERIFIER_SIGNING_KEY"] == "synthetic-inherited-signing-key"
@@ -402,19 +488,28 @@ def test_smoke_reports_qt_failure_before_aggregate_check(monkeypatch, tmp_path):
     ("stdout", "missing_marker"),
     [
         pytest.param(
-            "Historical report export probe passed; GUI shell/settings probe passed",
+            "Historical report export probe passed; GUI shell/settings probe passed; "
+            "Operating system credential backend initialization passed",
             "Library PDF/DOCX round-trip passed",
             id="missing-library-marker",
         ),
         pytest.param(
-            "Library PDF/DOCX round-trip passed; GUI shell/settings probe passed",
+            "Library PDF/DOCX round-trip passed; GUI shell/settings probe passed; "
+            "Operating system credential backend initialization passed",
             "Historical report export probe passed",
             id="missing-history-marker",
         ),
         pytest.param(
-            "Library PDF/DOCX round-trip passed; Historical report export probe passed",
+            "Library PDF/DOCX round-trip passed; Historical report export probe passed; "
+            "Operating system credential backend initialization passed",
             "GUI shell/settings probe passed",
             id="missing-gui-marker",
+        ),
+        pytest.param(
+            "Library PDF/DOCX round-trip passed; Historical report export probe passed; "
+            "GUI shell/settings probe passed",
+            "Operating system credential backend initialization passed",
+            id="missing-credential-backend-marker",
         ),
     ],
 )
@@ -426,6 +521,7 @@ def test_smoke_rejects_package_self_test_without_required_marker(
     executable.write_bytes(b"executable")
     monkeypatch.setattr(smoke, "DIST", tmp_path)
     monkeypatch.setattr(smoke, "ROOT", tmp_path)
+    monkeypatch.setattr(smoke, "SOURCE_ROOT", tmp_path)
     (tmp_path / ".env.example").write_text("SMOKE_PROBE_API_KEY=\n", encoding="utf-8")
     monkeypatch.setattr(smoke, "executable_path", lambda: executable)
     monkeypatch.setattr(smoke, "verify_windows_gui_binary", lambda _path: None)
@@ -741,8 +837,17 @@ def test_manual_source_audit_uploads_verified_archives_without_publishing():
     assert "gh release create" not in source_audit
 
     release = workflow.split("\n  release:\n", 1)[1]
-    assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in release
-    assert 'gh release create "$RELEASE_TAG" release/* --verify-tag --notes-file docs/releases/2.0.2.md' in release
+    assert "if: needs.select-platforms.outputs.publish == 'true'" in release
+    assert "needs: [select-platforms, build, source-audit]" in release
+    assert release.count("RELEASE_TAG: ${{ needs.select-platforms.outputs.release_tag }}") == 3
+    assert "github.ref_name" not in workflow
+    selection = workflow.split("\n  select-platforms:\n", 1)[1].split("\n  build:\n", 1)[0]
+    for name in ("release_tag", "source_version", "github_release", "publish"):
+        assert f"      {name}: ${{{{ steps.release-plan.outputs.{name} }}}}\n" in selection
+    assert "PUBLISH_RELEASE: ${{ inputs.publish_release }}" in selection
+    assert "assemble_sources.py" not in release
+    assert release.index("sha256sum -c *.sha256") < release.index("release_target.py check-tag")
+    assert release.index("release_target.py check-tag") < release.index("gh release create")
 
 
 def test_build_includes_runtime_and_notice_resources(monkeypatch, tmp_path):
@@ -761,17 +866,19 @@ def test_build_includes_runtime_and_notice_resources(monkeypatch, tmp_path):
     args = build.build_arguments()
 
     assert args[-1] == str(ROOT / "run.py")
-    for package in ("rapidocr", "pypdfium2", "onnxruntime", "playwright", "bm25s"):
+    for package in ("rapidocr", "pypdfium2", "onnxruntime", "bm25s"):
         assert args[args.index(package) - 1] == "--collect-all"
     assert args[args.index("core.app.commands.desktop") - 1] == "--hidden-import"
     assert args[args.index("core.app.run") - 1] == "--hidden-import"
-    for module in build._discovered_modules():
+    for module in (*build._discovered_modules(), *build._imported_by_name_modules()):
         assert args[args.index(module) - 1] == "--hidden-import"
     assert "core.parse.citation_schemes.author_year" in build._discovered_modules()
     assert "core.resolve.providers.clinical_trials.ctgov" in build._discovered_modules()
     assert args[args.index("keyring") - 1] == "--copy-metadata"
+    assert args[args.index("lingua-language-detector") - 1] == "--copy-metadata"
     assert args[args.index("keyrings.alt") - 1] == "--exclude-module"
     assert args[args.index("keyring.backends.SecretService") - 1] == "--hidden-import"
+    assert args[args.index("core.infra.platforms.credentials.linux") - 1] == "--hidden-import"
     staged_defaults = tmp_path / "settings.defaults"
     assert staged_defaults.read_bytes() == (ROOT / ".env.example").read_bytes()
     import run as entrypoint
@@ -780,18 +887,24 @@ def test_build_includes_runtime_and_notice_resources(monkeypatch, tmp_path):
     data = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "--add-data"]
     for resource in (
         "settings.defaults", "DEPLOYMENT.md", "docs/README.md", "docs/reference", "docs/user", "docs/legal", "build-metadata.json",
-        "THIRD-PARTY-NOTICES", "core/parse/config", "core/resolve/providers.json",
+        "THIRD-PARTY-NOTICES", "core/parse/config", "core/fetch/config", "core/report/config",
+        "core/resolve/providers.json",
         "core/verify/claim_evidence/contracts/prompts", "core/gui/assets",
         "core/report/human/assets",
     ):
         assert any(resource in value.replace("\\", "/") for value in data)
     assert not any(".env" in value for value in data)
+    # development plans stay in the repository, never in an installed package
+    assert not any("docs/architecture" in value.replace("\\", "/") for value in data)
 
     monkeypatch.setattr(build.sys, "platform", "win32")
     windows_args = build.build_arguments()
     assert "--windowed" in windows_args
     assert "--hide-console" not in windows_args
     assert windows_args[windows_args.index("keyring.backends.Windows") - 1] == "--hidden-import"
+    assert windows_args[
+        windows_args.index("core.infra.platforms.credentials.windows") - 1
+    ] == "--hidden-import"
     assert windows_args[windows_args.index("--icon") + 1] == str(
         ROOT / "packaging" / "assets" / "Callimachus.ico"
     )
@@ -799,10 +912,132 @@ def test_build_includes_runtime_and_notice_resources(monkeypatch, tmp_path):
     monkeypatch.setattr(build.sys, "platform", "darwin")
     macos_args = build.build_arguments()
     assert macos_args[macos_args.index("keyring.backends.macOS") - 1] == "--hidden-import"
+    assert macos_args[
+        macos_args.index("core.infra.platforms.credentials.macos.backend") - 1
+    ] == "--hidden-import"
     assert macos_args[macos_args.index("--icon") + 1] == str(
         ROOT / "packaging" / "assets" / "Callimachus.icns"
     )
     assert "--windowed" in macos_args
+
+
+def test_build_names_modules_that_are_only_imported_by_name(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    build = _load("desktop_build_by_name", "build_desktop.py")
+    modules = build._imported_by_name_modules()
+    assert "core.app.phases.web_research_auto" in modules
+    assert len(modules) == len(set(modules))
+
+
+def test_build_stops_on_a_missing_module_imported_by_name(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    build = _load("desktop_build_by_name_missing", "build_desktop.py")
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "there.py").write_text("", encoding="utf-8")
+    (tmp_path / "run.py").write_text(
+        'import importlib\nimportlib.import_module("core.there")\n', encoding="utf-8",
+    )
+    assert build._imported_by_name_modules() == ("core.there",)
+    (tmp_path / "core" / "caller.py").write_text(
+        'from importlib import import_module\nimport_module("core.gone")\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="core.gone"):
+        build._imported_by_name_modules()
+
+
+def test_no_import_by_name_escapes_the_frozen_build():
+    """A computed or non-core name is invisible to the collector: review each one."""
+    # Computed names, by file: each is covered by DISCOVERED_PACKAGES, by the
+    # run.py dispatch table, the credential adapters or a static import elsewhere.
+    reviewed_files = {
+        "run.py",
+        "core/app/settings/credentials.py",
+        "core/fetch/fallbacks/fetch_modes/__init__.py",
+        "core/fetch/http_profiles/__init__.py",
+        "core/gui/history/page.py",
+        "core/gui/network_permissions.py",
+        "core/parse/citation_schemes/__init__.py",
+        "core/parse/extractors/__init__.py",
+        "core/parse/format_handlers/__init__.py",
+        "core/parse/reference_readers/__init__.py",
+        "core/resolve/providers/__init__.py",
+        "core/resolve/providers/clinical_trials/__init__.py",
+        "core/style/check.py",
+    }
+    # Source-checkout fallbacks of a packaged import, and --collect-all packages.
+    reviewed_names = {
+        "authoryear", "bm25s", "extract", "parse_manuscript", "parsing_common",
+        "rapidocr", "resolve.decision", "resolve.http",
+        "resolve.identifier_fallback", "resolve.sources", "service",
+    }
+    unreviewed = []
+    for source in (ROOT / "run.py", *(ROOT / "core").rglob("*.py")):
+        relative = source.relative_to(ROOT).as_posix()
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8-sig"))):
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            function = node.func
+            if getattr(function, "attr", getattr(function, "id", None)) not in {
+                "import_module", "__import__",
+            }:
+                continue
+            target = node.args[0]
+            if isinstance(target, ast.Constant):
+                name = str(target.value)
+                covered = name.startswith("core.") or name in reviewed_names
+            else:
+                covered = relative in reviewed_files
+            if not covered:
+                unreviewed.append(f"{relative}:{node.lineno}")
+    assert unreviewed == []
+
+
+def test_github_release_marker_is_opt_in_and_selected_once_per_run(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    build = _load("desktop_build_github_marker", "build_desktop.py")
+    metadata = tmp_path / "build-metadata.json"
+    metadata.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(build, "BUILD_ROOT", tmp_path)
+    monkeypatch.setattr(build, "_metadata", lambda: metadata)
+    monkeypatch.setattr(build, "collect", lambda path: path.mkdir() or path)
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.delenv("CALLIMACHUS_GITHUB_RELEASE", raising=False)
+
+    default_args = build.build_arguments()
+    default_data = [
+        default_args[index + 1]
+        for index, value in enumerate(default_args[:-1])
+        if value == "--add-data"
+    ]
+    assert not any("GITHUB-RELEASE" in item for item in default_data)
+
+    monkeypatch.setenv("CALLIMACHUS_GITHUB_RELEASE", "1")
+    release_args = build.build_arguments()
+    release_data = [
+        release_args[index + 1]
+        for index, value in enumerate(release_args[:-1])
+        if value == "--add-data"
+    ]
+    marker_argument = next(item for item in release_data if "GITHUB-RELEASE" in item)
+    marker = Path(marker_argument.split(build.os.pathsep, 1)[0])
+    assert marker.read_text(encoding="utf-8").startswith("Callimachus GitHub release")
+
+    workflow = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(
+        encoding="utf-8"
+    )
+    selected = "CALLIMACHUS_GITHUB_RELEASE: ${{ needs.select-platforms.outputs.github_release }}"
+    steps = workflow.split("\n      - ")
+    for command in (
+        "run: python packaging/build_desktop.py",
+        "run: python packaging/smoke_desktop.py",
+        "run: python packaging/windows/smoke_installer.py",
+    ):
+        assert [selected in step for step in steps if command in step] == [True], command
+    assert workflow.count("CALLIMACHUS_GITHUB_RELEASE") == 3
+    assert "github_release: ${{ steps.release-plan.outputs.github_release }}" in workflow
+    assert "run: python3 packaging/release_target.py plan" in workflow
 
 
 def test_macos_build_rejects_missing_application_icon(monkeypatch, tmp_path):
@@ -894,6 +1129,7 @@ def test_final_notices_and_public_linux_launcher_are_assembled(monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "PyInstaller", pyinstaller)
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", entry)
     monkeypatch.setattr(build, "build_arguments", lambda: [])
+    monkeypatch.setattr(build, "_build_browser_host", lambda run, arguments: None)
     monkeypatch.setattr(build, "_externalize_windows_runtime", lambda _toc: frozenset())
     monkeypatch.setattr(build, "add_native_notices", lambda path, _toc, _external: (path / "python.txt").write_text("PSF"))
     monkeypatch.setattr(build, "add_qt_attributions", lambda path, _toc: (path / "index.json").write_text("[1]"))
@@ -919,20 +1155,22 @@ def test_final_notices_and_public_linux_launcher_are_assembled(monkeypatch, tmp_
     ]
     bundle = tmp_path / "dist" / "Callimachus"
     public_launcher = bundle / "Callimachus"
-    assert public_launcher.read_bytes() == (ROOT / "packaging" / "linux-launcher.sh").read_bytes()
+    assert public_launcher.read_bytes() == (ROOT / "packaging" / "linux" / "launcher.sh").read_bytes()
     assert (bundle / "Callimachus.bin").read_bytes() == b"PyInstaller executable"
     if build.os.name == "posix":
         assert public_launcher.stat().st_mode & 0o111
 
 
-def test_macos_bundle_sets_minimum_and_reseals_after_resources(monkeypatch, tmp_path):
+def test_macos_bundle_sets_version_and_minimum_and_reseals_after_resources(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT / "packaging"))
     build = _load("desktop_build_macos_metadata", "build_desktop.py")
     monkeypatch.setenv("CALLIMACHUS_MACOS_SIGNING_IDENTITY", "A" * 40)
     app_bundle = tmp_path / "dist" / "Callimachus.app"
     info_plist = app_bundle / "Contents" / "Info.plist"
     info_plist.parent.mkdir(parents=True)
-    info_plist.write_bytes(build.plistlib.dumps({"CFBundleIdentifier": "example.app"}))
+    info_plist.write_bytes(build.plistlib.dumps({
+        "CFBundleIdentifier": "example.app", "CFBundleShortVersionString": "0.0.0",
+    }))
     monkeypatch.setattr(build, "BUILD_ROOT", tmp_path)
     monkeypatch.setattr(build.sys, "platform", "darwin")
     calls = []
@@ -941,33 +1179,25 @@ def test_macos_bundle_sets_minimum_and_reseals_after_resources(monkeypatch, tmp_
         lambda argv, **kwargs: calls.append((argv, kwargs)),
     )
 
-    node = app_bundle / "Contents/Frameworks/playwright/driver/node"
-    node.parent.mkdir(parents=True)
-    node.write_bytes(b"synthetic node")
     build._finalize_macos_bundle()
 
     info = build.plistlib.loads(info_plist.read_bytes())
     assert info["CFBundleIdentifier"] == "example.app"
     assert info["LSMinimumSystemVersion"] == "14.4"
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version
     assert calls == [
-        (
-            ["codesign", "--force", "--sign", "A" * 40,
-             "--options", "runtime", "--timestamp=none",
-             "--entitlements", str(ROOT / "packaging/assets/macos-playwright-node.entitlements.plist"),
-             str(node)],
-            {"check": True, "timeout": 120},
-        ),
         (
             [
                 "codesign", "--force", "--sign", "A" * 40,
                 "--preserve-metadata=identifier,entitlements,flags",
                 str(app_bundle),
             ],
-            {"check": True, "timeout": 120},
+            {"check": True, "timeout": 600},
         ),
         (
             ["codesign", "--verify", "--deep", "--strict", str(app_bundle)],
-            {"check": True, "timeout": 120},
+            {"check": True, "timeout": 600},
         ),
     ]
 
@@ -1169,6 +1399,51 @@ def test_archive_keeps_entire_distribution_and_checksum(monkeypatch, tmp_path):
     assert verified == [(archiver.ROOT, dist), (archiver.ROOT, dist)]
 
 
+def test_macos_archive_is_an_installation_window(monkeypatch, tmp_path):
+    archiver = _load("desktop_archive_macos", "archive_desktop.py")
+    dist = tmp_path / "dist"
+    executable = dist / "Callimachus.app" / "Contents" / "MacOS" / "Callimachus"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"executable")
+    monkeypatch.setattr(archiver, "DIST", dist)
+    monkeypatch.setattr(archiver, "ARTIFACTS", tmp_path / "artifacts")
+    monkeypatch.setattr(archiver, "verify_frozen_dependencies", lambda *_args: None)
+    monkeypatch.setattr(archiver.time, "sleep", lambda _seconds: None)
+    links = []
+    monkeypatch.setattr(
+        archiver.Path, "symlink_to",
+        lambda self, target, **_kwargs: links.append((self.name, str(target))),
+    )
+    commands, busy = [], [1]
+
+    def run(command, check):
+        commands.append(command)
+        code = 0
+        if command[0] == "ditto":
+            shutil.copytree(command[1], command[2])
+        elif command[1] == "create":
+            code = busy.pop() if busy else 0
+            stage = Path(command[command.index("-srcfolder") + 1])
+            assert sorted(path.name for path in stage.iterdir()) == [
+                ".DS_Store", ".background", "Callimachus.app"]
+            assert (stage / ".background" / "background.tiff").stat().st_size > 1000
+            Path(command[-1]).write_bytes(b"image")
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(archiver.subprocess, "run", run)
+    image = archiver.archive("macos-arm64")
+    assert image.name == "Callimachus-macos-arm64.dmg"
+    assert links == [("Applications", "/Applications")]
+    assert [command[1] for command in commands if command[0] == "hdiutil"] == [
+        "create", "create", "verify"]
+    # The saved Finder layout finds its picture through this volume name.
+    assert commands[-2][commands[-2].index("-volname") + 1] == "Callimachus"
+    digest = hashlib.sha256(b"image").hexdigest()
+    assert image.with_name(image.name + ".sha256").read_text() == f"{digest}  {image.name}\n"
+    assert sorted(path.name for path in image.parent.iterdir()) == [
+        image.name, image.name + ".sha256"]
+
+
 def test_archive_rejects_missing_executable(monkeypatch, tmp_path):
     archiver = _load("desktop_archive_missing", "archive_desktop.py")
     monkeypatch.setattr(archiver, "DIST", tmp_path)
@@ -1195,7 +1470,7 @@ def test_windows_archive_rejects_bundled_vc_runtime(monkeypatch, tmp_path, runti
 
 
 def test_windows_installer_smoke_probes_installed_app(monkeypatch, tmp_path):
-    smoke = _load("desktop_installer_smoke", "smoke_windows_installer.py")
+    smoke = _load("desktop_installer_smoke", "windows/smoke_installer.py")
     setup = tmp_path / "Callimachus-Setup.exe"
     setup.write_bytes(b"installer")
     install_root = tmp_path / "smoke-install"
@@ -1222,6 +1497,41 @@ def test_windows_installer_smoke_probes_installed_app(monkeypatch, tmp_path):
     assert calls[0] == [str(setup), "/S", f"/D={install_root}"]
     assert calls[1][1:] == ["--qt-probe"]
     assert calls[2][1:] == ["--package-self-test"]
+
+
+def test_smoke_secret_names_come_from_the_source_checkout_when_root_is_redirected(tmp_path):
+    # The Store runtime validator sets smoke.ROOT to an isolated copy that has
+    # neither the source packages nor the settings template. Run in an isolated
+    # interpreter so the test process's own sys.path cannot supply ``core``.
+    probe = tmp_path / "isolated-probe"
+    probe.mkdir()
+    script = (
+        "import importlib.util, json, sys\n"
+        "from pathlib import Path\n"
+        "spec = importlib.util.spec_from_file_location('isolated_smoke', sys.argv[1])\n"
+        "smoke = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(smoke)\n"
+        "smoke.ROOT = Path(sys.argv[2])\n"
+        "before = list(sys.path)\n"
+        "names = smoke._secret_names_for_smoke()\n"
+        "print(json.dumps({'names': sorted(names), 'path_restored': sys.path == before}))\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(ROOT / "packaging" / "smoke_desktop.py"), str(probe)],
+        cwd=probe, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert result["path_restored"] is True
+    assert "CITATION_VERIFIER_SIGNING_KEY" in result["names"]
+    assert len(result["names"]) > 1
+
+
+def test_smoke_secret_names_fail_closed_without_the_settings_template(monkeypatch, tmp_path):
+    smoke = _load("desktop_smoke_missing_template", "smoke_desktop.py")
+    monkeypatch.setattr(smoke, "SOURCE_ROOT", tmp_path)
+    with pytest.raises(Exception, match="settings template is unavailable"):
+        smoke._secret_names_for_smoke()
 
 
 def test_frozen_ocr_smoke_rejects_external_backend(monkeypatch, tmp_path):
@@ -1271,21 +1581,21 @@ def test_release_sources_are_pinned_to_build_dependencies():
         for item in qt_sources.values()
     } == {
         "Qt 6": (
-            "PySide6", "6.12.0", "6.12.0", "qt-everywhere-src-6.12.0.tar.xz",
+            "PySide6", "6.12.1", "6.12.1", "qt-everywhere-src-6.12.1.tar.xz",
             (
-                "https://download.qt.io/official_releases/qt/6.12/6.12.0/single/"
-                "qt-everywhere-src-6.12.0.tar.xz"
+                "https://download.qt.io/official_releases/qt/6.12/6.12.1/single/"
+                "qt-everywhere-src-6.12.1.tar.xz"
             ),
-            "98ff4f44bac6ec3e1e62ee2a4316ae0e3d15badb015d753cc0268a20db52f165",
+            "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f",
         ),
         "PySide6 bindings": (
-            "PySide6", "6.12.0", "6.12.0",
-            "pyside-setup-everywhere-src-6.12.0.tar.xz",
+            "PySide6", "6.12.1", "6.12.1",
+            "pyside-setup-everywhere-src-6.12.1.tar.xz",
             (
                 "https://download.qt.io/official_releases/QtForPython/pyside6/"
-                "PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz"
+                "PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz"
             ),
-            "099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751",
+            "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300",
         ),
     }
 
@@ -1294,13 +1604,13 @@ def test_release_source_validator_rejects_unpinned_source_version(tmp_path):
     sources = _load("desktop_sources_all_pins", "assemble_sources.py")
     pins = sources._pinned_versions(ROOT / "packaging" / "release-constraints.txt")
 
-    assert pins["pyside6"] == frozenset({"6.12.0"})
-    assert pins["pyside6-pdf"] == frozenset({"6.12.0.140"})
-    assert pins["pyside6-webengine"] == frozenset({"6.12.0.140"})
+    assert pins["pyside6"] == frozenset({"6.12.1"})
+    assert pins["pyside6-pdf"] == frozenset({"6.12.1.140"})
+    assert pins["pyside6-webengine"] == frozenset({"6.12.1.140"})
 
     manifest = tmp_path / "release-sources.json"
     entries = json.loads((ROOT / "packaging" / "release-sources.json").read_text())
-    next(item for item in entries if item["name"] == "Qt 6")["package_version"] = "6.12.1"
+    next(item for item in entries if item["name"] == "Qt 6")["package_version"] = "6.12.2"
     manifest.write_text(json.dumps(entries), encoding="utf-8")
     with pytest.raises(RuntimeError, match="invalid or unpinned release source"):
         sources.source_entries(manifest=manifest)
@@ -1312,7 +1622,7 @@ def test_release_source_validator_rejects_orphan_source(tmp_path):
     entries = json.loads((ROOT / "packaging" / "release-sources.json").read_text())
     orphan = entries[0].copy()
     orphan["name"] = "Unexpected Qt source"
-    orphan["filename"] = "unexpected-qt-source-6.12.0.tar.xz"
+    orphan["filename"] = "unexpected-qt-source-6.12.1.tar.xz"
     entries.append(orphan)
     manifest.write_text(json.dumps(entries), encoding="utf-8")
 
@@ -1353,7 +1663,7 @@ def test_release_source_assembly_rejects_wrong_bytes(monkeypatch, tmp_path):
 
 
 def test_ubuntu_source_packages_require_exact_provenance(tmp_path):
-    sources = _load("ubuntu_sources_index", "collect_ubuntu_sources.py")
+    sources = _load("ubuntu_sources_index", "linux/collect_ubuntu_sources.py")
     index = tmp_path / "index.json"
     index.write_text(json.dumps([{
         "directory": "system-packages/libexample-1.0",
@@ -1368,7 +1678,7 @@ def test_ubuntu_source_packages_require_exact_provenance(tmp_path):
 
 
 def test_ubuntu_source_archive_contains_downloaded_source_and_hash(monkeypatch, tmp_path):
-    sources = _load("ubuntu_sources_archive", "collect_ubuntu_sources.py")
+    sources = _load("ubuntu_sources_archive", "linux/collect_ubuntu_sources.py")
     payload = b"source"
     dsc = (
         "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
@@ -1393,7 +1703,7 @@ def test_ubuntu_source_archive_contains_downloaded_source_and_hash(monkeypatch, 
 
 
 def test_ubuntu_source_download_rejects_wrong_bytes(monkeypatch, tmp_path):
-    sources = _load("ubuntu_sources_mismatch", "collect_ubuntu_sources.py")
+    sources = _load("ubuntu_sources_mismatch", "linux/collect_ubuntu_sources.py")
     dsc = (
         "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
         "Source: example\nVersion: 1.0\nChecksums-Sha256:\n"
@@ -1449,37 +1759,8 @@ def test_self_signed_library_exception_is_explicit_and_narrow(monkeypatch, self_
         assert build.plistlib.loads(p.read_bytes()) == {"com.apple.security.cs.disable-library-validation":True}
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
-@pytest.mark.parametrize("status", [0, -5])
-def test_browser_driver_smoke_runs_bundled_javascript(monkeypatch, tmp_path, platform, status):
-    smoke = _load("browser_driver_smoke", "smoke_desktop.py")
-    monkeypatch.setattr(smoke, "DIST", tmp_path)
-    monkeypatch.setattr(smoke.sys, "platform", platform)
-    bundle = tmp_path / ("Callimachus.app" if platform == "darwin" else "Callimachus")
-    driver = bundle / ("Contents/Frameworks" if platform == "darwin" else "_internal") / "playwright/driver"
-    (driver / "package").mkdir(parents=True)
-    node = driver / ("node.exe" if platform == "win32" else "node")
-    node.write_bytes(b"node")
-    (driver / "package/cli.js").write_text("synthetic cli", encoding="utf-8")
-    (driver / "package/package.json").write_text('{"version":"1.62.0"}', encoding="utf-8")
-    def run(command, **kwargs):
-        assert command == [str(node), str(driver / "package/cli.js"), "--version"]
-        assert "NODE_OPTIONS" not in kwargs["env"]
-        assert "NODE_PATH" not in kwargs["env"]
-        return subprocess.CompletedProcess(command, status, "Version 1.62.0\n" if status == 0 else "", "")
-    monkeypatch.setattr(smoke.subprocess, "run", run)
-    if status:
-        with pytest.raises(SystemExit, match="frozen browser driver failed"):
-            smoke.smoke_browser_driver({"NODE_OPTIONS":"--require=untrusted.js"})
-    else:
-        smoke.smoke_browser_driver({"NODE_OPTIONS":"--require=untrusted.js"})
 
 
-def test_browser_driver_smoke_rejects_missing_runtime(monkeypatch, tmp_path):
-    smoke = _load("browser_driver_missing_smoke", "smoke_desktop.py")
-    monkeypatch.setattr(smoke, "DIST", tmp_path)
-    with pytest.raises(SystemExit, match="browser driver is missing"):
-        smoke.smoke_browser_driver({})
 
 
 def test_desktop_dependency_audit_blocks_before_pyinstaller(monkeypatch):
@@ -1552,9 +1833,8 @@ def test_archive_dependency_audit_blocks_before_archive_creation(monkeypatch, tm
     assert calls == [(archiver.ROOT, dist)]
     assert not artifacts.exists()
 
-
 def test_macos_pyside_overlay_changes_only_the_verified_setuptools_pin(tmp_path):
-    overlay_helper = _load("macos_pyside_requirements_overlay", "patch_macos_pyside_requirements.py")
+    overlay_helper = _load("macos_pyside_requirements_overlay", "macos/patch_pyside_requirements.py")
     upstream = b"""# Build dependencies
 setuptools==78.1.0
 packaging==24.2
@@ -1566,10 +1846,17 @@ patchelf==0.17.2; sys_platform == 'linux'
 numpy==2.2.0; python_version == '3.10'
 numpy==2.4.6; python_version > '3.10'
 mypy>=1.15.0    # note: 3.13 with disable-gil is not compiled yet
+
+# Requirements for running SBOM related utilities
+-r requirements-sbom.txt
 """
     assert overlay_helper.sha256(upstream) == overlay_helper.SOURCE_SHA256
     overlay = overlay_helper.render_overlay(upstream)
-    assert overlay == upstream.replace(b"setuptools==78.1.0", b"setuptools==84.1.0", 1)
+    assert overlay == upstream.replace(b"setuptools==78.1.0", b"setuptools==84.2.1", 1).replace(
+        b"wheel==0.46.3", b"wheel==0.48.0", 1).removesuffix(
+        overlay_helper.SBOM_INCLUDE
+    )
+    assert b"-r " not in overlay
 
     source_path = tmp_path / "requirements.txt"
     output_path = tmp_path / "requirements-overlay.txt"
@@ -1580,31 +1867,42 @@ mypy>=1.15.0    # note: 3.13 with disable-gil is not compiled yet
     assert output_path.read_bytes() == overlay
     assert manifest["source_sha256"] == overlay_helper.SOURCE_SHA256
     assert manifest["overlay_sha256"] == overlay_helper.sha256(overlay)
+    assert manifest["removed_include"] == "requirements-sbom.txt"
+    assert manifest["overlay_pins"] == ["setuptools==84.2.1", "wheel==0.48.0"]
     assert manifest["other_bytes_unchanged"] is True
 
 
 def test_macos_pyside_overlay_fails_closed_on_changed_or_duplicate_upstream_pins():
-    overlay_helper = _load("macos_pyside_requirements_overlay_guard", "patch_macos_pyside_requirements.py")
+    overlay_helper = _load("macos_pyside_requirements_overlay_guard", "macos/patch_pyside_requirements.py")
     upstream = b"setuptools==78.1.0\n"
     with pytest.raises(ValueError, match="SHA-256"):
         overlay_helper.render_overlay(upstream)
-    duplicate = b"setuptools==78.1.0\nsetuptools==78.1.0\n"
-    with pytest.raises(ValueError, match="exactly one"):
+    duplicate = b"setuptools==78.1.0\nsetuptools==78.1.0\nwheel==0.46.3\n" + overlay_helper.SBOM_INCLUDE
+    with pytest.raises(ValueError, match="exactly one setuptools"):
         overlay_helper.render_overlay(duplicate, overlay_helper.sha256(duplicate))
+    no_sbom = b"setuptools==78.1.0\n"
+    with pytest.raises(ValueError, match="SBOM requirements include"):
+        overlay_helper.render_overlay(no_sbom, overlay_helper.sha256(no_sbom))
+    missing_wheel = b"setuptools==78.1.0\n" + overlay_helper.SBOM_INCLUDE
+    with pytest.raises(ValueError, match="exactly one wheel"):
+        overlay_helper.render_overlay(missing_wheel, overlay_helper.sha256(missing_wheel))
+    extra_include = b"setuptools==78.1.0\nwheel==0.46.3\n-r other.txt\n" + overlay_helper.SBOM_INCLUDE
+    with pytest.raises(ValueError, match="exactly the release setuptools and wheel pins"):
+        overlay_helper.render_overlay(extra_include, overlay_helper.sha256(extra_include))
 
 
-def test_macos_pyside_installer_uses_the_overlay_for_its_second_install():
-    script = (ROOT / "packaging" / "prepare_macos_bindings.sh").read_text(encoding="utf-8")
-    overlay_call = script.index("patch_macos_pyside_requirements.py")
-    install_start = script.index('"$BUILD_VENV/bin/python" -m pip install \\\n    -c "$ROOT/packaging/release-constraints.txt" -r "$SOURCE_REQUIREMENTS_OVERLAY"')
+def test_macos_pyside_installer_compares_the_overlay_then_installs_the_hash_lock():
+    script = (ROOT / "packaging" / "macos" / "prepare_bindings.sh").read_text(encoding="utf-8")
+    overlay_call = script.index("packaging/macos/patch_pyside_requirements.py")
+    compare = script.index('cmp -s "$SOURCE_REQUIREMENTS_OVERLAY" "$ROOT/packaging/macos/pyside-build-requirements.txt"')
+    install_start = script.index('"$BUILD_VENV/bin/python" -m pip install --only-binary=:all: --require-hashes \\\n    -r "$ROOT/packaging/macos/pyside-build-lock.txt"')
     raw_requirements = script.index('"$SOURCE_DIR/requirements.txt"', overlay_call)
-    assert overlay_call < raw_requirements < install_start
-    assert "setuptools==84.1.0 wheel==0.46.3" in script
+    assert overlay_call < raw_requirements < compare < install_start
     assert "build_requirements_overlay_sha256" in script
 
 
 def test_macos_aqt_commands_run_from_work_root(tmp_path):
-    script = (ROOT / "packaging" / "prepare_macos_bindings.sh").read_text(encoding="utf-8")
+    script = (ROOT / "packaging" / "macos" / "prepare_bindings.sh").read_text(encoding="utf-8")
     aqt_blocks = re.findall(
         r'(?ms)^\(\n    cd -- "\$WORK_ROOT"\n'
         r'    "\$AQT_VENV/bin/aqt" .*?^\)',
@@ -1643,7 +1941,7 @@ if [[ "$1" == list-qt ]]; then printf 'qtbase qtsvg\\n'; fi
         "AQT_TRACE": str(trace),
         "WORK_ROOT": str(work_root),
         "QT_ROOT": str(tmp_path / "qt-root"),
-        "TARGET_VERSION": "6.12.0",
+        "TARGET_VERSION": "6.12.1",
     })
     subprocess.run(
         ["bash", "-euo", "pipefail", "-c", "\n".join(aqt_blocks)],
@@ -1675,11 +1973,11 @@ def test_static_openssl_license_is_added_with_valid_cryptography_wheel_record(tm
     import io
     import zipfile
 
-    helper = _load("macos_cryptography_wheel_helper", "prepare_macos_cryptography.py")
-    wheel = tmp_path / "cryptography-50.0.1-cp39-abi3-macosx_14_4_x86_64.whl"
-    dist_info = "cryptography-50.0.1.dist-info"
+    helper = _load("macos_cryptography_wheel_helper", "macos/prepare_cryptography.py")
+    wheel = tmp_path / "cryptography-51.0.1-cp39-abi3-macosx_14_4_x86_64.whl"
+    dist_info = "cryptography-51.0.1.dist-info"
     members = {
-        f"{dist_info}/METADATA": b"Name: cryptography\nVersion: 50.0.1\n",
+        f"{dist_info}/METADATA": b"Name: cryptography\nVersion: 51.0.1\n",
         f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\n",
         "cryptography/hazmat/bindings/_rust.abi3.so": b"extension fixture",
     }
@@ -1697,7 +1995,7 @@ def test_static_openssl_license_is_added_with_valid_cryptography_wheel_record(tm
         archive.writestr(record, stream.getvalue())
 
     helper.verify_wheel_record(wheel)
-    license_body = b"Apache License\nVersion 2.0\nOpenSSL 3.5.9 notice fixture\n"
+    license_body = b"Apache License\nVersion 2.0\nOpenSSL 3.5.10 notice fixture\n"
     helper.add_openssl_license(wheel, license_body)
     helper.verify_wheel_record(wheel)
     with zipfile.ZipFile(wheel) as archive:
@@ -1723,7 +2021,7 @@ def _macos_cryptography_otool_load_commands(*dylib_commands):
 
 
 def _inspect_macos_cryptography_load_commands(monkeypatch, tmp_path, output):
-    helper = _load("macos_cryptography_load_command_inspector", "prepare_macos_cryptography.py")
+    helper = _load("macos_cryptography_load_command_inspector", "macos/prepare_cryptography.py")
     smoke = _load("macos_cryptography_load_command_smoke", "smoke_desktop.py")
     extension = tmp_path / "_rust.abi3.so"
     calls = []
@@ -1822,14 +2120,14 @@ def test_macos_cryptography_rejects_malformed_dylib_load_commands(
 
 
 def test_macos_cryptography_wheel_build_prepends_venv_bin_to_rust_path(tmp_path, monkeypatch):
-    helper = _load("macos_cryptography_wheel_path", "prepare_macos_cryptography.py")
+    helper = _load("macos_cryptography_wheel_path", "macos/prepare_cryptography.py")
     build_venv = tmp_path / "build-venv"
     rust_bin = tmp_path / "rust-prefix" / "bin"
     original_path = os.pathsep.join((str(rust_bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
     wheelhouse = tmp_path / "wheelhouse"
     release_constraints = tmp_path / "release-constraints.txt"
     build_constraints = tmp_path / "build-constraints.txt"
-    source_archive = tmp_path / "cryptography-50.0.1.tar.gz"
+    source_archive = tmp_path / "cryptography-51.0.1.tar.gz"
     env = {
         "PATH": original_path,
         "OPENSSL_DIR": str(tmp_path / "openssl-prefix"),
@@ -1856,7 +2154,7 @@ def test_macos_cryptography_wheel_build_prepends_venv_bin_to_rust_path(tmp_path,
 
     expected_command = [
         str(build_venv / "bin" / "python"), "-m", "pip", "wheel",
-        "--no-build-isolation", "--no-cache-dir", "--only-binary=cffi,pycparser",
+        "--no-build-isolation", "--no-cache-dir", "--no-index", "--no-deps",
         "--wheel-dir", str(wheelhouse),
         "-c", str(release_constraints), "-c", str(build_constraints),
         str(source_archive),
@@ -1878,8 +2176,8 @@ def test_macos_cryptography_wheel_build_prepends_venv_bin_to_rust_path(tmp_path,
 
 
 def test_macos_openssl_build_and_install_are_separate_serial_make_calls(tmp_path, monkeypatch):
-    helper = _load("macos_openssl_serial_build", "prepare_macos_cryptography.py")
-    source = tmp_path / "openssl-3.5.9"
+    helper = _load("macos_openssl_serial_build", "macos/prepare_cryptography.py")
+    source = tmp_path / "openssl-3.5.10"
     env = {"PATH": "/usr/bin:/bin"}
     failure_log_dir = tmp_path / "macos-cryptography-failure-logs"
     calls = []
@@ -1906,8 +2204,8 @@ def test_macos_openssl_build_and_install_are_separate_serial_make_calls(tmp_path
 
 
 def test_macos_openssl_build_failure_prevents_install_and_preserves_logs(tmp_path, monkeypatch):
-    helper = _load("macos_openssl_build_failure", "prepare_macos_cryptography.py")
-    source = tmp_path / "openssl-3.5.9"
+    helper = _load("macos_openssl_build_failure", "macos/prepare_cryptography.py")
+    source = tmp_path / "openssl-3.5.10"
     env = {"PATH": "/usr/bin:/bin"}
     failure_log_dir = tmp_path / "macos-cryptography-failure-logs"
     stdout = "OpenSSL build failed before install\n"
@@ -1932,8 +2230,8 @@ def test_macos_openssl_build_failure_prevents_install_and_preserves_logs(tmp_pat
 
 
 def test_macos_openssl_install_failure_propagates_after_successful_build(tmp_path, monkeypatch):
-    helper = _load("macos_openssl_install_failure", "prepare_macos_cryptography.py")
-    source = tmp_path / "openssl-3.5.9"
+    helper = _load("macos_openssl_install_failure", "macos/prepare_cryptography.py")
+    source = tmp_path / "openssl-3.5.10"
     env = {"PATH": "/usr/bin:/bin"}
     failure_log_dir = tmp_path / "macos-cryptography-failure-logs"
     stdout = "OpenSSL install output\n"
@@ -1963,7 +2261,7 @@ def test_macos_openssl_install_failure_propagates_after_successful_build(tmp_pat
 
 
 def test_macos_cryptography_failure_logs_preserve_both_streams(tmp_path, monkeypatch):
-    helper = _load("macos_cryptography_failure_diagnostics", "prepare_macos_cryptography.py")
+    helper = _load("macos_cryptography_failure_diagnostics", "macos/prepare_cryptography.py")
     stdout = (
         "OpenSSL compile output begins\n"
         + "stdout-noise\n" * 2_000
@@ -2013,15 +2311,15 @@ def test_macos_cryptography_failure_logs_are_uploaded_only_for_failed_macos_jobs
 
 
 def test_macos_cryptography_source_build_pins_and_architecture_gate_are_explicit():
-    helper = _load("macos_cryptography_source_build", "prepare_macos_cryptography.py")
-    constraints = (ROOT / "packaging" / "macos-cryptography-build-constraints.txt").read_text(encoding="utf-8")
+    helper = _load("macos_cryptography_source_build", "macos/prepare_cryptography.py")
+    constraints = (ROOT / "packaging" / "macos" / "cryptography-build-constraints.txt").read_text(encoding="utf-8")
     release = (ROOT / "packaging" / "release-constraints.txt").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(encoding="utf-8")
     pins = {line.split("==", 1)[0]: line.split("==", 1)[1] for line in constraints.splitlines() if "==" in line}
 
     assert pins == helper.BUILD_REQUIREMENTS
-    assert release.count("cryptography==50.0.1") == 1
-    assert helper.OPENSSL_VERSION == "3.5.9"
+    assert release.count("cryptography==51.0.1") == 1
+    assert helper.OPENSSL_VERSION == "3.5.10"
     assert helper.RUST_VERSION == "1.99.1"
     assert helper.MACOS_MINIMUM == "14.4"
     assert "runner.os == 'macOS' && runner.arch == 'X64'" in workflow
@@ -2029,15 +2327,23 @@ def test_macos_cryptography_source_build_pins_and_architecture_gate_are_explicit
     cryptography_step = workflow.index("name: Build verified Intel cryptography wheel for macOS 14.4")
     packaging_setup = workflow[packaging_step:cryptography_step]
     assert packaging_step < cryptography_step
-    assert "packaging==26.3" in packaging_setup
-    assert "packaging/macos-cryptography-build-constraints.txt" in packaging_setup
-    assert "--find-links build/security-cryptography/wheelhouse" in workflow
-
+    assert "--require-hashes -r packaging/macos/runtime-packaging-lock.txt" in packaging_setup
+    runtime_packaging = (ROOT / "packaging" / "macos" / "runtime-packaging-lock.txt").read_text(encoding="utf-8")
+    assert f"packaging=={pins['packaging']} --hash=sha256:" in runtime_packaging
+    assert ("--no-index --no-deps --find-links build/security-cryptography/wheelhouse "
+            "--require-hashes -r build/security-cryptography/cryptography-lock.txt") in workflow
+    # The Intel install step names the version it accepts from the provenance; it
+    # must move with the pin, or a bump fails only on the Intel macOS runner.
+    version = helper.CRYPTOGRAPHY_VERSION
+    assert release.count(f"cryptography=={version}") == 1
+    assert f'provenance["cryptography_version"] != "{version}"' in workflow
+    assert f'"cryptography=={version} --hash=sha256:"' in workflow
+    assert workflow.count(version) == 2
 
 def test_rust_manifest_accepts_pinned_dated_urls_and_cargo_component_version(tmp_path, monkeypatch):
     import hashlib
 
-    helper = _load("macos_rust_manifest_components", "prepare_macos_cryptography.py")
+    helper = _load("macos_rust_manifest_components", "macos/prepare_cryptography.py")
     target = "x86_64-apple-darwin"
     rows = ['date = "2026-10-15"', '']
     for component in ("rustc", "cargo", "rust-std"):
@@ -2102,7 +2408,7 @@ def test_rust_manifest_accepts_pinned_dated_urls_and_cargo_component_version(tmp
 
 
 def test_selected_xcode_apple_clang_path_is_accepted_and_homebrew_is_rejected(tmp_path):
-    helper = _load("macos_apple_clang_selection", "prepare_macos_cryptography.py")
+    helper = _load("macos_apple_clang_selection", "macos/prepare_cryptography.py")
     developer = tmp_path / "Xcode_26.1.app" / "Contents" / "Developer"
     compiler = developer / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin" / "clang"
     compiler.parent.mkdir(parents=True)
@@ -2121,17 +2427,107 @@ def test_selected_xcode_apple_clang_path_is_accepted_and_homebrew_is_rejected(tm
 
 
 def test_macos_14_4_accepts_normalized_14_0_wheel_tag_and_rejects_bad_arch_or_minimum():
-    helper = _load("macos_wheel_platform_compatibility", "prepare_macos_cryptography.py")
-    proof = helper.verify_wheel_tag("cryptography-50.0.1-cp39-abi3-macosx_14_0_x86_64.whl")
+    helper = _load("macos_wheel_platform_compatibility", "macos/prepare_cryptography.py")
+    proof = helper.verify_wheel_tag("cryptography-51.0.1-cp39-abi3-macosx_14_0_x86_64.whl")
     assert proof["platform_tags"] == ["macosx_14_0_x86_64"]
     assert proof["python_abi_tags"] == ["cp39-abi3"]
     assert helper.validate_macos_minimums(["14.0", "14.4"]) == ["14.0", "14.4"]
 
     with pytest.raises(RuntimeError, match="platform tags"):
-        helper.verify_wheel_tag("cryptography-50.0.1-cp39-abi3-macosx_14_0_arm64.whl")
+        helper.verify_wheel_tag("cryptography-51.0.1-cp39-abi3-macosx_14_0_arm64.whl")
     with pytest.raises(RuntimeError, match="platform tags"):
-        helper.verify_wheel_tag("cryptography-50.0.1-cp39-abi3-macosx_15_0_x86_64.whl")
+        helper.verify_wheel_tag("cryptography-51.0.1-cp39-abi3-macosx_15_0_x86_64.whl")
     with pytest.raises(RuntimeError, match="stable-ABI"):
-        helper.verify_wheel_tag("cryptography-50.0.1-cp313-cp313-macosx_14_0_x86_64.whl")
+        helper.verify_wheel_tag("cryptography-51.0.1-cp313-cp313-macosx_14_0_x86_64.whl")
     with pytest.raises(RuntimeError, match="above macOS 14.4"):
         helper.validate_macos_minimums(["14.4", "15.0"])
+
+
+def _fake_host_build(build, root, *, host_only=(), library=b"python modules"):
+    """Write what two PyInstaller runs leave behind; return the second one."""
+    def collected(name, executable, extra=()):
+        work = root / "work" / name
+        work.mkdir(parents=True)
+        archive = work / "base_library.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("codecs.pyc", library if name != "Callimachus" else b"python modules")
+        rows = [
+            (executable, str(work / executable), "EXECUTABLE"),
+            ("lingua/lingua.pyd", "C:/packages/lingua.pyd", "EXTENSION"),
+            ("base_library.zip", str(archive), "DATA"),
+            *extra,
+        ]
+        (work / f"COLLECT-{len(list((root / 'work').iterdir())) - 1:02}.toc").write_text(
+            repr((rows,)), encoding="utf-8",
+        )
+
+    collected("Callimachus", "Callimachus")
+    calls = []
+
+    def run(arguments):
+        calls.append(arguments)
+        name = "CallimachusBrowserHost.exe" if build.sys.platform == "win32" else "CallimachusBrowserHost"
+        source = root / "native-host-dist" / "CallimachusBrowserHost"
+        (source / "_internal" / "lingua").mkdir(parents=True)
+        (source / name).write_bytes(b"host")
+        (source / "_internal" / "lingua" / "lingua.pyd").write_bytes(b"library")
+        collected("CallimachusBrowserHost", name, host_only)
+
+    return run, calls
+
+
+_HOST_ARGUMENTS = ["--onedir", "--name", "Callimachus", "--distpath", "old", "--windowed", "run.py"]
+
+
+@pytest.mark.parametrize(("platform", "folder", "desktop"), [
+    ("win32", "dist/Callimachus", "Callimachus.exe"),
+    ("linux", "dist/Callimachus", "Callimachus"),
+    ("darwin", "dist/Callimachus.app/Contents/MacOS", "Callimachus"),
+])
+def test_native_host_ships_as_one_program_beside_the_desktop(
+    monkeypatch, tmp_path, platform, folder, desktop,
+):
+    import importlib
+
+    native = importlib.import_module(
+        "core.infra.platforms.browser_host."
+        + {"win32": "windows", "darwin": "macos", "linux": "linux"}[platform]
+    )
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    build = _load("desktop_native_host_" + platform, "build_desktop.py")
+    monkeypatch.setattr(build, "BUILD_ROOT", tmp_path)
+    monkeypatch.setattr(build.sys, "platform", platform)
+    application = tmp_path / folder
+    application.mkdir(parents=True)
+    run, calls = _fake_host_build(build, tmp_path)
+
+    build._build_browser_host(run, _HOST_ARGUMENTS)
+
+    assert calls[0][-1] == str(ROOT / "packaging" / "browser_native_host.py")
+    assert "--console" in calls[0] and "--windowed" not in calls[0]
+    helper = native.frozen_host_path(application / desktop)
+    assert helper.read_bytes() == b"host"
+    # No second copy of the libraries.
+    assert [path for path in (tmp_path / "dist").rglob("*") if path.is_file()] == [helper]
+
+
+@pytest.mark.parametrize("difference", ["extra file", "other source", "other modules"])
+def test_native_host_build_stops_when_the_desktop_lacks_one_of_its_files(
+    monkeypatch, tmp_path, difference,
+):
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    build = _load("desktop_native_host_missing", "build_desktop.py")
+    monkeypatch.setattr(build, "BUILD_ROOT", tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "win32")
+    (tmp_path / "dist" / "Callimachus").mkdir(parents=True)
+    host_only = {
+        "extra file": (("only_host.pyd", "C:/packages/only_host.pyd", "EXTENSION"),),
+        "other source": (("lingua/lingua.pyd", "D:/other/lingua.pyd", "EXTENSION"),),
+        "other modules": (),
+    }[difference]
+    library = b"other modules" if difference == "other modules" else b"python modules"
+    run, _calls = _fake_host_build(build, tmp_path, host_only=host_only, library=library)
+
+    with pytest.raises(RuntimeError, match="does not ship"):
+        build._build_browser_host(run, _HOST_ARGUMENTS)
+    assert not list((tmp_path / "dist" / "Callimachus").iterdir())

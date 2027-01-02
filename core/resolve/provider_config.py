@@ -37,6 +37,8 @@ DEFAULT_RESOLVE_ORDER = [
     "jmlr",
     "neurips",
     "openreview",
+    "tmlr",
+    "pmlr_landing",
     "tac",
     "aaai",
     "acm",
@@ -121,6 +123,7 @@ DEFAULT_PREPRINT_MARKERS_EXTRA = [
 
 DEFAULT_PREPRINT_DOI_PATTERNS_EXTRA = [
     r"^10\.1101/(?:\d{4}\.\d{2}\.\d{2}\.\d+|\d{6})",
+    r"^10\.64898/\d{4}\.\d{2}\.\d{2}\.\d+",
     r"^10\.48550/arxiv\.",
     r"^10\.2139/ssrn\.",
     r"^10\.21203/",
@@ -188,6 +191,8 @@ DEFAULT_PROVIDERS = {
         "rate": {"per_second": 5, "with_api_key_per_second": 30},
     },
     "openreview": {"enabled": True},
+    "tmlr": {"enabled": True},
+    "pmlr_landing": {"enabled": True},
     "repository": {"enabled": True},
     "semantic_scholar": {"enabled": True, "rate": {"per_seconds": [1, 2]}},
     "ssrn": {"enabled": True, "preprint_host": True},

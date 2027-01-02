@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "purpose": "Windows x64 Brotli 1.2.1 and Pillow 13.0.0 wheels already qualified on 2026-11-01 (MSVC 19.39.33523, SDK 10.0.26100.0, /MD, CPython 3.13.15). Passing -QualifiedSecurityWheels reuses these exact files instead of rebuilding Pillow's codec stack; any SHA-256 or size mismatch stops the build.",
+  "receipt": "tool-metadata/native-wheel-results.json in the qualification cache",
+  "wheels": [
+    {
+      "name": "brotli",
+      "version": "1.2.1",
+      "relative_path": "wheels/brotli-1.2.1-cp313-cp313-win_amd64.whl",
+      "filename": "brotli-1.2.1-cp313-cp313-win_amd64.whl",
+      "sha256": "50d0e40faeb161ce60180d78f3ae1902f24e1a1d87a6e6f7af7c298d843d147a",
+      "size_bytes": 368757
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "relative_path": "wheels/pillow13-native-qualified3/pillow-13.0.0-1callimachus-cp313-cp313-win_amd64.whl",
+      "filename": "pillow-13.0.0-1callimachus-cp313-cp313-win_amd64.whl",
+      "sha256": "2d110a0da186d5cbea69372617ded6702bfe934ac71b9b94ddb6ca6bde841511",
+      "size_bytes": 7097072
+    }
+  ]
+}

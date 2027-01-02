@@ -9,29 +9,21 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from datetime import datetime, timezone
 
 try:
     from core.infra.integrity import signing as _signing
-    from core.report.io import (
-        _db_projection_sha256, _repo_open, _verification_projection_sha256,
-    )
+    from core.report.io import _coherent_projection_sha256s, _repo_open
 except ImportError:
     import signing as _signing
-    from io import _db_projection_sha256, _repo_open, _verification_projection_sha256
+    from io import _coherent_projection_sha256s, _repo_open
 
 
-# The seal comment that core.report appends to report.md. Matched (and stripped) by
-# both the writer and the gate so the seal can bind the report BODY, not only its inputs.
-_SEAL_COMMENT_RE = re.compile(
-    r"\n?<!--\s*citation-verifier-provenance\b.*?-->\s*$", re.DOTALL)
-_ENTRY_RE = re.compile(
-    r"<!--\s*citation-verifier-report-entry\b(?P<meta>.*?)-->\n"
-    r"(?P<body>.*?)"
-    r"\n<!--\s*/citation-verifier-report-entry\s*-->",
-    re.DOTALL,
-)
-_META_FIELD_RE = re.compile(r"(\w+)=([^\s]+)")
+# The seal line that core.report appends to report.md. It must be the exact final line of
+# the file, in the exact form the writer emits: anything after it, or a seal-shaped string
+# elsewhere in the body (for example quoted from a manuscript), is body content, never a seal.
+_TRAILING_SEAL_RE = re.compile(
+    r"\n<!-- citation-verifier-provenance alg=(sha256|hmac-sha256) "
+    r"sig=([0-9a-f]{64}) content=([0-9a-f]{64}) -->\n\Z")
 
 
 def provenance_fields(run_dir, summary):
@@ -39,11 +31,16 @@ def provenance_fields(run_dir, summary):
     parse and the typed verification ledger. signed by signing.py over
     signing.canonical()."""
     repo = _repo_open(run_dir)
-    repo.close()
+    try:
+        run_db_projection_sha256, verification_sha256 = (
+            _coherent_projection_sha256s(repo)
+        )
+    finally:
+        repo.close()
     return {
-        "run_db_projection_sha256": _db_projection_sha256(run_dir),
+        "run_db_projection_sha256": run_db_projection_sha256,
         "parse_sha256": None,
-        "verification_sha256": _verification_projection_sha256(run_dir),
+        "verification_sha256": verification_sha256,
         "style_sha256": None,
         "claims": summary.get("claims"),
         "references": summary.get("references"),
@@ -63,40 +60,21 @@ def provenance(run_dir, summary):
     return {"signature": sig, "report_generator": "core.report", **fields}
 
 
-def strip_seal(md_text):
-    """Return the report body without its trailing provenance seal comment, so the body
-    hash is computed identically by the writer (before sealing) and the gate (after)."""
-    return _SEAL_COMMENT_RE.sub("", md_text)
+def seal_line(alg, sig, content):
+    """The trailing seal line appended to a rendered report body."""
+    return f"\n<!-- citation-verifier-provenance alg={alg} sig={sig} content={content} -->\n"
 
 
-def _parse_entry_meta(raw_meta):
-    return {k: v for k, v in _META_FIELD_RE.findall(raw_meta or "")}
+def split_sealed_report(md_text):
+    """Return (body, alg, sig, content) for a sealed report, or None.
 
-
-def iter_report_entries(report_text):
-    """Yield append-only report journal entries in on-disk order."""
-    for m in _ENTRY_RE.finditer(report_text or ""):
-        meta = _parse_entry_meta(m.group("meta"))
-        yield {
-            "start": m.start(),
-            "end": m.end(),
-            "meta": meta,
-            "body": m.group("body"),
-            "raw": m.group(0),
-        }
-
-
-def latest_report_entry(report_text):
-    entries = list(iter_report_entries(report_text))
-    return entries[-1] if entries else None
-
-
-def latest_snapshot_text(report_text):
-    """Return the latest verifiable append-only journal snapshot body."""
-    entry = latest_report_entry(report_text)
-    if entry is None:
-        raise ValueError("report journal contains no verifiable snapshot entry")
-    return entry["body"]
+    The body is every byte before the trailing seal line; the writer hashes exactly the
+    rendered body it seals, so the writer and the gate hash the same text.
+    """
+    m = _TRAILING_SEAL_RE.search(md_text or "")
+    if m is None:
+        return None
+    return md_text[:m.start()], m.group(1), m.group(2), m.group(3)
 
 
 def seal_payload(fields, body_sha256):
@@ -106,30 +84,125 @@ def seal_payload(fields, body_sha256):
     return _signing.canonical(fields) + b"\n" + body_sha256.encode("ascii")
 
 
-def journal_entry(snapshot_md, *, created_at, history_sha256, entry_version="1"):
-    """Wrap a signed report snapshot into an append-only journal entry."""
-    history = history_sha256 or "none"
+# report.journal.md: every rendered report is appended as a sealed entry. Each entry's
+# seal (HMAC with the key, else a public sha256) covers the run id, creation time, the
+# sha256 of the exact journal prefix before it and the snapshot, so the latest keyed entry
+# authenticates the whole history before it.
+JOURNAL_ENTRY_VERSION = "2"
+_ENTRY_HEADER_RE = re.compile(
+    r"<!-- citation-verifier-report-entry v=2 "
+    r"run_id=(?P<run_id>[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}) "
+    r"created_at=(?P<created_at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) "
+    r"history_sha256=(?P<history_sha256>none|[0-9a-f]{64}) "
+    r"length=(?P<length>0|[1-9][0-9]{0,9}) "
+    r"alg=(?P<alg>sha256|hmac-sha256) sig=(?P<sig>[0-9a-f]{64}) "
+    r"content=(?P<content>[0-9a-f]{64}) -->\n")
+_ENTRY_FOOTER = "<!-- /citation-verifier-report-entry -->\n"
+# Entries are separated by exactly one blank line: entry, "\n", entry, ...
+_ENTRY_SEPARATOR = "\n"
+
+
+def _entry_payload(*, run_id, created_at, history_sha256, snapshot_md):
+    """Bytes an entry's seal signs: its identity, time, chained history and snapshot."""
+    return _signing.canonical({
+        "entry_version": JOURNAL_ENTRY_VERSION,
+        "run_id": run_id,
+        "created_at": created_at,
+        "history_sha256": history_sha256,
+        "snapshot_sha256": hashlib.sha256(snapshot_md.encode("utf-8")).hexdigest(),
+    })
+
+
+def _history_sha256(prefix):
+    return hashlib.sha256(prefix.encode("utf-8")).hexdigest() if prefix else "none"
+
+
+def parse_report_journal(text, *, run_id):
+    """Parse and check a whole report journal; raise ValueError on any defect.
+
+    The file must be exactly a sequence of version-2 entries separated by one blank line.
+    Every entry must name this run, chain the sha256 of the exact journal prefix before
+    it, carry a sealed report snapshot and a valid content seal over its payload. HMAC
+    signatures are checked separately by journal_hmac_failure (they need the key).
+    """
+    if not text:
+        raise ValueError("report.journal.md has no entries")
+    entries = []
+    pos = 0
+    while pos < len(text):
+        if entries:
+            if not text.startswith(_ENTRY_SEPARATOR, pos):
+                raise ValueError("report.journal.md has text between or after its entries")
+            pos += len(_ENTRY_SEPARATOR)
+        index = len(entries) + 1
+        header = _ENTRY_HEADER_RE.match(text, pos)
+        if header is None:
+            raise ValueError(f"report.journal.md entry {index} is malformed or unsupported")
+        meta = header.groupdict()
+        body_start = header.end()
+        body_end = body_start + int(meta["length"])
+        body = text[body_start:body_end]
+        if len(body) != int(meta["length"]) or not text.startswith(_ENTRY_FOOTER, body_end):
+            raise ValueError(f"report.journal.md entry {index} is truncated or malformed")
+        if meta["run_id"] != run_id:
+            raise ValueError(f"report.journal.md entry {index} belongs to another run")
+        if meta["history_sha256"] != _history_sha256(text[:pos]):
+            raise ValueError(
+                f"report.journal.md entry {index} history hash does NOT match the earlier "
+                "journal prefix (prior report text was rewritten or deleted)")
+        if split_sealed_report(body) is None:
+            raise ValueError(f"report.journal.md entry {index} is not a sealed report")
+        payload = _entry_payload(run_id=run_id, created_at=meta["created_at"],
+                                 history_sha256=meta["history_sha256"], snapshot_md=body)
+        if (meta["content"] != hashlib.sha256(payload).hexdigest()
+                or (meta["alg"] == "sha256" and meta["sig"] != meta["content"])):
+            raise ValueError(f"report.journal.md entry {index} seal does NOT match its content")
+        pos = body_end + len(_ENTRY_FOOTER)
+        entries.append({"start": header.start(), "end": pos, "meta": meta,
+                        "body": body, "payload": payload})
+    return entries
+
+
+def journal_hmac_failure(entries, key):
+    """Return a failure message if an HMAC-signed entry does not verify with key."""
+    for index, entry in enumerate(entries, 1):
+        meta = entry["meta"]
+        if meta["alg"] != "hmac-sha256":
+            continue
+        if not key or not _signing.verify(entry["payload"], meta["alg"], meta["sig"], key=key):
+            return (f"report.journal.md entry {index} HMAC signature is INVALID or cannot be "
+                    "checked without the signing key")
+    return None
+
+
+def journal_entry(snapshot_md, *, run_id, created_at, history_text, key):
+    """Return one sealed journal entry to append after history_text (plus separator)."""
+    history_sha256 = _history_sha256(history_text)
+    payload = _entry_payload(run_id=run_id, created_at=created_at,
+                             history_sha256=history_sha256, snapshot_md=snapshot_md)
+    content = hashlib.sha256(payload).hexdigest()
+    seal = _signing.sign(payload, key=key or "")
     return (
-        f"<!-- citation-verifier-report-entry v={entry_version} "
-        f"created_at={created_at} history_sha256={history} -->\n"
-        f"{snapshot_md.rstrip()}\n"
-        f"<!-- /citation-verifier-report-entry -->\n"
+        f"<!-- citation-verifier-report-entry v={JOURNAL_ENTRY_VERSION} run_id={run_id} "
+        f"created_at={created_at} history_sha256={history_sha256} length={len(snapshot_md)} "
+        f"alg={seal['alg']} sig={seal['sig']} content={content} -->\n"
+        f"{snapshot_md}{_ENTRY_FOOTER}"
     )
 
 
-def journal_separator(existing_text):
-    """Separator inserted before a new journal entry, if any."""
-    if not existing_text:
-        return ""
-    sep = ""
-    prefix = existing_text
-    if not prefix.endswith("\n"):
-        sep += "\n"
-        prefix += "\n"
-    if not prefix.endswith("\n\n"):
-        sep += "\n"
-    return sep
+def journal_append_text(existing_text):
+    """The journal prefix a new entry chains to: existing entries plus the separator."""
+    return existing_text + _ENTRY_SEPARATOR if existing_text else ""
 
 
 def journal_path(run_dir):
     return os.path.join(run_dir, "report.journal.md")
+
+
+def report_run_id(run_dir):
+    """The run id every journal entry of this run must name."""
+    repo = _repo_open(run_dir)
+    try:
+        return repo.get_run().run_id
+    finally:
+        repo.close()

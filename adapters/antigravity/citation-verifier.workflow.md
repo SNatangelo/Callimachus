@@ -4,9 +4,9 @@
 > bibliography of a manuscript (`.docx`/`.tex`/`.pdf`/`.md`/`.txt`) — existence, style, claim support,
 > hunting for fabricated or unsupported citations.
 
-**You do not verify citations yourself.** The deterministic script `core.run` owns the
+**You do not verify citations yourself.** The deterministic script `core.app.run` owns the
 control flow and runs the verification jury (jury1 → grounding → jury2) itself; you only
-fill the **fetch** and (under `standard_web`) **research** pauses, and you never write the
+fill the **fetch** pauses, and you never write the
 report. The canonical procedure, identical for every tool, is in **`PLAYBOOK.md`**.
 
 ## Entrypoint (do this — do not improvise)
@@ -20,9 +20,6 @@ python run.py --input "<manuscript>" --accuracy maximum|maximum_fallback|standar
 #   → drives parse/resolve/fetch/gaps/style/verify. It may PAUSE at FETCH through a
 #     SQLite-backed task. Inspect with `python run.py tasks list` and `tasks show`; submit with
 #     `python run.py tasks answer-fetch`, then:
-# standard_web only: a post-verify RESEARCH task may ask your web tools for third-party
-#   pages — submit with `python run.py tasks answer-research`; the driver re-fetches
-#   each url and grounds the quote, then verifies it as indirect web_secondhand evidence.
 python run.py --run runs/<ts> --resume       # repeat until DONE
 python run.py verify --run runs/<ts>          # gate: exit 0 required
 python run.py present    --run runs/<ts>           # show the report VERBATIM (never paste it)
@@ -30,16 +27,16 @@ python run.py present    --run runs/<ts>           # show the report VERBATIM (n
 Add your interpretation only BELOW the "END OF VERIFIED REPORT" divider. Missing config
 stops the run unless you pass `--proceed`; style is auto-detected.
 
-## Manual inspection (only if `core.run` cannot run)
+## Manual inspection (only if `core.app.run` cannot run)
 A run is DB-native (`run.sqlite` is the system of record; only `sources/` and `report.*` are
 files — no `resolve/`/`ledger/` folders), and axis 3 is run by the jury inside the driver.
 The subcommands below still work for inspection (see PLAYBOOK for detail):
    1. `python run.py parse --input <file> --out /tmp/parse.json --debug /tmp/parse_debug.md`
       — then **inspect `parse_debug.md`**.
-   2. `python run.py style-detect --refs /tmp/parse.json` — use if `high`, else ask the user.
+   2. `python run.py style-detect --run runs/<ts>` — use if `high`, else ask the user.
    3. `python run.py resolve --ref <ref.json> --text-out /tmp/abs.txt > /tmp/resolve.json`.
    4. `python run.py gaps --run $RUN --accuracy <grade>` — STOP if `network_blocked`.
-   5. `python run.py style-check --style <style> --refs /tmp/parse.json --out /tmp/style.json`.
+   5. `python run.py style-check --style <style> --run runs/<ts>`.
    6. `python run.py report --run $RUN`, then `python run.py verify --run $RUN` (exit 0).
 Output: **present** with `python run.py present --run $RUN` (never paste the report).
 

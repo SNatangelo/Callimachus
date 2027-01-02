@@ -93,6 +93,11 @@ def transition(
     )
 
 
+def provider_retry_at_ms(retry_after_seconds: int | None, observed_ms: int) -> int | None:
+    """Return the provider's own reset hint in epoch ms; never invent one."""
+    return None if retry_after_seconds is None else observed_ms + retry_after_seconds * 1000
+
+
 def success(
     settings: CooldownSettings,
     state: CooldownState,
@@ -107,8 +112,10 @@ def success(
     if state.last_applied_seconds is None:
         raise CooldownError("post-cooldown success has no cooldown")
     successes = state.post_cooldown_successes + 1
+    # A longer wait was the provider's own figure, not a baseline to reuse:
+    # the ledger refuses one above the local maximum.
     learned = (
-        state.last_applied_seconds
+        min(state.last_applied_seconds, settings.local_max_seconds)
         if successes >= settings.stable_successes
         else state.learned_seconds
     )

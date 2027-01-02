@@ -12,10 +12,10 @@ The outcome depends on what source material was available. Full text, an authent
 
 A completed run does not prove that every citation is correct, that every claim is supported, or that generated explanations are error-free. The app checks selected sources under the chosen policy; it cannot infer what is in a missing or unreadable document. OCR can recover visible text but not layout or meaning lost in a scan. General third-party web pages are not treated as citation evidence.
 
-Callimachus does not bypass paywalls, account sign-in, CAPTCHAs, or other access controls. Guided Fetch can open a page for you to inspect or accept a lawful copy you provide. It cannot grant access that your account or institution does not have.
+Callimachus does not bypass paywalls, account sign-in, CAPTCHAs, or other access controls. Guided fetch can open a page for you to inspect or accept a lawful copy you provide. It cannot grant access that your account or institution does not have.
 
 ## Online services, local models, and cost
 
-Manuscript text extraction and bundled OCR run on your computer. Bibliographic searches and source retrieval can still contact online registries, repositories, or publishers. When Verify uses a remote model, claims and source passages may be sent to that provider. A local model keeps prompts on your computer only when its inference service also runs locally and does not forward requests.
+Manuscript text extraction and bundled OCR run on your computer. Bibliographic searches and source retrieval can still contact online registries, repositories, or publishers. When Verify uses a remote model, claims and source passages may be sent to that provider. A local model keeps prompts on your computer only when its inference service also runs locally and does not forward requests. One step, the set verdict on several sources cited together, always uses Claude Haiku through Claude Code, whichever models you select; without Claude Code it is skipped and the report says so.
 
 The app therefore is not guaranteed to work offline, even with a local model. Provider charges, rate limits, account requirements, privacy, and retention depend on the services you configure. Review [Privacy and AI](../../legal/en/privacy.md) before sending sensitive material.

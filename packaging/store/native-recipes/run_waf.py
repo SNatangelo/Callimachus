@@ -7,6 +7,10 @@ import sys
 from pathlib import Path
 native_root = Path(__file__).resolve().parent
 bootloader = native_root / 'python-sources' / 'pyinstaller-source' / 'pyinstaller-6.22.3' / 'bootloader'
+# activate.ps1 exports CC=cl/CXX=cl for other builds; Waf takes CC verbatim and rejects the
+# extensionless 'cl', so let its msvc tool find cl.exe on the activated 14.39 PATH instead.
+for name in ('CC', 'CXX', 'LD'):
+    os.environ.pop(name, None)
 os.chdir(bootloader)
 sys.path.insert(0, str(bootloader))
 from waflib.Tools import msvc

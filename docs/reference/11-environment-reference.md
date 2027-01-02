@@ -6,12 +6,12 @@ For instructions on obtaining credentials, see [Keys and credentials](10-keys-an
 
 ## How the file is loaded
 
-Compiled desktop 2.0 distributes this inventory as read-only `settings.defaults`.
+The compiled desktop app distributes this inventory as read-only `settings.defaults`.
 It uses `settings.conf` for non-secret configuration and the native OS vault for
 saved credentials, while genuine process-environment overrides retain priority.
 It ignores legacy `.env` files and does not migrate their values. Do not put API
 keys in `settings.conf`: secret assignments there are ignored by the compiled
-loader. See [Desktop packages](../user/en/09-desktop-packages.md#settings-and-credentials-in-20).
+loader. See [Desktop packages](../user/en/09-desktop-packages.md#settings-and-credentials).
 The loading order and copy command below describe source use.
 
 For source launches, copy the template, then edit the local copy:
@@ -35,7 +35,7 @@ The “Secret?” column describes the value itself. A model name, URL, email ad
 
 | Variable | Meaning and accepted values | Effective default or requirement | Secret? |
 |---|---|---|---|
-| `CITATION_VERIFIER_ACCURACY` | Evidence/retrieval regime: `maximum`, `maximum_fallback`, `standard`, `abstract`, or `standard_web`. `standard_web` is a retained alias of `standard`. | `standard`. Optional. | No |
+| `CITATION_VERIFIER_ACCURACY` | Evidence/retrieval regime: `maximum`, `maximum_fallback`, `standard`, `abstract`, or `standard_web` (needs a Tavily or Mojeek key). | `standard`. Optional. | No |
 | `CITATION_VERIFIER_MAILTO` | Contact email used for polite-pool identity and rate-limit etiquette with bibliographic services such as Crossref, Europe PMC, and Unpaywall. It is sent to those services but is not written into the final report. | Empty. Optional, although some services may throttle keyless/contactless traffic more aggressively. | No; personal data |
 | `CITATION_VERIFIER_OCR_LANG` | OCR language code or `+`-joined Tesseract language set, for example `eng` or `eng+ita`. The selected OCR backend must have those language assets installed. | `eng`. Optional. | No |
 | `CITATION_VERIFIER_OCR_AUTO` | Enables automatic OCR when a cited PDF has too little extracted text. `1`, `true`, `yes`, and `on` enable it; any other explicit value disables it. | Enabled. The template pins `1`. | No |
@@ -51,7 +51,7 @@ Verify is intentionally fail-closed. At least the backend list, Jury2 policy, a 
 
 | Variable | Meaning and accepted values | Effective default or requirement | Secret? |
 |---|---|---|---|
-| `CITATION_VERIFIER_VERIFY_BACKENDS` | Ordered, unique CSV of registered backends: `anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `freetoken`, `host`, `claude_cli`, `codex_cli`, `gemini_cli`, `openai_compatible`, `glm`, `mistral`, `opencode`, or `typesafe`. The order participates in the frozen provider policy. | No default. Required for Verify; empty or unknown values fail configuration. | No |
+| `CITATION_VERIFIER_VERIFY_BACKENDS` | Ordered, unique CSV of registered backends: `anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `ollama_local`, `host`, `typesafe`, `claude_cli`, `codex_cli`, `gemini_cli`, `antigravity_cli`, `opencode_cli`, `openai_compatible`, `freetoken`, `freetoken_authenticated`, `glm`, `mistral`, `deepseek`, `groq`, `xai`, or `opencode`. The order participates in the frozen provider policy. | No default. Required for Verify; empty or unknown values fail configuration. | No |
 | `CITATION_VERIFIER_VERIFY_JURY2_LEVEL` | Second-judge policy: `off`, `low`, `medium`, or `high`. `off` disables Jury2; the other levels progressively tighten what can be accepted after Jury2 disagreement or retry exhaustion. | No default. Required even when the chosen value is `off`. | No |
 | `CITATION_VERIFIER_MODEL` | Ordered, unique CSV of model identifiers used by backends that have no provider-specific model value. It is also the fallback for `GEMINI_MODEL`, `OPENAI_MODEL`, `FREETOKEN_MODEL`, `ZHIPUAI_MODEL`, `MISTRAL_MODEL`, and `OPENCODE_MODEL`. | No default. A non-empty model list is required for every selected backend that does not resolve a provider-specific list. The current policy also requires it for CLI and `host` backends. | No |
 | `CITATION_VERIFIER_VERIFY_MAX_IN_FLIGHT` | Positive integer cap across all Jury1/Jury2 provider calls. This is aggregate concurrency, not a per-provider worker count. | `4`. | No |
@@ -64,18 +64,12 @@ Verify is intentionally fail-closed. At least the backend list, Jury2 policy, a 
 | `CITATION_VERIFIER_VERIFY_JURY1_ONLY` | Optional CSV of exact configured `provider:model` selectors. A listed lane may serve Jury1 but is excluded from Jury2. | Empty; all configured lanes are eligible unless restricted. Unknown selectors, duplicates, or conflicts fail configuration. | No |
 | `CITATION_VERIFIER_VERIFY_JURY2_ONLY` | Optional CSV of exact configured `provider:model` selectors. A listed lane may serve Jury2 but is excluded from Jury1. | Empty; all configured lanes are eligible unless restricted. It must not overlap `CITATION_VERIFIER_VERIFY_JURY1_ONLY`. | No |
 
-A TypeSafe lane eligible for Jury1 requires
-`CITATION_VERIFIER_VERIFY_CONTEXT_MODE=extractive_rag` and a positive
-`CITATION_VERIFIER_MAX_SOURCE_CHARS`. Otherwise Verify stops before dispatch
-with those settings in the console message. A TypeSafe lane restricted through
-`CITATION_VERIFIER_VERIFY_JURY2_ONLY` does not impose that Jury1 requirement.
-TypeSafe Jury1 remains configurable, including its confidence floor, but is not
-currently recommended: the controlled Attention canary at the default `0.8`
-ended 57 of 58 pairs `jury1_provider_uncertain`. When another Jury1 lane is
-configured, prefer restricting Jev to Jury2, for example
-`CITATION_VERIFIER_VERIFY_JURY2_ONLY=typesafe:jev-1.13.0`. Do not lower the
-floor solely to force verdict coverage; calibrate an override on a documented
-representative labeled set.
+A TypeSafe lane can serve Jury2 only. Restrict every TypeSafe lane, for example
+with `CITATION_VERIFIER_VERIFY_JURY2_ONLY=typesafe:jev-1.13.0`, and configure
+another provider for Jury1. Otherwise Verify stops before dispatch, in every
+context mode, with that setting in the console message. Do not lower the
+confidence floor solely to force verdict coverage; calibrate an override on a
+documented representative labeled set.
 
 ## 3. LLM provider credentials, endpoints, and models
 
@@ -119,7 +113,7 @@ API-key variables consumed by the declarative Verify policy may contain an order
 | `OPENCODE_MODEL` | Ordered, unique CSV of OpenCode model identifiers. | Empty falls back to `CITATION_VERIFIER_MODEL`. | No |
 | `TYPESAFE_API_KEY` | Credential for the TypeSafe SystemOne backend. | Empty. Required when `typesafe` is selected. | Yes |
 | `TYPESAFE_MODEL` | Pinned Jev model identifier in versioned form, for example `jev-1.13.0`. | Required when `typesafe` is selected; unversioned identifiers fail configuration. | No |
-| `TYPESAFE_MIN_CONFIDENCE` | Jev auto-action floor in `(0,1]`. A lower structurally valid Jury2 Choice answer is persisted but cannot issue a verdict: it records no yes/no vote and requeues Jury1 for another bounded candidate cycle. For Jury1 Noul evidence, the same floor applies to each span's `max(p, 1-p)` certainty. It is not a probability that the citation is correct. | `0.8` in the template; required when `typesafe` is selected. The value and policy ID are frozen into the run. Override only from a documented labeled-set calibration. | No |
+| `TYPESAFE_MIN_CONFIDENCE` | Jev auto-action floor in `(0,1]`. A lower structurally valid Jury2 Choice answer is persisted but cannot issue a verdict: it records no yes/no vote, asks neither jury again, and leaves Jury1's verdict as an unconfirmed, non-crediting proposal. It is not a probability that the citation is correct. | `0.8` in the template; required when `typesafe` is selected. The value and policy ID are frozen into the run. Override only from a documented labeled-set calibration. | No |
 | `CITATION_VERIFIER_LLM_HOST_COMMAND` | Shell-style command for the `host` bridge. The bridge sends a JSON request on standard input and expects its response on standard output. Do not embed a long-lived secret in the command text. | Empty. Required when `host` is selected. The current policy also requires `CITATION_VERIFIER_MODEL`. | Potentially sensitive |
 | `CITATION_VERIFIER_OPENROUTER_SITE_URL` | Optional application/site URL sent as OpenRouter attribution metadata. | Empty; no attribution URL header. | No |
 | `CITATION_VERIFIER_OPENROUTER_APP_NAME` | Optional application title sent as OpenRouter attribution metadata. | Empty; no application-title header. | No |
@@ -149,14 +143,14 @@ These values are validated and frozen into the run's execution policy before pro
 |---|---|---|---|
 | `CITATION_VERIFIER_VERIFY_CONTEXT_MODE` | Context selection: `auto`, `full_text`, or `extractive_rag`. `full_text` admits the available source text directly; `extractive_rag` performs deterministic in-document selection; `auto` depends on the profile. | `auto`. | No |
 | `CITATION_VERIFIER_CONTEXT_PROFILE` | Context profile: `large`, `medium`, or `small`. In `auto`, `large` uses full context while `medium` and `small` require a bounded extractive-RAG configuration. | `large`. | No |
-| `CITATION_VERIFIER_MAX_SOURCE_CHARS` | Positive integer character budget for admitted Verify context. Surrounding whitespace, zero, negatives, and non-integers are invalid. | Empty is allowed for `full_text` and `auto` + `large`. Required for `extractive_rag` and for `auto` + `medium`/`small`. | No |
+| `CITATION_VERIFIER_MAX_SOURCE_CHARS` | Positive integer character budget for admitted Verify context. Surrounding whitespace, zero, negatives, and non-integers are invalid. | Empty is allowed everywhere. Blank means unbounded for `full_text` and `auto` + `large`; when RAG is required it resolves to 60,000 (`medium`, or `extractive_rag` with `large`) or 12,000 (`small`) characters. An explicit valid value always wins; in `full_text` a longer source is never truncated: Verify stops with an error that names the source and both lengths. | No |
 | `CITATION_VERIFIER_VERIFY_PACING_INTERVAL_MS` | Non-negative integer delay, in milliseconds, between aggregate dispatch starts. | `0`, meaning no configured delay. | No |
 | `CITATION_VERIFIER_VERIFY_PACING_BY_MODEL_MS` | Optional CSV mapping in the exact form `provider:model=milliseconds`. Selectors must name configured lanes; values are non-negative integers. | Empty; no per-model override. | No |
 | `CITATION_VERIFIER_VERIFY_SELECTION_SEED` | Non-empty explicit seed for deterministic provider/credential/model selection. It becomes part of the frozen policy identity. | Empty derives a seed from the run ID, Verify contract, and policy material. | No |
 | `CITATION_VERIFIER_VERIFY_COOLDOWN_SECONDS` | Positive integer baseline cooldown after a rate-limit response. | `5`. | No |
 | `CITATION_VERIFIER_VERIFY_COOLDOWN_OVERRIDES` | Optional CSV mapping `provider:model=seconds`. Selectors must exist and seconds must be positive integers. | Empty; every lane uses the baseline. | No |
 | `CITATION_VERIFIER_VERIFY_COOLDOWN_MULTIPLIER` | Positive integer multiplier used when extending local cooldown after repeated throttling. | `2`. | No |
-| `CITATION_VERIFIER_VERIFY_COOLDOWN_MAX_SECONDS` | Positive integer ceiling for locally calculated cooldown. An authoritative provider `Retry-After` remains a lower bound and is not truncated to this local ceiling. | `300`. | No |
+| `CITATION_VERIFIER_VERIFY_COOLDOWN_MAX_SECONDS` | Positive integer ceiling for locally calculated cooldown. An authoritative provider `Retry-After` remains a lower bound and is not limited by this local ceiling, but the scheduler clamps any `Retry-After` to 600 seconds (10 minutes) before applying it. | `300`. | No |
 | `CITATION_VERIFIER_VERIFY_COOLDOWN_STABLE_SUCCESSES` | Positive integer number of successful calls required for cooldown state to stabilize. | `2`. | No |
 
 ## 5. Content and resolver API keys
@@ -172,35 +166,28 @@ These credentials are optional for the overall pipeline. Missing credentials dis
 | `NCBI_API_KEY` | NCBI E-utilities API key. `ENTREZ_API_KEY` is a supported alias when `NCBI_API_KEY` is blank. | Empty. E-utilities use the configured 3/s shared rate; a nonblank key raises it to 10/s and is attached only to E-utilities URLs. | Yes |
 | `ENTREZ_API_KEY` | Supported alias for the NCBI E-utilities key. `NCBI_API_KEY` takes precedence when both are nonblank. | Empty. Used only when `NCBI_API_KEY` is blank. | Yes |
 | `OPENALEX_API_KEY` | Optional OpenAlex API key used by authenticated Resolve and Fetch requests. | Empty. OpenAlex uses its keyless path where supported. | Yes |
-| `SEMANTIC_SCHOLAR_API_KEY` | Optional Semantic Scholar Academic Graph API key used in authenticated resolver requests. | Empty. The provider can use its unauthenticated service path where available, subject to shared rate limits. | Yes |
+| `SEMANTIC_SCHOLAR_API_KEY` | Optional Semantic Scholar Academic Graph API key used in authenticated resolver requests. | Empty. The Semantic Scholar resolver is skipped (no request is sent): both its DOI enrichment and its title discovery require this key. | Yes |
 | `LENS_API_KEY` | Lens Scholarly API access token used by the Lens resolver. | Empty. Lens title-search fallback is unavailable. | Yes |
 | `TDM_API_TOKEN` | Wiley text-and-data-mining UUID token, sent only in the Wiley API request header for a catalog-routed DOI. | Empty disables the Wiley TDM candidate. Entitlement can still require an authorized public IP. | Yes |
 | `SPRINGER_NATURE_META_API_KEY` | Springer Nature Meta API key for DOI-exact metadata and abstract enrichment. | Empty disables the Meta adapter. Its result can fill missing fields but cannot replace the selected Resolve identity. | Yes |
 | `SPRINGER_NATURE_OPEN_ACCESS_API_KEY` | Springer Nature Open Access API key for DOI-exact JATS full text. | Empty disables the Open Access adapter. A response must contain the exact DOI and a substantive body before normal Fetch validation. | Yes |
-| `BIBLIO_GLUTTON_URL` | Base URL of an optional local/self-hosted biblio-glutton service, for example `http://localhost:8080`. It is a local metadata accelerator only; Callimachus still validates identity and does not use a public-demo fallback. | Empty disables the adapter. | No; local endpoint metadata |
+| `BIBLIO_GLUTTON_URL` | Base URL of an optional local/self-hosted biblio-glutton service, for example `http://localhost:8080`. An address on this computer or the local network (loopback, RFC 1918, IPv6 unique local) is accepted for exactly this scheme, host and port and only for this service, when it is a literal address, `localhost`, a name without dots or a name under `.local`, `.lan`, `.home.arpa` or `.internal` (any other name follows the general rule: loopback refused, local network asked about); a redirect from it to another local address is refused, and an address with a user name or password disables the adapter. It is a local metadata accelerator only; Callimachus still validates identity and does not use a public-demo fallback. | Empty disables the adapter. | No; local endpoint metadata |
 | `COURTLISTENER_API_TOKEN` | CourtListener HTTP token used to resolve US case-law reporter citations. Supply only the token value; the adapter constructs the authentication header. | Empty. CourtListener case-law resolution is skipped. | Yes |
 | `TAVILY_API_KEY` | Tavily credential used only by the Tavily deterministic web-search backend. | Empty disables that backend. | Yes |
 | `MOJEEK_API_KEY` | Mojeek Search API credential used only by the Mojeek deterministic web-search backend. | Empty disables that backend. | Yes |
+| `SEARXNG_URL` | Base URL of an optional SearXNG server you run, for example `http://127.0.0.1:8888`. Resolve's web searches ask it first and go on to Tavily or Mojeek, if configured, when it returns nothing acceptable. Fetch and the web research of `standard_web` also ask it first, and go on when it returns no page or does not answer. The server must allow the JSON format (`search.formats` in its `settings.yml`; off by default). The same local addresses as for `BIBLIO_GLUTTON_URL` are accepted. It does not enable `standard_web`. | Empty disables it. | No; local endpoint metadata |
+| `CITATION_VERIFIER_RESOLVE_WEB_SEARCH` | Last-resort web search in Resolve for a citation that no archive has found. It uses the services above, and confirms a citation only from a page of the body the citation names, with the same title, authors and year. It never counts against a citation. The search for reports by organisations does not depend on it. | `0`. Set `1` to enable. | No |
 
 Creation instructions and official registration links are in [Create optional resolver and content keys](10-keys-and-credentials.md#create-optional-resolver-and-content-keys).
 
 ## 6. HTTP and Fetch settings
 
-Institutional access uses the existing authenticated browser profile. Signing in is optional and does not bypass source identity validation or publisher access checks.
-
-| Variable | Meaning and accepted values | Effective default or requirement | Secret? |
-|---|---|---|---|
-| `CALLIMACHUS_INSTITUTIONAL_FETCH` | Enable institutional browser retrieval with `1`, `true`, `yes`, or `on`. | Empty disables this route. | No |
-| `CALLIMACHUS_INSTITUTIONAL_PROFILE` | Persistent browser profile slug, normalized to lowercase; 1–48 letters, digits, underscores or hyphens, starting with a letter or digit. | `guided_fetch`. | No |
-| `CALLIMACHUS_INSTITUTION` | Optional institution label, at most 160 characters without control characters. It does not grant access. | Empty. The desktop flow selects the institution directly on publisher sites. | No |
-| `CALLIMACHUS_INSTITUTIONAL_LOGIN_URL` | Optional stable HTTPS portal URL without embedded credentials or SSO tokens. | Empty. Do not paste authentication callback URLs. | No; endpoint metadata |
-
 | Variable | Meaning and accepted values | Effective default or requirement | Secret? |
 |---|---|---|---|
 | `CITATION_VERIFIER_USER_AGENT` | Complete outbound User-Agent override. Use a truthful application identifier and contact channel; do not impersonate another product. | Empty selects `Mozilla/5.0 (compatible; Callimachus/<VERSION>; +https://callimachus.science)` for document and API requests; `<VERSION>` comes from the root `VERSION` file. | No |
 | `CITATION_VERIFIER_HTTP_PROFILE` | HTTP request profile: `plain` or `browser_like`. An unknown value falls back to `browser_like`. | Runtime default when unset: `browser_like`. The checked-in template explicitly sets `plain`, so copying it pins the plain profile. | No |
-| `CITATION_VERIFIER_FETCH_CHALLENGE_MODE` | Publisher challenge handling. Current canonical values are `off`, `queue`, `interactive_challenge`, `interactive_closed`, `interactive_fallback`, and `interactive_fallback_closed`. Current aliases include `browser_challenge`, `interactive`, `playwright`, `interactive_browser`, `interactive_access`, `interactive_browser_closed`, `interactive_recovery`, `browser_fallback`, `interactive_recovery_closed`, and `browser_fallback_closed`. Interactive modes require their browser dependencies and operator workflow. | `off`. Unknown or unloadable selections resolve to `off`. | No |
-| `CITATION_VERIFIER_GUIDED_SEARCH_URL` | Search-engine URL used by both Guided Fetch browser controls only when no concrete resolved or parsed source URL exists. It must be a credential-free HTTP(S) URL with a hostname and contain exactly the `{query}` placeholder; the query value is percent-encoded. Unknown placeholders, conversions, format specifications, or invalid output fail Guided Fetch launch/navigation visibly. | `https://www.google.com/search?q={query}`. | No |
+| `CITATION_VERIFIER_FETCH_CHALLENGE_MODE` | Publisher challenge handling. `off` disables the queue; `queue` and its `browser_challenge` alias create a manual source task. The task is handled through Guided Fetch and the browser extension, including a local file attached there; it does not automate browser interaction. | `off`. Unknown or unloadable selections resolve to `off`. | No |
+| `CITATION_VERIFIER_GUIDED_SEARCH_URL` | Search-engine URL used by Guided Fetch's **Open in browser** action only when no concrete resolved or parsed source URL exists. It must be a credential-free HTTP(S) URL with a hostname and contain exactly the `{query}` placeholder; the query value is percent-encoded. Unknown placeholders, conversions, format specifications, or invalid output fail Guided Fetch launch/navigation visibly. | `https://www.google.com/search?q={query}`. | No |
 | `CITATION_VERIFIER_GUIDED_SEARCH_QUERY` | Template for a non-DOI Guided Fetch search query. It must contain one or more of `{raw_entry}`, `{title}`, `{doi}`, `{pmid}`, `{isbn}`, `{year}`, `{ay_surname}`, or `{source_type}`; whitespace is normalized. A recovered Resolve DOI or parsed DOI always searches for that DOI alone instead. | `{raw_entry}`. | No |
 | `CITATION_VERIFIER_FETCH_PROVIDERS` | `auto`, blank, or a comma-separated subset of known Fetch provider names. A non-`auto` list filters the configured Fetch provider set; it does not create arbitrary modules. | Blank or `auto` uses the provider configuration's default enabled set. | No |
 | `CITATION_VERIFIER_FETCH_PROVIDER_ORDER` | Optional comma-separated precedence list for configured Fetch providers. It reorders known providers within the selected set; provider capability, availability, and per-host policy still apply. | Empty uses the order from `core/resolve/providers.json` and the built-in provider configuration. | No |
@@ -232,10 +219,12 @@ All three diagnostic toggles recognize `1`, `true`, `yes`, or `on`, case-insensi
 | `CITATION_VERIFIER_DEBUG_RUN` | Forces debug event capture and records the environment-trigger label. Debugging does not relax integrity checks or verdict semantics. | Disabled. | No |
 | `CITATION_VERIFIER_PERF` | Enables the thread-safe timing collector, persists its typed summary in `run.sqlite`, and prints the phase timing table at run completion. | Disabled; hot-path calls remain near-no-op. | No |
 | `CITATION_VERIFIER_HTTP_MEMO` | Enables in-process memoization for identical read-only HTTP GET requests during one run. It is not a persistent cross-run cache and does not memoize mutations. | Disabled. | No |
+| `CITATION_VERIFIER_RESOLVE_ANSWER_CACHE` | Saves what the bibliographic archives answer during Resolve and reuses it in later runs: 7 days, or 24 hours when nothing was found. Refusals, errors, timeouts, API keys and the contact email are never saved, and no verdict is. A reference that saved answers leave unconfirmed or in doubt is asked again live. `0`, `false`, `no` or `off` turns it off; `--ignore-saved-answers` skips the saved answers for one run. | Enabled. | No |
+| `CITATION_VERIFIER_RESOLVE_ANSWER_CACHE_DIR` | Separate folder of saved answers, for repeatable measurements. They never expire and nothing is asked again live; a request not seen before goes to the archive and is added. | Unset: the answers live in the storage folder; with an integrity authority, which signs that folder, none are saved. | No |
 
 ## 9. Bibliographic registries
 
-These local catalogs make journal identity and resolver coverage explicit. They
+These local catalogs make journal identity explicit. They
 contain no credentials and cannot turn a failed, partial, or stale request into
 negative evidence.
 
@@ -244,8 +233,6 @@ negative evidence.
 | `CALLIMACHUS_JOURNAL_AUTHORITY_DB` | Path to the atomically replaceable local journal-authority SQLite catalog used to map registered journal names and abbreviations to ISSNs. An invalid or ambiguous catalog fails closed. | Empty selects `storage/journal-authority/nlm-journals.sqlite` when it exists. | No; local path |
 | `CALLIMACHUS_JOURNAL_AUTHORITY_AUTO_UPDATE` | Boolean. Before Resolve, create or refresh an NLM-backed catalog when its snapshot reaches the configured TTL. A non-NLM catalog is never overwritten. | `0` (manual updates only). | No |
 | `CALLIMACHUS_JOURNAL_AUTHORITY_TTL_DAYS` | Positive integer lifetime for an NLM journal-authority snapshot before an enabled automatic refresh is due. | `7`. | No |
-| `CALLIMACHUS_RESOLVER_COVERAGE_DB` | Path to the append-only local SQLite catalog of dated, resolver-specific journal coverage observations. Each run copies the evidence it used into its own `run.sqlite`. | Empty selects `storage/resolver-coverage.sqlite`. | No; local path |
-| `CALLIMACHUS_RESOLVER_COVERAGE_TTL_DAYS` | Positive integer lifetime, in days, for resolver journal-coverage observations. At expiry, automatic Resolve refreshes the observation before it can strengthen suspicion. | `30`. | No |
 
 Previous: [Keys and credentials](10-keys-and-credentials.md) · Index: [Complete guide](README.md).
 

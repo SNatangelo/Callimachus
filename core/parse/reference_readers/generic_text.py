@@ -7,11 +7,23 @@ from __future__ import annotations
 
 import re
 
+try:
+    from core.parse.biblio.doi_wraps import decode_doi_escapes
+except ImportError:  # direct execution fallback
+    from biblio.doi_wraps import decode_doi_escapes
+
 NAME = "generic-text"
 VERSION = "1"
 ORDER = 1000
 GENERIC = True
 STRUCTURAL = False
+
+# APA 7 prints ". . ." or "..." before the last of 21 or more authors; only there,
+# closed by "Family, I. (year)", is it read as the one character "\u2026".
+_AUTHOR_GAP = re.compile(
+    r"(?<=\.,\s)(?:\.\s\.\s\.|\.\.\.)"
+    r"(?=\s(?:&\s)?[^(),;:\d]{1,60},\s(?:[^\W\d_]\.[\s-]?){1,5}"
+    r"(?:,\s(?:Jr|Sr|II|III|IV)\.?)?\s?\((?:(?:18|19|20|21)\d{2}|n\.d\.|in\spress)[^()]{0,30}\))")
 
 
 def _field(value, entry, start, end, rule):
@@ -27,7 +39,8 @@ def parse_fields(entry: str, *, chicago_hanging: bool = False) -> dict | None:
     fields = {}
     # Call the heuristic directly: the public title extractor first consults
     # structural readers, and routing back through it would recurse here.
-    title = pc._extract_title_heuristic(entry, chicago_hanging=chicago_hanging)
+    title = pc._extract_title_heuristic(
+        _AUTHOR_GAP.sub("\u2026", entry), chicago_hanging=chicago_hanging)
     if title:
         start = entry.find(title)
         if start >= 0 and entry.find(title, start + 1) < 0:
@@ -48,13 +61,17 @@ def parse_fields(entry: str, *, chicago_hanging: bool = False) -> dict | None:
         )
     doi_match = re.search(r"10\.\d{4,9}/\S+", entry)
     if doi_match:
-        doi = doi_match.group(0).rstrip(".,;)]}>")
+        doi = pc._trim_citation_doi_wrappers(doi_match.group(0))
         end = doi_match.start() + len(doi)
         if end > doi_match.start():
-            fields["doi"] = _field(doi, entry, doi_match.start(), end,
+            fields["doi"] = _field(decode_doi_escapes(doi), entry, doi_match.start(), end,
                                    "generic-doi-token")
     url_match = re.search(r"https?://[^\s)]+", entry, re.I)
-    if url_match:
+    wrapped_url = pc._bounded_wrapped_citation_url(entry)
+    if wrapped_url and (url_match is None or wrapped_url[1] <= url_match.start()):
+        url, start, end, rule = wrapped_url
+        fields["url"] = _field(url, entry, start, end, rule)
+    elif url_match:
         url = url_match.group(0).rstrip(".,;]>»")
         end = url_match.start() + len(url)
         if end > url_match.start():

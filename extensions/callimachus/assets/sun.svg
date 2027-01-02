@@ -1,0 +1,7 @@
+<!-- core/gui/assets/atlante/sun.svg -->
+<!-- Copyright (C) 2026 Stefano Natangelo -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="3.8"/>
+  <path d="M12 2.7v2.4m0 13.8v2.4M2.7 12h2.4m13.8 0h2.4M5.4 5.4l1.7 1.7m9.8 9.8 1.7 1.7m0-13.2-1.7 1.7m-9.8 9.8-1.7 1.7"/>
+</svg>

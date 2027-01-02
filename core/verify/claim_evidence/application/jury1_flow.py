@@ -20,6 +20,7 @@ from ..domain.replies import (
     ContraryGateAnswer,
     ExplanationEvidenceAnswer,
     FullSupportGateAnswer,
+    OverclaimGateAnswer,
     TopicGateAnswer,
 )
 from ..domain.types import (
@@ -37,6 +38,7 @@ from .ports import (
 
 _EXPECTED_ANSWERS = {
     "support_gate": SupportGateAnswer,
+    "overclaim_gate": OverclaimGateAnswer,
     "full_support_gate": FullSupportGateAnswer,
     "contrary_gate": ContraryGateAnswer,
     "topic_gate": TopicGateAnswer,
@@ -76,6 +78,7 @@ class Jury1FlowRunner:
         self,
         candidate_cycle: int,
         technical_cap: int,
+        excluded_span_ids: tuple[str, ...] = (),
     ) -> Jury1FlowRun:
         answers: dict[str, object] = {}
         stage = "support_gate"
@@ -86,6 +89,7 @@ class Jury1FlowRunner:
             request = self._requests.jury1_flow_request(
                 stage,
                 candidate_cycle,
+                excluded_span_ids,
                 determined_outcome=determined_outcome,
             )
             _validate_request(request, stage, candidate_cycle)
@@ -114,13 +118,6 @@ class Jury1FlowRunner:
                 return Jury1FlowRun(None, request, invalid_cause, None)
             if evaluation is None:
                 raise FatalDispatchError("Jury1 reply produced no evaluation")
-            if evaluation.rejection_cause is not None:
-                return Jury1FlowRun(
-                    None,
-                    request,
-                    evaluation.rejection_cause,
-                    None,
-                )
             if evaluation.mapped is not None:
                 return Jury1FlowRun(
                     evaluation.mapped,

@@ -6,6 +6,7 @@ updates:
     directories:
       - /
       - /packaging
+      - /packaging/macos
       - /packaging/store/native-recipes
     schedule:
       interval: daily

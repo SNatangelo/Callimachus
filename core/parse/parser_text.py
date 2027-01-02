@@ -6,58 +6,19 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
+try:
+    from core.parse.word_lists import word_list
+except ImportError:  # direct execution fallback
+    from word_lists import word_list
 
 
-PROTECTED_ABBREVIATIONS = (
-    "al.",
-    "approx.",
-    "ca.",
-    "cf.",
-    "co.",
-    "dr.",
-    "e.g.",
-    "ed.",
-    "eds.",
-    "et al.",
-    "etc.",
-    "fig.",
-    "figs.",
-    "i.e.",
-    "inc.",
-    "ltd.",
-    "max.",
-    "min.",
-    "mr.",
-    "mrs.",
-    "ms.",
-    "no.",
-    "p.",
-    "pp.",
-    "prof.",
-    "sec.",
-    "st.",
-    "vol.",
-    "vs.",
-)
-
-def _load_bibliography_headings() -> tuple[str, ...]:
-    path = os.path.join(os.path.dirname(__file__), "config",
-                        "bibliography_headings.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            headings = json.load(f).get("bibliography_headings", [])
-    except (OSError, ValueError):
-        headings = []
-    headings = tuple(h.lower() for h in headings if h)
-    return headings or ("references", "bibliography", "works cited")
-
+PROTECTED_ABBREVIATIONS = word_list("manuscript_words", "abbreviations_inside_a_sentence")
 
 # Section-heading words that mark the start of a reference list (multilingual,
 # loaded from config/bibliography_headings.json — edit there, not here).
-BIBLIOGRAPHY_HEADINGS = _load_bibliography_headings()
+BIBLIOGRAPHY_HEADINGS = tuple(
+    heading.lower() for heading in word_list("bibliography_headings", "bibliography_headings"))
 
 
 def _heading_re(headings: tuple[str, ...], *, numbered: bool = False) -> re.Pattern:
@@ -77,20 +38,10 @@ def bibliography_heading_re() -> re.Pattern:
     return _heading_re(BIBLIOGRAPHY_HEADINGS, numbered=True)
 
 
-def _load_further_reading_headings() -> tuple[str, ...]:
-    path = os.path.join(os.path.dirname(__file__), "config",
-                        "bibliography_headings.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            headings = json.load(f).get("further_reading_headings", [])
-    except (OSError, ValueError):
-        headings = []
-    return tuple(h.lower() for h in headings if h) or ("further reading",)
-
-
 # The heading of the SECOND list some publishers print after the references —
 # recommended works the authors never cite (config/bibliography_headings.json).
-FURTHER_READING_HEADINGS = _load_further_reading_headings()
+FURTHER_READING_HEADINGS = tuple(
+    heading.lower() for heading in word_list("bibliography_headings", "further_reading_headings"))
 
 
 def further_reading_heading_re() -> re.Pattern:
@@ -98,21 +49,7 @@ def further_reading_heading_re() -> re.Pattern:
 
 # Section headings that signal the END of a bibliography region.
 # Bilingual (English + Italian).  Used by _find_biblio_end_index().
-_POST_BIBLIO_HEADINGS = frozenset({
-    # English
-    "appendix", "appendices", "acknowledgments", "acknowledgements",
-    "author contributions", "author affiliations", "supplementary material",
-    "supplemental information", "data availability", "data availability statement",
-    "code availability", "competing interests", "conflict of interest",
-    "conflict of interest statement", "funding", "disclosure", "declarations",
-    "ethics statement", "additional information", "supporting information",
-    # Italian
-    "appendice", "appendici", "ringraziamenti", "contributi degli autori",
-    "materiale supplementare", "informazioni supplementari",
-    "disponibilità dei dati", "dichiarazione sui dati",
-    "conflitto di interessi", "dichiarazione di conflitto di interessi",
-    "finanziamenti", "fondi", "dichiarazioni", "dichiarazione etica",
-})
+_POST_BIBLIO_HEADINGS = frozenset(word_list("section_headings", "after_bibliography"))
 
 # Regex for appendix-variant prefixes ("Appendix A", "Appendix B. Results", etc.).
 # Used by _find_biblio_end_index() as a supplement to _POST_BIBLIO_HEADINGS exact match.

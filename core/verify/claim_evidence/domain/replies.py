@@ -32,6 +32,13 @@ class SupportGateAnswer:
 
 
 @dataclass(frozen=True, slots=True)
+class OverclaimGateAnswer:
+    logical_request_id: str
+    payload_fingerprint: str
+    decision: object
+
+
+@dataclass(frozen=True, slots=True)
 class FullSupportGateAnswer:
     logical_request_id: str
     payload_fingerprint: str
@@ -66,6 +73,7 @@ def normalise_jury_reply(
 ) -> object:
     answers = (
         SupportGateAnswer,
+        OverclaimGateAnswer,
         FullSupportGateAnswer,
         ContraryGateAnswer,
         TopicGateAnswer,
@@ -79,6 +87,7 @@ def normalise_jury_reply(
     )
     expected = {
         "support_gate": SupportGateAnswer,
+        "overclaim_gate": OverclaimGateAnswer,
         "full_support_gate": FullSupportGateAnswer,
         "contrary_gate": ContraryGateAnswer,
         "topic_gate": TopicGateAnswer,

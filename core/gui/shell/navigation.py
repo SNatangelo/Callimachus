@@ -32,7 +32,7 @@ def set_back_button_presentation(button, QtCore, QtGui, *, label, dark=False,
             QtCore.QSize(button.iconSize()), button.styleSheet(), button.text(),
             button.toolButtonStyle() if hasattr(button, "toolButtonStyle") else None,
         )
-    from core.gui.atlas_icons import icon
+    from core.gui.presentation.icons import icon
 
     accent = "#7ab4ff" if dark else "#175fe6"
     foreground = "#edf3ff" if dark else "#11183c"
@@ -126,14 +126,22 @@ def install_sidebar_toggle(
     splitter, panel, button, QtCore, QtWidgets, *,
     minimum_content_width=560, preferred_width=232,
     compact_only=False, edge_drawer=False, cover_header=False, content_height=False,
-    available_width=None,
+    available_width=None, rail_width=None, scrim=False, on_mode=None,
 ):
-    """Dock on wide pages and reuse the same panel as an overlay on narrow ones."""
+    """Dock on wide pages and reuse the same panel as an overlay on narrow ones.
+
+    With ``rail_width`` an intermediate width keeps the panel docked but fixed
+    at that narrow width; ``on_mode`` receives ``docked``, ``rail`` or
+    ``overlay`` whenever the presentation changes, and ``scrim`` dims the page
+    behind an open overlay.
+    """
 
     class SidebarToggle(QtCore.QObject):
         def __init__(self):
             super().__init__(splitter)
             self.is_overlay = False
+            self.is_rail = False
+            self.mode = None
             self._open = False
             self._docked_visible = True
             self._docked_width = preferred_width
@@ -182,6 +190,13 @@ def install_sidebar_toggle(
                 self._edge_button_row.hide()
                 self._sync_cover_header_surface()
             self.overlay.hide()
+            self.scrim = None
+            if scrim:
+                self.scrim = QtWidgets.QFrame(self._host)
+                self.scrim.setObjectName("sidebarScrim")
+                self.scrim.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+                self.scrim.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
+                self.scrim.hide()
             self._overlay_animation = QtCore.QPropertyAnimation(
                 self.overlay, b"geometry", self
             )
@@ -213,8 +228,8 @@ def install_sidebar_toggle(
             self._timer.start(0)
 
         def _remember_width(self, *_args):
-            if (not self.is_overlay and not self._changing and not self._dock_animating
-                    and self._docked_visible):
+            if (not self.is_overlay and not self.is_rail and not self._changing
+                    and not self._dock_animating and self._docked_visible):
                 width = splitter.sizes()[self._index]
                 if width > 0:
                     self._docked_width = width
@@ -411,12 +426,25 @@ def install_sidebar_toggle(
                     self._button_placeholder = None
             button.show()
 
+        def _sync_scrim(self):
+            if self.scrim is None:
+                return
+            visible = self.is_overlay and self._open
+            if visible:
+                top = splitter.mapTo(self._host, QtCore.QPoint()).y()
+                self.scrim.setGeometry(QtCore.QRect(
+                    0, top, self._host.width(), max(0, self._host.height() - top),
+                ))
+            self.scrim.setVisible(visible)
+
         def _raise_overlay(self):
+            self._sync_scrim()
+            if self.scrim is not None:
+                self.scrim.raise_()
             self.overlay.raise_()
-            if cover_header:
-                outline = getattr(self._host, "_atlas_window_outline", None)
-                if outline is not None:
-                    outline.raise_()
+            outline = getattr(self._host, "_atlas_window_outline", None)
+            if outline is not None:
+                outline.raise_()
 
         def _set_splitter_width(self, width):
             sizes = splitter.sizes()
@@ -428,9 +456,21 @@ def install_sidebar_toggle(
             sizes[1 - self._index] = available - width
             splitter.setSizes(sizes)
 
+        def _dock_target(self):
+            return rail_width if self.is_rail else self._docked_width
+
         def _restore_docked_constraints(self):
-            panel.setMinimumWidth(self._minimum)
-            panel.setMaximumWidth(self._maximum)
+            if self.is_rail:
+                panel.setMinimumWidth(rail_width)
+                panel.setMaximumWidth(rail_width)
+            else:
+                panel.setMinimumWidth(self._minimum)
+                panel.setMaximumWidth(self._maximum)
+
+        def _apply_rail(self):
+            self._cancel_dock_animation()
+            if self._docked_visible:
+                self._set_splitter_width(self._dock_target())
 
         def _animate_docked_visibility(self, visible):
             if self._animation_running(self._dock_animation):
@@ -441,7 +481,7 @@ def install_sidebar_toggle(
                 panel.setVisible(True)
                 panel.setMaximumWidth(current_width)
                 self._set_splitter_width(current_width)
-                target_width = min(self._docked_width,
+                target_width = min(self._dock_target(),
                                    max(0, splitter.width() - splitter.handleWidth()))
                 easing = QtCore.QEasingCurve.Type.OutCubic
             else:
@@ -461,7 +501,7 @@ def install_sidebar_toggle(
             self._restore_docked_constraints()
             if self._docked_visible and not self.is_overlay:
                 panel.setVisible(True)
-                self._set_splitter_width(self._docked_width)
+                self._set_splitter_width(self._dock_target())
             else:
                 panel.hide()
 
@@ -510,6 +550,7 @@ def install_sidebar_toggle(
                 start = self.overlay.geometry()
                 end = self._offscreen_geometry(target)
                 self._open = False
+                self._sync_scrim()
                 button.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
                 self._overlay_animation.setEasingCurve(
                     QtCore.QEasingCurve.Type.InOutCubic
@@ -527,6 +568,7 @@ def install_sidebar_toggle(
                 self._set_button(True)
             else:
                 self.overlay.hide()
+                self._sync_scrim()
                 self._set_button(False)
                 self._restore_toggle_home()
                 button.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
@@ -552,9 +594,15 @@ def install_sidebar_toggle(
                 # larger accessibility fonts need no physical-DPI assumptions.
                 pixels = splitter.font().pixelSize()
                 scale = max(1.0, pixels / 16.0) if pixels > 0 else 1.0
-                required = int(minimum_content_width * scale) + self._docked_width
+                content_minimum = int(minimum_content_width * scale)
+                required = content_minimum + self._docked_width
                 page_width = splitter.width() if available_width is None else available_width()
-                narrow = page_width < required
+                narrow = page_width < (
+                    content_minimum + rail_width if rail_width else required
+                )
+                rail = bool(rail_width) and not narrow and page_width < required
+                rail_changed = rail != self.is_rail
+                self.is_rail = rail
                 if narrow != self.is_overlay:
                     self._overlay_animation.stop()
                     self._cancel_dock_animation()
@@ -594,11 +642,20 @@ def install_sidebar_toggle(
                         self.overlay.hide()
                     if self._open:
                         self._raise_overlay()
+                elif rail_changed:
+                    self._restore_docked_constraints()
+                    self._apply_rail()
                 elif self._animation_running(self._dock_animation) and self._docked_visible:
-                    target_width = min(self._docked_width,
+                    target_width = min(self._dock_target(),
                                        max(0, splitter.width() - splitter.handleWidth()))
                     self._dock_animation.setEndValue(target_width)
                 self._set_button(self._open if self.is_overlay else self._docked_visible)
+                self._sync_scrim()
+                mode = "overlay" if narrow else "rail" if rail else "docked"
+                if mode != self.mode:
+                    self.mode = mode
+                    if on_mode is not None:
+                        on_mode(mode)
                 if compact_only:
                     button.setVisible(self.is_overlay)
                     sync_brand = getattr(button.window(), "_sync_brand_logo_inset", None)

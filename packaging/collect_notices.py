@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.metadata as metadata
 import ast
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -15,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,7 +26,7 @@ from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT = (
-    "certifi", "Brotli", "PyMuPDF", "pdfminer.six", "PySide6", "playwright",
+    "certifi", "Brotli", "lingua-language-detector", "PyMuPDF", "pdfminer.six", "PySide6",
     "pypdfium2", "rapidocr", "onnxruntime", "bm25s", "PyInstaller",
 )
 QT_TERMS = {
@@ -32,8 +35,12 @@ QT_TERMS = {
     "GPL-2.0-only.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
     "Qt-GPL-exception-1.0.txt": "40678d338ce53cd93f8b22b281a2ecbcaa3ee65ce60b25ffb0c462b0530846b2",
 }
+# Seconds to wait before each new attempt at a notice that did not arrive.
+DOWNLOAD_PAUSES = (5, 15, 30, 60)
+
+
 def _qt_version(platform: str | None = None) -> str:
-    return "6.12.0"
+    return "6.12.1"
 
 
 def _qt_source(platform: str | None = None) -> str:
@@ -61,6 +68,19 @@ NCURSES_SHA256 = "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971c
 OPENSSL_VERSION = "3.0.21"
 OPENSSL_SOURCE = "https://github.com/openssl/openssl/releases/download/openssl-3.0.21/openssl-3.0.21.tar.gz"
 OPENSSL_SHA256 = "617e29af8e421f46649484a4937e48c685e47f46488167c982f88bc4ec1d522f"
+# OpenSSL linked statically by the Store native recipe: 3.5.10 into CPython's _ssl/_hashlib,
+# 4.1.1 into cryptography's Rust extension.
+WINDOWS_STATIC_OPENSSL_SOURCES = {
+    "3.5.10": (
+        "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+        "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    ),
+    "4.1.1": (
+        "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+        "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62",
+    ),
+}
+WINDOWS_OPENSSL_EXTENSIONS = frozenset({"_ssl.pyd", "_hashlib.pyd"})
 ZLIB_VERSION = "1.3.1"
 ZLIB_SOURCE = f"https://zlib.net/fossils/zlib-{ZLIB_VERSION}.tar.gz"
 ZLIB_SHA256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
@@ -83,20 +103,17 @@ QT_ATTRIBUTION_MODULES = {
 }
 QT_NO_SEPARATE_ATTRIBUTIONS = {
     "Widgets", "OpenGL", "XcbQpa", "EglFSDeviceIntegration", "EglFsKmsSupport",
+    "EglFsKmsGbmSupport",
     "QmlMeta", "QmlModels", "QmlWorkerScript", "VirtualKeyboardQml",
     "PrintSupport", "Xml", "Concurrent", "OpenGLWidgets", "QuickWidgets",
 }
 EXTRA_TERMS = {
-    "antlr4-python3-runtime": (
-        "4.9.3", "https://raw.githubusercontent.com/antlr/antlr4/4.9.3/LICENSE.txt",
-        "b1b379fcaf3219593a4c433feb1b35c780bed23fafaae440b1ae2771a9521e3a",
-    ),
     "flatbuffers": (
         "25.12.19", "https://raw.githubusercontent.com/google/flatbuffers/v25.12.19/LICENSE",
         "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     ),
     "rapidocr": (
-        "3.9.2", "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/LICENSE",
+        "3.10.1", "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/LICENSE",
         "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
     ),
 }
@@ -155,9 +172,28 @@ def _notice_files(distribution: metadata.Distribution) -> list[tuple[Path, Path]
     return candidates
 
 
+def _download(url: str) -> bytes:
+    """Read a notice, trying again when the connection or the server fails.
+
+    Only transport failures are repeated. A page that does not exist fails at
+    once, and every caller still checks the text it receives.
+    """
+    for pause in (*DOWNLOAD_PAUSES, None):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:
+            refused = (isinstance(error, urllib.error.HTTPError)
+                       and error.code < 500 and error.code not in (408, 429))
+            if refused or pause is None:
+                raise
+            print(f"notice download failed, next attempt in {pause} s: {url}: {error}", flush=True)
+            time.sleep(pause)
+    raise AssertionError("unreachable")
+
+
 def _download_checked(url: str, expected_hash: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=30) as response:
-        body = response.read()
+    body = _download(url)
     if hashlib.sha256(body).hexdigest() != expected_hash:
         raise RuntimeError(f"license text checksum mismatch: {url}")
     return body
@@ -194,8 +230,7 @@ def _python_license() -> tuple[bytes, str]:
                 if b"PYTHON SOFTWARE FOUNDATION LICENSE" in body.upper():
                     return body, str(candidate)
     url = f"https://raw.githubusercontent.com/python/cpython/v{version}/LICENSE"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        body = response.read()
+    body = _download(url)
     if b"PYTHON SOFTWARE FOUNDATION LICENSE" not in body.upper():
         raise RuntimeError(f"Python {version} license text is missing or unexpected: {url}")
     return body, url
@@ -380,6 +415,60 @@ def _windows_python_component(source: Path, python_root: Path) -> str | None:
     }.get(source.name.lower())
 
 
+def _running_openssl_version() -> str:
+    # ssl.OPENSSL_VERSION_INFO keeps the pre-3.0 layout: OpenSSL 3.5.10 is
+    # reported as (3, 5, 0, 10, 0). Read the release from the version text.
+    import ssl
+    text = ssl.OPENSSL_VERSION
+    match = re.match(r"OpenSSL (\d+\.\d+\.\d+)(?=\s|$)", text)
+    if match is None:
+        raise RuntimeError(f"Python reports an unrecognised OpenSSL version: {text}")
+    return match.group(1)
+
+
+def _cryptography_openssl_version() -> str:
+    from cryptography.hazmat.backends.openssl import backend
+    text = backend.openssl_version_text()
+    match = re.match(r"OpenSSL (\d+\.\d+\.\d+)\b", text)
+    if match is None:
+        raise RuntimeError(f"cryptography reports an unrecognised OpenSSL version: {text}")
+    return match.group(1)
+
+
+def _is_windows_cryptography_extension(source: Path) -> bool:
+    parts = [part.lower() for part in source.parts]
+    return (sys.platform == "win32" and source.suffix.lower() == ".pyd"
+            and source.name.lower().startswith("_rust.")
+            and parts[-4:-1] == ["cryptography", "hazmat", "bindings"])
+
+
+def _windows_static_openssl_notice(
+    destination: Path, bundled_names: list[str], version: str,
+    name: str = "Windows Python static OpenSSL", prefix: str = "windows-python-openssl",
+) -> dict[str, object]:
+    """Notice for OpenSSL linked statically into bundled extensions, not shipped as DLLs."""
+    if version not in WINDOWS_STATIC_OPENSSL_SOURCES:
+        raise RuntimeError(f"statically linked OpenSSL {version} has no pinned notice source")
+    url, expected_hash = WINDOWS_STATIC_OPENSSL_SOURCES[version]
+    source_archive = _download_checked(url, expected_hash)
+    with tarfile.open(fileobj=io.BytesIO(source_archive), mode="r:gz") as archive:
+        member = archive.extractfile(f"openssl-{version}/LICENSE.txt")
+        if member is None:
+            raise RuntimeError("OpenSSL source archive has no LICENSE.txt")
+        body = member.read()
+    if not body.strip():
+        raise RuntimeError("OpenSSL license text is empty")
+    target = destination / f"{prefix}-{version}"
+    target.mkdir()
+    (target / "LICENSE.txt").write_bytes(body)
+    return {
+        "name": name, "version": version,
+        "license": "Apache-2.0", "directory": target.name, "files": ["LICENSE.txt"],
+        "source": url, "sha256": expected_hash,
+        "binaries": sorted(bundled_names),
+    }
+
+
 def _is_external_windows_runtime(source: Path, python_root: Path) -> bool:
     if sys.platform != "win32" or source.name.lower() not in EXTERNAL_WINDOWS_RUNTIME:
         return False
@@ -477,8 +566,7 @@ def _fetch_qt_document(filename: str) -> bytes:
     if not re.fullmatch(r"[a-z0-9-]+\.html", filename):
         raise RuntimeError(f"unexpected Qt attribution path: {filename}")
     qt_version = _qt_version()
-    with urllib.request.urlopen(_qt_doc_source() + filename, timeout=30) as response:
-        body = response.read()
+    body = _download(_qt_doc_source() + filename)
     if f"Qt {qt_version}".encode("ascii") not in body or b"<h1" not in body:
         raise RuntimeError(f"Qt attribution page is not for {qt_version}: {filename}")
     return body
@@ -508,15 +596,14 @@ def add_qt_attributions(destination: Path, analysis_toc: Path) -> None:
         )
     if not pages or "qt-core" not in sections:
         raise RuntimeError("Qt attribution index did not identify the bundled modules")
-    with urllib.request.urlopen(_qt_gfdl_source(), timeout=30) as response:
-        gfdl = response.read()
+    gfdl = _download(_qt_gfdl_source())
     if b"GNU Free Documentation License" not in gfdl:
         raise RuntimeError("Qt documentation license text is missing")
     target = destination / "Qt-PySide6" / "attributions"
     target.mkdir(parents=True)
     (target / "licenses-used-in-qt.html").write_bytes(index_body)
     (target / "GFDL-1.3-no-invariants-only.txt").write_bytes(gfdl)
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         documents = list(executor.map(_fetch_qt_document, sorted(pages)))
     hashes = {}
     for filename, body in zip(sorted(pages), documents):
@@ -563,6 +650,8 @@ def add_native_notices(
     mac_ncurses_binaries: list[str] = []
     mac_openssl_binaries: list[str] = []
     windows_python_binaries: dict[str, list[str]] = {}
+    windows_openssl_extensions: list[str] = []
+    cryptography_extensions: list[str] = []
     unknown: list[str] = []
     python_root = Path(sys.base_prefix).resolve()
     binaries = _bundled_binaries(analysis_toc)
@@ -577,6 +666,8 @@ def add_native_notices(
         if "site-packages" in source.parts or "dist-packages" in source.parts:
             if source not in wheel_owners:
                 raise RuntimeError(f"bundled wheel binary has no indexed notice: {bundled_name} <- {source}")
+            if _is_windows_cryptography_extension(source):
+                cryptography_extensions.append(bundled_name)
             continue
         if _is_debian_system_library(source):
             name, version, copyright_file = _debian_copyright(source)
@@ -601,6 +692,8 @@ def add_native_notices(
                 }
             system_packages[key]["binaries"].append(bundled_name)
         elif _is_cpython_binary(source, python_root):
+            if sys.platform == "win32" and source.name.lower() in WINDOWS_OPENSSL_EXTENSIONS:
+                windows_openssl_extensions.append(bundled_name)
             continue
         elif _is_mac_installer_ncurses(source, python_root):
             mac_ncurses_binaries.append(bundled_name)
@@ -619,6 +712,15 @@ def add_native_notices(
         inventory.append(_add_mac_openssl_notice(destination, mac_openssl_binaries))
     if windows_python_binaries:
         inventory.extend(_windows_python_notices(destination, windows_python_binaries))
+    if windows_openssl_extensions and "OpenSSL" not in windows_python_binaries:
+        inventory.append(_windows_static_openssl_notice(
+            destination, windows_openssl_extensions, _running_openssl_version(),
+        ))
+    if cryptography_extensions:
+        inventory.append(_windows_static_openssl_notice(
+            destination, cryptography_extensions, _cryptography_openssl_version(),
+            name="cryptography static OpenSSL", prefix="cryptography-openssl",
+        ))
     inventory_path.write_text(json.dumps(inventory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     with (destination / "README.txt").open("a", encoding="utf-8") as readme:
         readme.write(
@@ -656,7 +758,7 @@ def collect(destination: Path) -> Path:
     """Return a complete notice directory, or fail the build."""
     destination.mkdir(parents=True, exist_ok=False)
     inventory: list[dict[str, object]] = []
-    required = {"pdfium": False, "onnx": False, "playwright": False}
+    required = {"pdfium": False, "onnx": False}
     for name, distribution in sorted(_distributions().items()):
         version = distribution.version
         target_root = destination / f"{name}-{version}"
@@ -671,8 +773,6 @@ def collect(destination: Path) -> Path:
                 required["pdfium"] = True
             if name == "onnxruntime" and lower.endswith("thirdpartynotices.txt"):
                 required["onnx"] = True
-            if name == "playwright" and lower.endswith("thirdpartynotices.txt"):
-                required["playwright"] = True
         if name in EXTRA_TERMS:
             expected_version, url, expected_hash = EXTRA_TERMS[name]
             if version != expected_version:

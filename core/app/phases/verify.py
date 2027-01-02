@@ -8,14 +8,21 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
-import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+import sys
 
-from core.app.runtime.repository import _load_parse_payload, _repo_open
+from core.app.runtime.credentials import _print_phase_credential_warnings
+from core.app.runtime.repository import _load_parse_payload, _now, _repo_open
 from core.app.runtime.fetch_audit import record_identity_anomaly
-from core.app.runtime.settings import _debug_mode_enabled, _progress
+from core.app.runtime.settings import (
+    PROVIDER_RATE_LIMITED,
+    _debug_mode_enabled,
+    _progress,
+)
 from core.app.runtime.sources import (
+    ABSTRACT_ONLY_SCOPE,
     ABSTRACT_SCOPES,
+    TIER_TO_SCOPE,
     _load_manifest_payload,
     _load_unreadable_payload,
     _materialize_resolve_abstracts,
@@ -25,21 +32,40 @@ from core.app.runtime.sources import (
 from core.app.runtime.tasks import _create_task, _pending_tasks
 from core.parse.footnotes import cross_reference_map
 from core.resolve import sources as _sources
-from core.verify.identity_gate import (
-    bibliographic_abstract_identity_admitted,
-    bibliographic_identity_admitted,
-    source_identity_attestation_block_reason,
+from core.app.phases.verify_identity_gate import (
+    _SHA256_RE,
+    _current_input_generation,
+    _identity_gate_task,  # noqa: F401  (re-exported for tests)
+    _require_identity_attestation_task,
+    _source_identity_attestation_task_id,  # noqa: F401  (re-exported)
+    _stored_abstract_identity_task,
+    _terminalize_identity_unverified,
+    _verify_task_id,
+    gate_pair_identity,
 )
+from core.app.phases.verify_aggregate import run_claim_aggregation
+from core.verify.identity_gate import bibliographic_abstract_identity_admitted
 from core.verify.claim_evidence import (
     Bm25DependencyUnavailable,
     Bm25RetrievalLimitError,
     ClaimEvidenceRuntime,
     ConfigError,
+    FrozenConfigMismatch,
+    ProviderRateLimitedError,
     resolve_context_settings,
+)
+from .verify_notices import (  # noqa: F401  (re-exported for tests)
+    _frozen_config_mismatch_message,
+    _provider_retry_text,
+    _report_credential_rejected,
+    _report_lane_unavailable,
+    _report_provider_rate_limited,
+    _report_provider_wait,
+    _report_rate_limit_exclusion,
+    _verify_runtime_mismatch_message,
 )
 
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 def _verify_config_error_message(exc: ConfigError) -> str:
     return f"invalid Verify configuration: {exc}"
 
@@ -142,54 +168,6 @@ def _verify_pairs(run, *, ref_id: str | None = None):
     return pairs
 
 
-def _verify_task_id(claim_id, reference_id, scope):
-    return f"verify:{claim_id}:{reference_id}:{scope}"
-
-
-def _source_identity_attestation_task_id(source_text_id: str) -> str:
-    digest = hashlib.sha256(source_text_id.encode("utf-8")).hexdigest()
-    return f"verify-identity:{digest[:24]}"
-
-
-def _identity_gate_task(target: dict) -> dict:
-    return {
-        "source_tier": target["source_tier"],
-        "reference": target["reference"],
-        "source_identity_evidence": {
-            **target["source_identity"],
-            "resolve": target["resolve_identity"],
-        },
-    }
-
-
-def _operator_kept_source_unverified(repository, entry: dict) -> bool:
-    """Keep an applied negative identity decision binding across code updates."""
-    source_text_id = entry.get("source_text_id")
-    owner_ref_id = (entry.get("_identity_reference") or {}).get("id")
-    if not isinstance(source_text_id, str) or not source_text_id:
-        return False
-    if not isinstance(owner_ref_id, str) or not owner_ref_id:
-        return False
-    record = repository.get_task(_source_identity_attestation_task_id(source_text_id))
-    if record is None or record.status != "applied":
-        return False
-    decision = repository.source_identity_attestation_for(source_text_id)
-    if decision is None or decision.get("action") != "keep_unverified":
-        return False
-    target = repository.source_identity_attestation_target(
-        ref_id=owner_ref_id,
-        source_text_id=source_text_id,
-    )
-    if (
-        decision.get("ref_id") != owner_ref_id
-        or decision.get("target_sha256") != target.get("target_sha256")
-        or target.get("source_text_id") != source_text_id
-        or target.get("source_text_sha256") != entry.get("sha256")
-    ):
-        raise SystemExit("applied source-identity skip is inconsistent")
-    return True
-
-
 def _selected_contract(repository):
     persisted = repository.get_run_setting("verify_semantic_contract")
     try:
@@ -202,17 +180,13 @@ def _selected_contract(repository):
 
 
 def _claim_evidence_task(
-    claim, reference, scope, path, *, source_text_id, source_text_sha256,
+    claim, reference, scope, source_text, *, source_text_id, source_text_sha256,
 ):
     if not isinstance(source_text_id, str) or not source_text_id:
         raise SystemExit("claim-evidence source identity is unavailable")
     if not isinstance(source_text_sha256, str) or not _SHA256_RE.fullmatch(source_text_sha256):
         raise SystemExit("claim-evidence source hash is unavailable")
     try:
-        source_bytes = Path(path).read_bytes()
-        if hashlib.sha256(source_bytes).hexdigest() != source_text_sha256:
-            raise ValueError("source hash mismatch")
-        source_text = source_bytes.decode("utf-8")
         payload, context = ClaimEvidenceRuntime.prepare_task(
             claim,
             source_text,
@@ -225,7 +199,10 @@ def _claim_evidence_task(
     except ConfigError as exc:
         raise SystemExit(f"invalid Verify context configuration: {exc}") from exc
     except (OSError, UnicodeError, ValueError) as exc:
-        raise SystemExit("claim-evidence source context is unavailable") from exc
+        raise SystemExit(
+            f"claim-evidence source context is unavailable for source "
+            f"{source_text_id}: {exc}"
+        ) from exc
     return {
         "kind": "claim_evidence",
         "status": "pending",
@@ -241,8 +218,8 @@ def _claim_evidence_task(
     }
 
 
-def _claim_evidence_source_text(repository, run: str, task: dict) -> str:
-    """Resolve and verify a task source exclusively inside the current run."""
+def _read_claim_evidence_source(repository, run: str, task: dict):
+    """Return the current ledger record and verified text from inside the run."""
     source_text_id = task.get("source_text_id")
     expected_sha256 = task.get("source_text_sha256")
     if not isinstance(source_text_id, str) or not source_text_id:
@@ -285,7 +262,7 @@ def _claim_evidence_source_text(repository, run: str, task: dict) -> str:
         raise RuntimeError("claim-evidence persisted source hash mismatch")
     if len(source_text) != record.char_count:
         raise RuntimeError("claim-evidence persisted source length mismatch")
-    return source_text
+    return record, source_text
 
 
 def _require_final_task(record, expected: dict | None = None) -> None:
@@ -300,46 +277,14 @@ def _require_final_task(record, expected: dict | None = None) -> None:
         raise SystemExit("persisted Verify task uses an unsupported contract")
     if (
         expected is not None
-        and record.status == "pending"
-        and payload != expected
+        and {key: value for key, value in payload.items() if key not in {"status", "answer"}}
+        != {key: value for key, value in expected.items() if key not in {"status", "answer"}}
     ):
         raise SystemExit(
             "persisted claim-evidence task differs from the frozen source"
         )
-
-
-def _require_identity_attestation_task(
-    record, expected: dict | None = None,
-) -> None:
-    payload = record.task_payload or {}
-    if (
-        record.slot not in {"fetch", "verify"}
-        or record.ref_id is None
-        or record.claim_id is not None
-        or record.scope is not None
-        or payload.get("kind") != "source_identity_attestation"
-        or payload.get("ref_id") != record.ref_id
-        or not isinstance(payload.get("source_text_id"), str)
-        or not _SHA256_RE.fullmatch(str(payload.get("source_text_sha256") or ""))
-        or not _SHA256_RE.fullmatch(str(payload.get("target_sha256") or ""))
-        or "stored_path" in payload
-        or "source_text" in payload
-    ):
-        raise SystemExit(
-            "persisted source-identity attestation uses an unsupported contract"
-        )
-    if expected is not None and any(
-        payload.get(key) != expected.get(key)
-        for key in (
-            "ref_id",
-            "source_text_id",
-            "source_text_sha256",
-            "target_sha256",
-        )
-    ):
-        raise SystemExit(
-            "persisted source-identity attestation differs from the frozen source"
-        )
+    if expected is not None and record.status == "cancelled":
+        raise SystemExit("current claim-evidence task was cancelled")
 
 
 def _require_verify_task(record) -> None:
@@ -351,68 +296,21 @@ def _require_verify_task(record) -> None:
         raise SystemExit("persisted Verify task uses an unsupported contract")
 
 
-def _terminalize_identity_unverified(
-    repository, claim, reference, scope, *,
-    cause: str = "bibliographic_identity_not_corroborated",
-) -> None:
-    task_id = _verify_task_id(claim.get("id"), reference.get("id"), scope)
-    existing = repository.get_task(task_id)
-    if existing is not None and existing.status == "applied":
-        pair = repository.get_verification_pair_state(
-            claim_id=claim.get("id"),
-            ref_id=reference.get("id"),
-            scope=scope,
-        )
-        if (
-            pair is not None
-            and pair.get("status") == "uncertain"
-            and pair.get("terminal_cause")
-            == cause
-        ):
-            # This exact nonsemantic terminal is the durable record of a
-            # keep_unverified decision.  A resumed Verify phase must preserve
-            # it rather than treating its runner-owned task as semantic work.
-            return
-        raise SystemExit(
-            "cannot keep source identity unverified after semantic verification"
-        )
-    repository.ensure_verification_pair(
-        claim_id=claim.get("id"),
-        ref_id=reference.get("id"),
-        scope=scope,
-    )
-    repository.claim_verification_pair_terminal(
-        claim_id=claim.get("id"),
-        ref_id=reference.get("id"),
-        scope=scope,
-        status="uncertain",
-        outcome=None,
-        cause=cause,
-    )
-    if existing is not None:
-        payload = dict(existing.task_payload or {})
-        payload["status"] = "done"
-        repository.apply_task(task_id, task_payload=payload)
+def _fulltext_required_by_regime(accuracy, scope, fulltext_exists) -> bool:
+    """True when the accuracy regime forbids judging this pair on its text.
 
-
-def _close_unanswered_verify_identity_task(repository, record) -> None:
-    """Close an old Verify review without treating it as an identity decision."""
-    if record is None:
-        return
-    if record.slot != "verify":
-        raise SystemExit(
-            "unapplied Fetch source-identity attestation reached Verify"
-        )
-    if record.status == "pending":
-        repository.cancel_task(record.task_id)
-    elif record.status == "cancelled":
-        return
-    elif record.status == "answered":
-        raise SystemExit("source-identity attestation answer was not applied")
-    elif record.status == "applied":
-        raise SystemExit("applied source-identity attestation has no decision")
-    else:
-        raise SystemExit("source-identity attestation has an unsupported status")
+    ``maximum`` verifies only a complete text: the full text, or the abstract
+    of a work that has no other text (a conference abstract, ``abstract_only``).
+    An abstract of a work whose full text exists or may exist, and any other
+    partial text, leaves the pair unverified rather than judged on less (E2).
+    ``maximum_fallback`` applies the same rule when a full text is known to
+    exist; it reads the abstract only when nobody can tell (S1).
+    """
+    if scope in (TIER_TO_SCOPE["fulltext"], ABSTRACT_ONLY_SCOPE):
+        return False
+    return accuracy == "maximum" or (
+        accuracy == "maximum_fallback" and fulltext_exists is True
+    )
 
 
 def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
@@ -427,10 +325,7 @@ def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
     automatic_skip_task_ids: set[str] = set()
     try:
         contract = _selected_contract(repository)
-        from core.app.commands.tasks import (
-            guided_fetch_identity_skip_answer_id,
-            guided_fetch_identity_skip_intents,
-        )
+        from core.app.commands.tasks import guided_fetch_identity_skip_intents
 
         try:
             skip_intents = guided_fetch_identity_skip_intents(repository, run)
@@ -440,12 +335,15 @@ def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
             ) from exc
         for record in repository.list_tasks(slot="verify"):
             _require_verify_task(record)
-        for claim, reference, scope, path, entry in pairs:
+        accuracy = st.get("accuracy") or repository.get_run().accuracy
+        for claim, reference, scope, _path, entry in pairs:
+            generation = _current_input_generation(repository, claim, reference, scope)
             if _claim_has_page_layout_interruption(claim):
                 repository.ensure_verification_pair(
                     claim_id=claim.get("id"),
                     ref_id=reference.get("id"),
                     scope=scope,
+                    input_generation=generation,
                 )
                 repository.claim_verification_pair_terminal(
                     claim_id=claim.get("id"),
@@ -454,10 +352,25 @@ def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
                     status="uncertain",
                     outcome=None,
                     cause="structural_claim_contamination",
+                    input_generation=generation,
                 )
                 continue
+            if _fulltext_required_by_regime(
+                accuracy, scope,
+                (entry.get("_resolve_result") or {}).get("fulltext_exists"),
+            ):
+                judged = repository.get_task(_verify_task_id(
+                    claim.get("id"), reference.get("id"), scope, generation))
+                # A pair already closed (by this rule, or judged by a version
+                # that did not apply it) stands: a resume must not stop on it.
+                if judged is None or judged.status != "applied":
+                    _terminalize_identity_unverified(
+                        repository, claim, reference, scope,
+                        cause="fulltext_required_by_regime",
+                    )
+                continue
             try:
-                source_text = _claim_evidence_source_text(
+                source_record, source_text = _read_claim_evidence_source(
                     repository,
                     run,
                     {
@@ -482,335 +395,30 @@ def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
                     cause="source_integrity_unavailable",
                 )
                 continue
-            identity_task = {
-                "reference": entry.get("_identity_reference"),
-                "source_identity_evidence": {
-                    "identity_status": entry.get("identity_status"),
-                    "match_signal": entry.get("match_signal"),
-                    "match_score": entry.get("match_score"),
-                    "resolve": entry.get("_resolve_result") or {},
-                    "origin": entry.get("origin"),
-                    "mapping": entry.get("mapping"),
-                    "supplied_by": entry.get("supplied_by"),
-                    "supplied_via": entry.get("supplied_via"),
-                },
-            }
-            if (
-                scope.startswith("fulltext") or scope in ABSTRACT_SCOPES
-            ) and _operator_kept_source_unverified(
-                repository, entry,
-            ):
-                _terminalize_identity_unverified(
-                    repository, claim, reference, scope,
-                )
+            gate = gate_pair_identity(
+                repository, claim, reference, scope, entry,
+                source_record=source_record,
+                source_text=source_text,
+                skip_intents=skip_intents,
+            )
+            identity_created += int(gate.identity_task_created)
+            skip = gate.automatic_skip
+            if skip is not None and skip[0] not in automatic_skip_task_ids:
+                automatic_skips.append(skip)
+                automatic_skip_task_ids.add(skip[0])
+            if not gate.admitted:
                 continue
-            identity_admitted = True
-            identity_gate_unavailable = False
-            if scope.startswith("fulltext"):
-                try:
-                    identity_admitted = bibliographic_identity_admitted(
-                        identity_task, source_text,
-                    )
-                except Exception as exc:
-                    owner_ref_id = (entry.get("_identity_reference") or {}).get("id")
-                    record_identity_anomaly(
-                        repository,
-                        owner_ref_id or reference.get("id"),
-                        phase="verify",
-                        stage="identity_admission",
-                        error=exc,
-                    )
-                    identity_admitted = False
-                    identity_gate_unavailable = True
-            elif scope in ABSTRACT_SCOPES:
-                identity_task["source_tier"] = entry.get("tier")
-                try:
-                    identity_admitted = bibliographic_abstract_identity_admitted(
-                        identity_task, source_text,
-                    )
-                except Exception as exc:
-                    owner_ref_id = (entry.get("_identity_reference") or {}).get("id")
-                    record_identity_anomaly(
-                        repository,
-                        owner_ref_id or reference.get("id"),
-                        phase="verify",
-                        stage="identity_admission",
-                        error=exc,
-                    )
-                    identity_admitted = False
-                    identity_gate_unavailable = True
-            if (
-                (scope.startswith("fulltext") or scope in ABSTRACT_SCOPES)
-                and identity_admitted
-            ):
-                source_text_id = entry.get("source_text_id")
-                owner_ref_id = (entry.get("_identity_reference") or {}).get("id")
-                if (
-                    isinstance(source_text_id, str)
-                    and source_text_id
-                    and isinstance(owner_ref_id, str)
-                    and owner_ref_id
-                ):
-                    existing = repository.get_task(
-                        _source_identity_attestation_task_id(source_text_id)
-                    )
-                    if existing is not None and existing.status == "pending":
-                        _require_identity_attestation_task(existing)
-                        _close_unanswered_verify_identity_task(
-                            repository, existing,
-                        )
-            if (
-                scope.startswith("fulltext") or scope in ABSTRACT_SCOPES
-            ) and not identity_admitted:
-                source_text_id = entry.get("source_text_id")
-                owner_ref_id = (entry.get("_identity_reference") or {}).get("id")
-                if (
-                    not isinstance(source_text_id, str)
-                    or not source_text_id
-                    or not isinstance(owner_ref_id, str)
-                    or not owner_ref_id
-                ):
-                    exc = RuntimeError(
-                        "source-identity attestation target is unavailable"
-                    )
-                    record_identity_anomaly(
-                        repository,
-                        reference.get("id"),
-                        phase="verify",
-                        stage="identity_target",
-                        error=exc,
-                    )
-                    _terminalize_identity_unverified(
-                        repository,
-                        claim,
-                        reference,
-                        scope,
-                        cause="source_identity_target_unavailable",
-                    )
-                    continue
-                try:
-                    target = repository.source_identity_attestation_target(
-                        ref_id=owner_ref_id,
-                        source_text_id=source_text_id,
-                    )
-                except (RuntimeError, ValueError) as exc:
-                    record_identity_anomaly(
-                        repository,
-                        owner_ref_id,
-                        phase="verify",
-                        stage="identity_target",
-                        error=exc,
-                    )
-                    _terminalize_identity_unverified(
-                        repository,
-                        claim,
-                        reference,
-                        scope,
-                        cause="source_identity_target_unavailable",
-                    )
-                    continue
-                if (
-                    target["source_text_sha256"] != entry.get("sha256")
-                    or target["source_text_id"] != source_text_id
-                ):
-                    exc = RuntimeError(
-                        "source-identity attestation source binding changed"
-                    )
-                    record_identity_anomaly(
-                        repository,
-                        owner_ref_id,
-                        phase="verify",
-                        stage="identity_target_binding",
-                        error=exc,
-                    )
-                    _terminalize_identity_unverified(
-                        repository,
-                        claim,
-                        reference,
-                        scope,
-                        cause="source_identity_target_unavailable",
-                    )
-                    continue
-                identity_task = _identity_gate_task(target)
-                decision = repository.source_identity_attestation_for(
-                    source_text_id,
-                )
-                if decision is not None:
-                    if (
-                        decision.get("ref_id") != owner_ref_id
-                        or decision.get("target_sha256")
-                        != target["target_sha256"]
-                    ):
-                        raise SystemExit(
-                            "applied source-identity attestation is inconsistent"
-                        )
-                    if decision.get("action") == "keep_unverified":
-                        _terminalize_identity_unverified(
-                            repository, claim, reference, scope,
-                        )
-                        continue
-                    admitted_after_attestation = (
-                        bibliographic_abstract_identity_admitted(
-                            identity_task,
-                            source_text,
-                            identity_attested=True,
-                        )
-                        if scope in ABSTRACT_SCOPES
-                        else bibliographic_identity_admitted(
-                            identity_task,
-                            source_text,
-                            identity_attested=True,
-                        )
-                    )
-                    if decision.get("action") != "attest_identity" or not admitted_after_attestation:
-                        raise SystemExit(
-                            "applied source-identity attestation is not admissible"
-                        )
-                else:
-                    identity_task_id = _source_identity_attestation_task_id(
-                        source_text_id,
-                    )
-                    existing = repository.get_task(identity_task_id)
-                    if existing is not None:
-                        _require_identity_attestation_task(existing)
-                        existing_payload = existing.task_payload or {}
-                        if existing_payload.get("source_text_id") != source_text_id:
-                            raise SystemExit(
-                                "persisted source-identity task id collides with another source"
-                            )
-                        if existing.status == "applied":
-                            raise SystemExit(
-                                "applied source-identity attestation has no decision"
-                            )
-                        if existing.status == "answered":
-                            raise SystemExit(
-                                "source-identity attestation answer was not applied"
-                            )
-                    try:
-                        block_reason = source_identity_attestation_block_reason(
-                            identity_task, source_text,
-                        )
-                    except Exception as exc:
-                        record_identity_anomaly(
-                            repository,
-                            owner_ref_id,
-                            phase="verify",
-                            stage="identity_attestation_eligibility",
-                            error=exc,
-                        )
-                        if existing is not None:
-                            _close_unanswered_verify_identity_task(
-                                repository, existing,
-                            )
-                        _terminalize_identity_unverified(
-                            repository,
-                            claim,
-                            reference,
-                            scope,
-                            cause="source_identity_check_unavailable",
-                        )
-                        continue
-
-                    existing_matches_target = existing is None or all(
-                        (existing.task_payload or {}).get(key) == target.get(key)
-                        for key in (
-                            "ref_id",
-                            "source_text_id",
-                            "source_text_sha256",
-                            "target_sha256",
-                        )
-                    )
-                    if existing is not None and existing.status == "pending":
-                        if existing_matches_target:
-                            _require_identity_attestation_task(existing, target)
-                        else:
-                            record_identity_anomaly(
-                                repository,
-                                owner_ref_id,
-                                phase="verify",
-                                stage="identity_target_binding",
-                                error=RuntimeError(
-                                    "pending source-identity review has a stale target"
-                                ),
-                            )
-                            _close_unanswered_verify_identity_task(
-                                repository, existing,
-                            )
-                            _terminalize_identity_unverified(
-                                repository,
-                                claim,
-                                reference,
-                                scope,
-                                cause="source_identity_target_unavailable",
-                            )
-                            continue
-
-                    if block_reason is not None:
-                        if existing is not None:
-                            _close_unanswered_verify_identity_task(
-                                repository, existing,
-                            )
-                        _terminalize_identity_unverified(
-                            repository, claim, reference, scope,
-                        )
-                        continue
-
-                    source_record = repository.get_source_text(source_text_id)
-                    skip_answer_id = guided_fetch_identity_skip_answer_id(
-                        source_record,
-                        owner_ref_id,
-                        entry.get("tier"),
-                        skip_intents,
-                    )
-                    if skip_answer_id is not None and (
-                        existing is None or existing.status == "pending"
-                    ):
-                        if existing is None:
-                            repository.create_source_identity_attestation(
-                                task_id=identity_task_id,
-                                ref_id=owner_ref_id,
-                                source_text_id=source_text_id,
-                                instructions=(
-                                    "Confirm whether this exact source text is the cited "
-                                    "work. Answer attest_identity or keep_unverified, "
-                                    "binding the answer to target_sha256 and giving a reason."
-                                ),
-                            )
-                            identity_created += 1
-                        if identity_task_id not in automatic_skip_task_ids:
-                            automatic_skips.append((
-                                identity_task_id,
-                                target["target_sha256"],
-                                skip_answer_id,
-                            ))
-                            automatic_skip_task_ids.add(identity_task_id)
-                        continue
-
-                    if existing is not None:
-                        _close_unanswered_verify_identity_task(
-                            repository, existing,
-                        )
-                    _terminalize_identity_unverified(
-                        repository,
-                        claim,
-                        reference,
-                        scope,
-                        cause=(
-                            "source_identity_check_unavailable"
-                            if identity_gate_unavailable
-                            else "bibliographic_identity_not_corroborated"
-                        ),
-                    )
-                    continue
             task = _claim_evidence_task(
                 claim,
                 reference,
                 scope,
-                path,
+                source_text,
                 source_text_id=entry.get("source_text_id"),
                 source_text_sha256=entry.get("sha256"),
             )
-            task_id = _verify_task_id(claim.get("id"), reference.get("id"), scope)
+            if generation:
+                task["input_generation"] = generation
+            task_id = _verify_task_id(claim.get("id"), reference.get("id"), scope, generation)
             existing = repository.get_task(task_id)
             if existing is None:
                 _create_task(run, "verify", task_id, task)
@@ -821,6 +429,7 @@ def _emit_verify_tasks(st: dict, *, ref_id: str | None = None) -> dict:
                 claim_id=claim.get("id"),
                 ref_id=reference.get("id"),
                 scope=scope,
+                input_generation=generation,
             )
     finally:
         repository.close()
@@ -868,6 +477,9 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
     ]
     if not pending:
         return 0
+    if st.get("_verify_runtime_mismatch"):
+        # Every pair of a run is judged by the runtime its report states.
+        raise SystemExit(_verify_runtime_mismatch_message(st["_verify_runtime_mismatch"]))
     repository = _repo_open(run)
     if repository is None:
         raise SystemExit(f"no sqlite run database found in {run}")
@@ -876,12 +488,7 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
         current_pairs = None
         prepared = []
         for handle, task in pending:
-            source_text = _claim_evidence_source_text(repository, run, task)
-            source_record = repository.get_source_text(task.get("source_text_id"))
-            if source_record is None:
-                raise SystemExit(
-                    "claim-evidence task source is missing from the current ledger"
-                )
+            source_record, source_text = _read_claim_evidence_source(repository, run, task)
             task_scope = task.get("scope")
             is_abstract_task = (
                 source_record.tier == "abstract"
@@ -904,7 +511,7 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
                 ref_id = task.get("ref_id")
                 current = current_pairs.get((claim_id, ref_id, task_scope))
                 if current is None or handle != _verify_task_id(
-                    claim_id, ref_id, task_scope,
+                    claim_id, ref_id, task_scope, task.get("input_generation", ""),
                 ):
                     raise SystemExit(
                         "abstract claim-evidence task is not present in the current run"
@@ -946,16 +553,11 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
                     raise SystemExit(
                         "abstract claim-evidence identity target changed"
                     )
-                identity_task = _identity_gate_task(target)
-                current_resolve = entry.get("_resolve_result")
-                if not isinstance(current_resolve, dict):
+                identity_task = _stored_abstract_identity_task(target, entry)
+                if identity_task is None:
                     raise SystemExit(
                         "abstract claim-evidence Resolve record is unavailable"
                     )
-                identity_task["source_identity_evidence"]["resolve"] = {
-                    **current_resolve,
-                    **target["resolve_identity"],
-                }
                 decision = repository.source_identity_attestation_for(
                     source_record.source_text_id,
                 )
@@ -1000,14 +602,23 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
         try:
             runtime = ClaimEvidenceRuntime.for_run(
                 repository, runtime_env, run_id=repository.get_run().run_id,
+                on_rate_limit_exclusion=_report_rate_limit_exclusion,
+                on_credential_rejected=_report_credential_rejected,
+                on_lane_unavailable=_report_lane_unavailable,
+                on_provider_wait=_report_provider_wait,
             )
         except ConfigError as exc:
             raise SystemExit(_verify_config_error_message(exc)) from None
+        except FrozenConfigMismatch as exc:
+            raise SystemExit(_frozen_config_mismatch_message(exc.fields)) from None
         _sync_verify_runtime_setting(repository)
 
         def execute_task(item):
-            _handle, task, source_text = item
-            terminal = runtime.execute(task, source_text=source_text)
+            handle, task, source_text = item
+            # The pair's terminal and its task's application share one
+            # transaction; apply_terminal below then only covers a terminal
+            # an earlier invocation already published.
+            terminal = runtime.execute(task, source_text=source_text, task_id=handle)
             if not isinstance(terminal, dict) or terminal.get("status") == "open":
                 raise RuntimeError("claim-evidence controller did not publish a terminal")
             return terminal
@@ -1016,6 +627,8 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
             record = repository.get_task(handle)
             if record is None:
                 raise RuntimeError("claim-evidence task disappeared before completion")
+            if record.status == "applied":
+                return
             payload = dict(record.task_payload or {})
             payload["status"] = "done"
             repository.apply_task(handle, task_payload=payload)
@@ -1034,31 +647,53 @@ def _execute_claim_evidence_tasks(st: dict) -> int:
         with ThreadPoolExecutor(
             max_workers=runtime.aggregate_in_flight,
         ) as executor:
-            futures = [executor.submit(execute_task, item) for item in prepared]
+            futures = []
+            try:
+                # The stop may come while the pairs are still being handed out.
+                for item in prepared:
+                    futures.append(executor.submit(execute_task, item))
+                # A plain join cannot be interrupted on Windows: Ctrl+C and the
+                # desktop Stop would only act after the last pair.
+                while wait(futures, timeout=0.25).not_done:
+                    pass
+            except BaseException:
+                runtime.stop()
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
         # Leaving the executor waits for every worker before task-state writes,
         # so the shared run connection is not mutated here while a controller
         # is still persisting its ledger.  Resolve each future separately so a
         # later worker failure cannot discard an earlier successful terminal.
-        outcomes = []
-        first_error = None
-        for future in futures:
-            try:
-                outcomes.append(future.result())
-            except Exception as exc:
-                outcomes.append(None)
-                if first_error is None:
-                    first_error = exc
+        outcomes, error = _collect_worker_outcomes(futures)
         for (handle, _task, _source_text), terminal in zip(prepared, outcomes):
             if terminal is None:
                 continue
             apply_terminal(handle)
-        if first_error is not None:
-            raise first_error
+        if error is not None:
+            raise error
     finally:
         if runtime is not None:
             runtime.close()
         repository.close()
     return len(pending)
+
+
+def _collect_worker_outcomes(futures) -> tuple[list, BaseException | None]:
+    """Resolve every worker; a real failure wins over an orderly rate-limit stop."""
+    outcomes: list = []
+    first_error = None
+    rate_limit_stop = None
+    for future in futures:
+        try:
+            outcomes.append(future.result())
+        except ProviderRateLimitedError as exc:
+            outcomes.append(None)
+            rate_limit_stop = rate_limit_stop or exc
+        except Exception as exc:
+            outcomes.append(None)
+            if first_error is None:
+                first_error = exc
+    return outcomes, first_error or rate_limit_stop
 
 
 def _apply_answered_source_identity_attestations(run: str) -> None:
@@ -1070,9 +705,15 @@ def _apply_answered_source_identity_attestations(run: str) -> None:
             task for task in repository.list_tasks()
             if task.task_kind == "source_identity_attestation"
         ]
+        superseded = {
+            row[0] for row in repository._conn.execute(
+                "SELECT prior_task_id FROM source_correction_task_successors"
+            )
+        }
         cancelled = [
             task.task_id for task in tasks
             if task.status == "cancelled" and task.slot != "verify"
+            and task.task_id not in superseded
         ]
         if cancelled:
             raise SystemExit(
@@ -1112,11 +753,22 @@ def phase_verify(st):
     # telemetry; a no-op outside debug mode (the debug_events writer self-gates).
     from core.verify.backends._chat_transport import configure_debug_trace
     configure_debug_trace(run, _debug_mode_enabled(st))
+    if st.get("_verify_runtime_mismatch"):
+        # Refused before anything is written: retiring, attesting and emitting
+        # tasks are Verify work of the runtime the report states, too.
+        raise SystemExit(_verify_runtime_mismatch_message(st["_verify_runtime_mismatch"]))
     _retire_web_secondhand_tasks(run)
     _materialize_resolve_abstracts(run)
     _apply_answered_source_identity_attestations(run)
     emitted = _emit_verify_tasks(st)
-    if not emitted["pairs"]:
-        return "web_research"
-    _execute_claim_evidence_tasks(st)
-    return "web_research"
+    if emitted["pairs"]:
+        phase_started_at = _now()
+        try:
+            _execute_claim_evidence_tasks(st)
+            run_claim_aggregation(st)
+        except ProviderRateLimitedError as stop:
+            _report_provider_rate_limited(stop)
+            return PROVIDER_RATE_LIMITED
+        finally:
+            _print_phase_credential_warnings(run, "verify", since=phase_started_at)
+    return "web_research" if st.get("accuracy") == "standard_web" else "report"

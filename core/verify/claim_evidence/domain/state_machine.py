@@ -4,6 +4,7 @@
 """Pure bounded claim-evidence state-machine transitions."""
 from dataclasses import replace
 
+from .jury2_decisions import jury2_decision_valid
 from .fingerprint import FINGERPRINT_VERSION, candidate_fingerprint
 from .policy import jury2_eligible, jury2_no_action, strict_majority, validate_policy
 from .types import (
@@ -12,10 +13,12 @@ from .types import (
     GroundedEvidence,
     Jury1Decision,
     Jury2Decision,
+    Jury2PassageVerdict,
     MachineState,
     MachineTransition,
     StateMachinePolicy,
     TerminalResult,
+    jury2_passage_ids,
     validate_jury1_decision,
 )
 
@@ -63,7 +66,6 @@ def make_candidate(
         "supported_part": decision.supported_part,
         "incompatible_proposition": decision.incompatible_proposition,
         "reason": decision.reason,
-        "provider_confidence": decision.provider_confidence,
     }
     identity = candidate_fingerprint(
         outcome=decision.outcome,
@@ -85,40 +87,6 @@ def jury1_technical_failure(state: MachineState) -> MachineTransition:
     if failures < state.policy.jury1_technical_cap:
         return MachineTransition(updated, "jury1_technical_retry")
     return _exhaust(updated, "jury1_technical")
-
-
-def provider_uncertain(state: MachineState, jury: str) -> MachineTransition:
-    """Terminate an observed but below-policy provider reply without a retry."""
-    if jury not in {"jury1", "jury2"}:
-        raise StateMachineError("provider uncertainty jury is invalid")
-    expected = "jury1" if jury == "jury1" else "jury2"
-    _require_action(state, expected)
-    terminal = TerminalResult(
-        "uncertain", None, f"{jury}_provider_uncertain", "non_crediting",
-        None, None,
-    )
-    return MachineTransition(
-        replace(state, current_candidate=None, next_action="terminal", terminal=terminal),
-        f"{jury}_provider_uncertain",
-    )
-
-
-def jury2_provider_uncertain(state: MachineState) -> MachineTransition:
-    """Requeue an uncertain Jury2 candidate without treating it as a no vote."""
-    _require_action(state, "jury2")
-    if state.current_candidate is None:
-        raise StateMachineError("Jury2 has no current candidate")
-    if state.candidate_cycles >= state.policy.candidate_cap:
-        return provider_uncertain(state, "jury2")
-    return MachineTransition(
-        replace(
-            state,
-            current_candidate=None,
-            jury2_technical_failures=0,
-            next_action="jury1",
-        ),
-        "jury2_provider_uncertain",
-    )
 
 
 def reject_jury1(state: MachineState, cause: str) -> MachineTransition:
@@ -174,33 +142,50 @@ def jury2_technical_failure(state: MachineState) -> MachineTransition:
     )
     if failures < state.policy.jury2_technical_cap:
         return MachineTransition(updated, "jury2_technical_retry")
-    return _exhaust(updated, "jury2_technical")
+    return _keep_unconfirmed(
+        updated, "jury2_technical", "pertinence_unchecked", "exhausted:jury2_technical",
+    )
 
 
 def apply_jury2(state: MachineState, decision: Jury2Decision) -> MachineTransition:
     _require_action(state, "jury2")
-    if (
-        not isinstance(decision, Jury2Decision)
-        or type(decision.passages_fit_claim) is not bool
-        or type(decision.provider_uncertain) is not bool
-        or (decision.provider_uncertain and not _confidence(decision.provider_confidence))
-        or (decision.reason is None and not _confidence(decision.provider_confidence))
-        or (decision.reason is not None and (not isinstance(decision.reason, str) or not decision.reason.strip()))
-    ):
+    if not jury2_decision_valid(decision):
         raise StateMachineError("Jury2 decision is invalid")
     candidate = state.current_candidate
     if candidate is None:
         raise StateMachineError("Jury2 has no current candidate")
+    if tuple(item.id for item in decision.passages) != jury2_passage_ids(
+        len(candidate.grounded)
+    ):
+        raise StateMachineError("Jury2 passage ids do not match the candidate")
     if decision.provider_uncertain:
-        return jury2_provider_uncertain(state)
-    if decision.passages_fit_claim:
+        return _keep_unconfirmed(
+            state, "jury2_provider_uncertain", "pertinence_uncertain",
+            "jury2_provider_uncertain",
+        )
+    if all(item.fits_claim for item in decision.passages):
         updated = replace(state, jury2_technical_failures=0)
         return _normal(updated, candidate, "jury2_accepted", "passed", True)
+    rejected_ids = tuple(
+        item.span_id
+        for item, verdict in zip(candidate.grounded, decision.passages)
+        if not verdict.fits_claim and item.span_id not in state.excluded_span_ids
+    )
     return _jury2_no(
-        replace(state, jury2_technical_failures=0),
+        replace(
+            state,
+            jury2_technical_failures=0,
+            excluded_span_ids=state.excluded_span_ids + rejected_ids,
+        ),
         candidate,
         "jury2_rejected",
     )
+
+
+def evidence_exhausted(state: MachineState) -> MachineTransition:
+    """Close the pair when Jury2 has rejected every selectable passage."""
+    _require_action(state, "jury1")
+    return _candidate_cap_terminal(state, event="evidence_exhausted")
 
 
 def cancel(state: MachineState) -> MachineTransition:
@@ -324,6 +309,32 @@ def _contested(
         tally,
         candidate.decision.outcome if resolution == "majority_fallback" else None,
         "jury2_rejected_candidate_evidence",
+    )
+    return MachineTransition(
+        replace(state, current_candidate=None, next_action="terminal", terminal=terminal),
+        event,
+    )
+
+
+def _keep_unconfirmed(
+    state: MachineState, resolution: str, assurance: str, event: str,
+) -> MachineTransition:
+    """End the pair with the verdict of its current Jury1 cycle, unconfirmed.
+
+    Jury2 gave no usable answer, or one below its confidence floor: neither is
+    a refusal, so Jury1 is not asked again and the pair ends ``uncertain``.
+    """
+    candidate = state.current_candidate
+    if candidate is None:
+        raise StateMachineError("Jury2 has no current candidate")
+    terminal = TerminalResult(
+        "uncertain",
+        candidate.decision.outcome,
+        resolution,
+        assurance,
+        None,
+        candidate,
+        evidence_status="jury2_unchecked_candidate_evidence",
     )
     return MachineTransition(
         replace(state, current_candidate=None, next_action="terminal", terminal=terminal),

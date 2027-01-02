@@ -12,6 +12,7 @@ from typing import Any
 _PROVIDER_OPERATIONS = {
     ("openalex", "doi_lookup"),
     ("openalex", "title_search"),
+    ("openalex", "cited_place"),
     ("semantic_scholar", "doi_lookup"),
     ("springer_meta", "doi_lookup"),
     ("pubmed", "efetch"),
@@ -255,7 +256,7 @@ def insert_attempt(conn, payload: dict[str, Any], *, created_at: str) -> None:
     status = payload.get("status")
     error_type = payload.get("error_type")
     outcome = payload["outcome"]
-    if status is not None and (type(status) is not int or not 100 <= status <= 599):
+    if status is not None and (type(status) is not int or not 100 <= status <= 999):
         raise ValueError("resolve transport status is invalid")
     if error_type is not None:
         _text("error_type", error_type)

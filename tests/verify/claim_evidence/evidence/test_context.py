@@ -15,7 +15,7 @@ def test_full_text_is_exact_and_never_falls_back_when_over_budget():
     context = build_effective_context(SOURCE, mode="full_text", budget=len(SOURCE))
     assert context.text == SOURCE
     assert context.ranges == ()
-    with pytest.raises(ContextError, match="exceeds"):
+    with pytest.raises(ContextError, match=f"has {len(SOURCE)} characters and exceeds its frozen budget of {len(SOURCE) - 1} characters"):
         build_effective_context(SOURCE, mode="full_text", budget=len(SOURCE) - 1)
 
 

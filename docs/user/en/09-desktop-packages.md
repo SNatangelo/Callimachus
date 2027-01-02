@@ -5,10 +5,11 @@ Microsoft Store packaging has a separate
 Read [Privacy and AI](../../legal/en/privacy.md) before starting online operations.
 
 Callimachus can run from source with `python run.py app`, from the Windows
-installer, or from a standalone archive produced by GitHub Actions. The native
+installer, from a macOS disk image, or from a standalone archive, all produced by
+GitHub Actions. The native
 package includes Python, the desktop interface, the pipeline, the optional OCR
 and RAG libraries, bundled documentation and report assets, and third-party
-notice files. One archive is built per operating system and CPU family, with
+notice files. One package is built per operating system and CPU family, with
 an additional Windows installer.
 
 ## Install and start
@@ -20,16 +21,25 @@ an additional Windows installer.
    the downloaded file's Microsoft signature before running it. The application
    itself is included; Python does not need to be installed separately. The
    release also provides `Callimachus-Setup.exe.sha256` to check the download.
-3. For a portable Windows copy, or on Linux and macOS, download the archive
-   for `windows-x64`, `linux-x64`, `macos-arm64` (Apple Silicon), or `macos-x64`
-   (Intel Mac). Download the adjacent `.sha256` file if you want to verify the
+3. On macOS, download `Callimachus-macos-arm64.dmg` (Apple Silicon) or
+   `Callimachus-macos-x64.dmg` (Intel Mac) and open it. In the window that
+   appears, drag Callimachus onto the Applications folder. If you start it from
+   Downloads, the Desktop or another place where Chrome may not reach it,
+   Callimachus offers to move itself to Applications and reopen from there. It
+   asks before replacing a version already installed, and your data stays in the
+   user-data directory. Choose **Not now** to keep using it where it is, or
+   **Don’t ask again** to stop the question at every start.
+4. For a portable Windows copy, or on Linux, download the archive for
+   `windows-x64` or `linux-x64`. Download the adjacent `.sha256` file if you want to verify the
    download. Extract the **whole** archive; moving only the executable breaks
    its bundled resources and libraries. The Windows ZIP requires the Visual C++
    x64 runtime to be installed already.
-4. Launch `Callimachus.exe` on Windows, `Callimachus.app` on macOS, or the
+5. Launch `Callimachus.exe` on Windows, `Callimachus.app` on macOS, or the
    `Callimachus` executable inside its folder on Linux.
 
-## Settings and credentials in 2.0
+<a id="settings-and-credentials-in-20"></a>
+
+## Settings and credentials
 
 Compiled desktop applications (including MSIX) and source launches use different
 storage. Configure model-provider credentials in the Jury chooser and other
@@ -60,19 +70,20 @@ from each source checkout and Git worktree:
 | System | User-data directory |
 |---|---|
 | Windows | `%LOCALAPPDATA%\Callimachus` |
+| Windows (Microsoft Store MSIX) | `%USERPROFILE%\Callimachus` |
 | macOS | `~/Library/Application Support/Callimachus` |
 | Linux | `${XDG_DATA_HOME:-~/.local/share}/Callimachus` |
 
 The `settings.conf` file and `runs/` directory live there; replacing the extracted
 application archive does not overwrite them. `CALLIMACHUS_DATA_DIR` can select a
 different data directory for a compiled app and also selects a separate vault
-profile. Copying `settings.conf` alone does not transfer credentials. MSIX may
-virtualise application data; package replacement or uninstall must not be assumed
-to preserve it. Source launches still use their worktree's `.env` and `runs/`.
+profile. Copying `settings.conf` alone does not transfer credentials. The MSIX
+keeps its data outside the package, so uninstalling it does not remove
+`%USERPROFILE%\Callimachus`. Source launches still use their worktree's `.env` and `runs/`.
 
 ### Previously configured credentials and backups
 
-Compiled 2.0 does not load or automatically migrate old `.env` files, including
+The compiled app does not load or automatically migrate old `.env` files, including
 ones left in the user-data directory. It does not automatically delete them.
 Re-enter the required credentials through the Jury chooser or Settings and check
 the provider before Verify. A secret manually placed in `settings.conf` is
@@ -102,18 +113,20 @@ cannot start, the launcher reports the problem rather than showing a raw Python
 traceback. The Windows installer is not code-signed, so Windows may warn before
 launch; compare its SHA-256 checksum with the release sidecar and use only a
 release you trust. The separately downloaded Microsoft runtime is checked for
-a valid Microsoft signature before it is run. macOS release archives use a persistent local signing identity,
-**without Apple Developer ID signing or notarization**. macOS may require
-approval in **System Settings → Privacy & Security → Open Anyway** for a trusted
-download. A local signature is not Apple notarization; do not disable Gatekeeper.
-Disposable pull-request artifacts may instead be ad-hoc signed.
+a valid Microsoft signature before it is run. macOS release packages use a
+persistent local signing identity, **without Apple Developer ID signing or
+notarization**. macOS may block the first launch and require approval in
+**System Settings → Privacy & Security → Open Anyway**; approve only a package
+from a release you trust. A local signature is not Apple notarization; do not
+disable Gatekeeper. Disposable pull-request artifacts may instead be ad-hoc
+signed.
 
 ## Licenses and release integrity
 
 The root `LICENSE` covers Callimachus. Each dependency retains its own terms.
 `THIRD-PARTY-NOTICES/` is generated from the package versions installed on the
-native build runner and includes its index plus required PDFium, ONNX Runtime,
-Playwright and Qt notices. It also records the bundled CPython license and, on
+native build runner and includes its index plus required PDFium, ONNX Runtime
+and Qt notices. It also records the bundled CPython license and, on
 Linux, the distribution copyright files for system libraries copied into the
 package. Qt's version-matched third-party attribution pages and their checksums
 are under `Qt-PySide6/attributions/`. The build stops when it cannot identify a
@@ -135,13 +148,12 @@ archive and checked against the SHA-256 digests in their source descriptors.
 Its manifest lists each source package, version, file, and digest; a missing
 source package stops publication.
 
-Release publication requires successful Windows, Linux and both native
-macOS builds, frozen-executable smoke checks and verified dependency sources.
-The workflow accepts a matching version tag or an explicit publication request
-from the corresponding release branch. Dependencies follow the pinned build
-constraints; affected macOS bindings are built from verified upstream source
-to retain the supported deployment target. Its
-identity record stores the source commit and whether the checkout was dirty.
+Release publication requires successful Windows, Linux and both native macOS
+builds, focused tests, frozen-executable smoke checks and verified dependency
+sources. The workflow accepts a matching version tag or an explicit publication
+request from the corresponding release branch. Dependencies install only from
+hash-pinned lists; affected macOS bindings are built from verified upstream
+source to retain the supported deployment target. Its identity record stores the source commit and whether the checkout was dirty.
 It does not make a run audit-ready: the separate artifact authority described
 in [Deployment](../../../DEPLOYMENT.md) is still required for that designation.
 

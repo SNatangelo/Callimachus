@@ -1,6 +1,6 @@
 # 06 — Libreria e cache
 
-La **Libreria** conserva su questo computer il testo riutilizzabile delle fonti per le analisi successive. È separata dalla **Cronologia**, che registra analisi e report.
+La **Libreria** conserva le schede bibliografiche, i documenti originali archiviati e i testi parsati riutilizzabili delle fonti. Una scheda può esistere anche senza documenti o testo disponibile. È separata dalla **Cronologia**, che registra analisi e report.
 
 ## Aggiungi paper alla Libreria
 
@@ -18,7 +18,15 @@ Durante l'esportazione e l'importazione, i singoli file assenti, incompleti, dan
 
 ## Gestisci gli elementi riutilizzabili
 
-Usa il campo di ricerca e il filtro per disponibilità del testo per trovare gli elementi. **Elimina selezionate** rimuove gli elementi scelti dalla cache riutilizzabile; **Svuota cache riutilizzabile** rimuove tutti gli elementi riutilizzabili. Queste azioni conservano gli originali dell’utente e le prove già registrate in un’analisi. Rimuovere un elemento dalla cache influisce sui riutilizzi futuri, ma non modifica un report esistente.
+Usa il campo di ricerca e il filtro per trovare fonti per titolo, autori, pubblicazione o identificatore. **Elimina selezionate** elimina le schede e i documenti gestiti associati dalla Libreria e ne impedisce il riuso futuro. Le prove già materializzate nei run e i report esistenti vengono conservati.
+
+**Apri libreria dei full text** apre la cartella degli originali archiviati. **Cancella tutti i full text originali** libera lo spazio occupato dagli originali, conservando le schede bibliografiche e i testi parsati: questi ultimi restano utilizzabili nelle analisi successive. I file selezionati originariamente nelle cartelle dell’utente non vengono eliminati. Dal menu contestuale di una fonte puoi aprire i documenti disponibili o copiarne il percorso.
+
+## Importa ed esporta bibliografie
+
+Usa **Importa BibTeX / RIS…** e **Esporta BibTeX / RIS…** per scambiare i metadati. Le voci importate si integrano con le schede esistenti senza duplicare le identità riconosciute. Una bibliografia importata non aggiunge automaticamente full text né abstract validati per la verifica. I metadati importati vengono controllati dal normale resolve prima di acquisire autorità nella pipeline.
+
+Dopo il parse Callimachus cerca identità già verificate nella Libreria. Una corrispondenza univoca può evitare il resolve esterno; senza testo parsato riutilizzabile, il fetch continua a recuperare il documento e verificarne l’identità. I dati recuperati della scheda non riscrivono la citazione parsata.
 
 La presenza di un abstract in cache non impedisce a Callimachus di provare a recuperare il testo integrale in un’analisi successiva, quando possibile. Controlla l’ambito delle prove indicato in ciascun report: un elemento in cache non è necessariamente il testo integrale.
 

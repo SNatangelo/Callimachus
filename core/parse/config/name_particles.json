@@ -1,0 +1,56 @@
+{
+  "_comment": "The small words of a surname ('van', 'de', 'della'), one list for each reader that meets them. The lists differ because each reader was measured with its own: a word added to one does not reach the others.",
+  "_comment_author_year_citations": "In the surname of an author-year citation.",
+  "author_year_citations": [
+    "van", "von", "der", "den", "del", "della", "de", "di", "da", "du", "la", "le", "el", "dos", "bin",
+    "ibn", "ter", "ten", "'t", "’t"
+  ],
+  "_comment_bylines": "In the authors of an entry; 'y' joins two Spanish surnames.",
+  "bylines": [
+    "van", "von", "de", "den", "der", "ten", "ter", "di", "da", "del", "la", "le", "du", "dos", "y",
+    "bin", "al"
+  ],
+  "_comment_family_openers": "Capitalised, they open a family name: 'De Genova, Nicholas P.'. 'Di Chen' or 'La Tran' may be a given name and a family name.",
+  "family_openers": ["De", "Del", "Della", "Van", "Von"],
+  "_comment_sorting": "Skipped when a bibliography is checked for alphabetical order.",
+  "sorting": [
+    "de", "van", "von", "der", "den", "ten", "ter", "la", "le", "di", "da", "du", "al", "el", "bin",
+    "ibn", "'t", "’t"
+  ],
+  "_comment_author_year_entries": "Before the first surname of an author-year entry; the longer ones first.",
+  "author_year_entries": [
+    "van der", "van den", "van de", "de la", "de", "del", "della", "van", "von", "der", "den", "du",
+    "da", "di", "dos", "ter", "ten", "bin", "ibn", "'t", "’t"
+  ],
+  "_comment_list_notices": "In the names read when a reference list is checked.",
+  "list_notices": [
+    "van", "von", "der", "den", "de", "del", "della", "di", "da", "dos", "du", "la", "le", "el", "al",
+    "ter", "ten", "bin", "ibn"
+  ],
+  "_comment_entry_heads": "At the head of an author-year entry.",
+  "entry_heads": [
+    "van", "von", "der", "den", "de", "del", "della", "du", "da", "di", "dos", "ter", "ten", "bin",
+    "ibn", "la", "'t", "’t"
+  ],
+  "_comment_title_boundaries": "In the surnames before a title.",
+  "title_boundaries": [
+    "van", "von", "de", "der", "den", "di", "da", "del", "la", "le", "ten", "ter", "du", "dos", "das",
+    "al", "el"
+  ],
+  "_comment_nlm_entries": "In PubMed-style entries, with or without a capital.",
+  "nlm_entries": ["van", "von", "de", "der", "den", "del", "di", "da", "dos", "du", "la", "le"],
+  "_comment_astronomy_entries": "In the short entries of astronomy journals.",
+  "astronomy_entries": ["van", "von", "de", "der", "den", "del", "di", "da", "dos", "du", "la", "le"],
+  "_comment_buried_references": "With a capital: they open a compound surname inside the text.",
+  "buried_references": [
+    "Van", "Von", "De", "Del", "Della", "Der", "Den", "Di", "Da", "Du", "Le", "La", "Ter", "Ten"
+  ],
+  "_comment_initials_first": "After the initials: 'J. van der Berg'.",
+  "initials_first": ["de", "van", "von", "der", "den", "di", "du", "da", "la", "le"],
+  "_comment_physics_entries": "After the initials, in the lists of physics journals.",
+  "physics_entries": ["de", "van", "von", "der", "da", "di", "le", "la"],
+  "_comment_joined_to_the_surname": "Written joined to the surname: 'diSessa', 'deMarrais'.",
+  "joined_to_the_surname": ["de", "di", "da", "du", "la", "le"],
+  "_comment_apa_entries": "In APA entries, lowercase or with a capital.",
+  "apa_entries": ["van", "von", "de", "der", "den", "del", "di", "da", "dos", "du", "la", "le", "'t", "’t"]
+}

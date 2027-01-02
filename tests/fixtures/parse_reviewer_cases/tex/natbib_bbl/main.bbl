@@ -1,0 +1,159 @@
+\begin{thebibliography}{18}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Siegel et~al.(2023)Siegel, Miller, Wagle, and Jemal]{siegel2023}
+R.~L. Siegel, K.~D. Miller, N.~S. Wagle, and A.~Jemal.
+\newblock Cancer statistics, 2023.
+\newblock \emph{CA: A Cancer Journal for Clinicians}, 73\penalty0 (1):\penalty0
+  17--48, 2023.
+\newblock \doi{10.3322/caac.21763}.
+
+\bibitem[Herbst et~al.(2018)Herbst, Morgensztern, and Boshoff]{herbst2018}
+R.~S. Herbst, D.~Morgensztern, and C.~Boshoff.
+\newblock The biology and management of non-small cell lung cancer.
+\newblock \emph{Nature}, 553\penalty0 (7689):\penalty0 446--454, 2018.
+\newblock \doi{10.1038/nature25183}.
+
+\bibitem[Antonia et~al.(2017)Antonia, Villegas, Daniel, Vicente, and
+  Ozguroglu]{antonia2017}
+S.~J. Antonia, A.~Villegas, D.~Daniel, D.~Vicente, and M.~Ozguroglu.
+\newblock Durvalumab after chemoradiotherapy in stage iii non-small-cell lung
+  cancer.
+\newblock \emph{New England Journal of Medicine}, 377\penalty0 (20):\penalty0
+  1919--1929, 2017.
+\newblock \doi{10.1056/NEJMoa1709937}.
+
+\bibitem[Reck et~al.(2016)Reck, Rodriguez-Abreu, Robinson, Hui, and
+  Brahmer]{reck2016}
+M.~Reck, D.~Rodriguez-Abreu, A.~G. Robinson, R.~Hui, and J.~R. Brahmer.
+\newblock Pembrolizumab versus chemotherapy for pd-l1-positive non-small-cell
+  lung cancer.
+\newblock \emph{New England Journal of Medicine}, 375\penalty0 (19):\penalty0
+  1823--1833, 2016.
+\newblock \doi{10.1056/NEJMoa1606774}.
+
+\bibitem[Gandhi et~al.(2018)Gandhi, Rodriguez-Abreu, Gadgeel, Esteban, and
+  Garassino]{gandhi2018}
+L.~Gandhi, D.~Rodriguez-Abreu, S.~Gadgeel, E.~Esteban, and M.~C. Garassino.
+\newblock Pembrolizumab plus chemotherapy in metastatic non-small-cell lung
+  cancer.
+\newblock \emph{New England Journal of Medicine}, 378\penalty0 (22):\penalty0
+  2078--2092, 2018.
+\newblock \doi{10.1056/NEJMoa1801005}.
+
+\bibitem[Soria et~al.(2018)Soria, Ohe, Vansteenkiste, Reungwetwattana, and
+  Ramalingam]{soria2018}
+J.~C. Soria, Y.~Ohe, J.~Vansteenkiste, T.~Reungwetwattana, and S.~S.
+  Ramalingam.
+\newblock Osimertinib in untreated egfr-mutated advanced non-small-cell lung
+  cancer.
+\newblock \emph{New England Journal of Medicine}, 378\penalty0 (2):\penalty0
+  113--125, 2018.
+\newblock \doi{10.1056/NEJMoa1713137}.
+
+\bibitem[Peters et~al.(2017)Peters, Camidge, Shaw, Gadgeel, and
+  Mok]{peters2017}
+S.~Peters, D.~R. Camidge, A.~T. Shaw, S.~Gadgeel, and T.~Mok.
+\newblock Alectinib versus crizotinib in untreated alk-positive non-small-cell
+  lung cancer.
+\newblock \emph{New England Journal of Medicine}, 377\penalty0 (9):\penalty0
+  829--838, 2017.
+\newblock \doi{10.1056/NEJMoa1704795}.
+
+\bibitem[Forde et~al.(2022)Forde, Spicer, Lu, Provencio, and Girard]{forde2022}
+P.~M. Forde, J.~Spicer, S.~Lu, M.~Provencio, and N.~Girard.
+\newblock Neoadjuvant nivolumab plus chemotherapy in resectable lung cancer.
+\newblock \emph{New England Journal of Medicine}, 386\penalty0 (21):\penalty0
+  1973--1985, 2022.
+\newblock \doi{10.1056/NEJMoa2202170}.
+
+\bibitem[Hellmann et~al.(2019)Hellmann, Paz-Ares, Bernabe~Caro, Zurawski, and
+  Ramalingam]{hellmann2019}
+M.~D. Hellmann, L.~Paz-Ares, R.~Bernabe~Caro, B.~Zurawski, and S.~S.
+  Ramalingam.
+\newblock Nivolumab plus ipilimumab in advanced non-small-cell lung cancer.
+\newblock \emph{New England Journal of Medicine}, 381\penalty0 (21):\penalty0
+  2020--2031, 2019.
+\newblock \doi{10.1056/NEJMoa1910231}.
+
+\bibitem[Skoulidis et~al.(2021)Skoulidis, Li, Dy, Price, and
+  Govindan]{skoulidis2021}
+F.~Skoulidis, B.~T. Li, G.~K. Dy, T.~J. Price, and R.~Govindan.
+\newblock Sotorasib for lung cancers with kras p.g12c mutation.
+\newblock \emph{New England Journal of Medicine}, 384\penalty0 (25):\penalty0
+  2371--2381, 2021.
+\newblock \doi{10.1056/NEJMoa2103695}.
+
+\bibitem[Planchard et~al.(2018)Planchard, Popat, Kerr, Novello, and
+  Peters]{planchard2018}
+D.~Planchard, S.~Popat, K.~Kerr, S.~Novello, and S.~Peters.
+\newblock Metastatic non-small cell lung cancer: Esmo clinical practice
+  guidelines for diagnosis, treatment and follow-up.
+\newblock \emph{Annals of Oncology}, 29\penalty0 (Suppl 4):\penalty0
+  iv192--iv237, 2018.
+\newblock \doi{10.1093/annonc/mdy275}.
+
+\bibitem[Aberle et~al.(2011)Aberle, Adams, Berg, Black, and Sicks]{aberle2011}
+D.~R. Aberle, A.~M. Adams, C.~D. Berg, W.~C. Black, and J.~D. Sicks.
+\newblock Reduced lung-cancer mortality with low-dose computed tomographic
+  screening.
+\newblock \emph{New England Journal of Medicine}, 365\penalty0 (5):\penalty0
+  395--409, 2011.
+\newblock \doi{10.1056/NEJMoa1102873}.
+
+\bibitem[de~Koning et~al.(2020)de~Koning, van~der Aalst, de~Jong, Scholten, and
+  Oudkerk]{dekoning2020}
+H.~J. de~Koning, C.~M. van~der Aalst, P.~A. de~Jong, E.~T. Scholten, and
+  M.~Oudkerk.
+\newblock Reduced lung-cancer mortality with volume ct screening in a
+  randomized trial.
+\newblock \emph{New England Journal of Medicine}, 382\penalty0 (6):\penalty0
+  503--513, 2020.
+\newblock \doi{10.1056/NEJMoa1911793}.
+
+\bibitem[Goldstraw et~al.(2016)Goldstraw, Chansky, Crowley, Rami-Porta, and
+  Bolejack]{goldstraw2016}
+P.~Goldstraw, K.~Chansky, J.~Crowley, R.~Rami-Porta, and V.~Bolejack.
+\newblock The iaslc lung cancer staging project: proposals for revision of the
+  tnm stage groupings in the forthcoming (eighth) edition of the tnm
+  classification for lung cancer.
+\newblock \emph{Journal of Thoracic Oncology}, 11\penalty0 (1):\penalty0
+  39--51, 2016.
+\newblock \doi{10.1016/j.jtho.2015.09.009}.
+
+\bibitem[Travis et~al.(2015)Travis, Brambilla, Nicholson, Yatabe, and
+  Wistuba]{travis2015}
+W.~D. Travis, E.~Brambilla, A.~G. Nicholson, Y.~Yatabe, and I.~Wistuba.
+\newblock The 2015 world health organization classification of lung tumors.
+\newblock \emph{Journal of Thoracic Oncology}, 10\penalty0 (9):\penalty0
+  1243--1260, 2015.
+\newblock \doi{10.1097/JTO.0000000000000630}.
+
+\bibitem[Mok et~al.(2009)Mok, Wu, Thongprasert, Yang, and Fukuoka]{mok2009}
+T.~S. Mok, Y.~L. Wu, S.~Thongprasert, C.~H. Yang, and M.~Fukuoka.
+\newblock Gefitinib or carboplatin-paclitaxel in pulmonary adenocarcinoma.
+\newblock \emph{New England Journal of Medicine}, 361\penalty0 (10):\penalty0
+  947--957, 2009.
+\newblock \doi{10.1056/NEJMoa0810699}.
+
+\bibitem[Wu et~al.(2020)Wu, Tsuboi, He, John, and Herbst]{wu2020}
+Y.~L. Wu, M.~Tsuboi, J.~He, T.~John, and R.~S. Herbst.
+\newblock Osimertinib in resected egfr-mutated non-small-cell lung cancer.
+\newblock \emph{New England Journal of Medicine}, 383\penalty0 (18):\penalty0
+  1711--1723, 2020.
+\newblock \doi{10.1056/NEJMoa2027071}.
+
+\bibitem[Topalian et~al.(2012)Topalian, Hodi, Brahmer, Gettinger, and
+  Sznol]{topalian2012}
+S.~L. Topalian, F.~S. Hodi, J.~R. Brahmer, S.~N. Gettinger, and M.~Sznol.
+\newblock Safety, activity, and immune correlates of anti-pd-1 antibody in
+  cancer.
+\newblock \emph{New England Journal of Medicine}, 366\penalty0 (26):\penalty0
+  2443--2454, 2012.
+\newblock \doi{10.1056/NEJMoa1200690}.
+
+\end{thebibliography}

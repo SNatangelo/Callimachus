@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 import shutil
 import zipfile
@@ -249,6 +250,132 @@ def test_inspect_save_catalogues_pdf_and_preserves_original_with_state_root(tmp_
             (cached["parsed_text_id"],),
         ).fetchone()
     assert row[0] == saved[0]["library_item_id"]
+
+
+def test_importer_save_persists_rich_typed_fields_from_the_matched_reference(tmp_path):
+    from core.app.library import catalog
+
+    original = tmp_path / "input" / "rich-paper.pdf"
+    title = "Local Deterministic Identity Paper"
+    doi = "10.1234/library.rich"
+    _pdf(original, title, doi, author_line="Jane Doe 2024")
+    ref = {
+        "id": "ref-rich", "title": title, "doi": doi, "authors": "Jane Doe",
+        "year": 2024, "type": "article", "journal": "Journal of Typed Records",
+        "volume": "7", "issue": "2", "pages": "15-28",
+        "abstract": "A structured abstract from the parsed citation.",
+    }
+    environ = _env(tmp_path)
+    run = str(tmp_path / "runs" / "anchor")
+    importer = LibraryImporter(run, environ, references=[ref])
+    pending = importer.inspect([str(original)])[0]
+    assert pending["status"] == "identified", pending
+
+    saved = importer.save([pending])
+    assert saved[0]["status"] == "stored", saved[0]
+    item = catalog.inventory(run, environ=environ)["items"][0]
+    assert item["journal"] == "Journal of Typed Records"
+    assert item["volume"] == "7"
+    assert item["issue"] == "2"
+    assert item["pages"] == "15-28"
+    assert item["authors"][0]["name"] == "Jane Doe"
+    assert item["provenance"][-1]["library_item_id"] == saved[0]["library_item_id"]
+    assert item["provenance"][-1]["source_text_id"] == saved[0]["parsed_text_id"]
+
+
+def test_browser_bound_webpage_url_supports_reviewed_document_admission(tmp_path):
+    from core.app.library import catalog
+
+    original = tmp_path / "input" / "publisher-page.html"
+    url = "https://publisher.example/research/auditable-page"
+    body = (
+        "<!doctype html><html><head><title>A Standalone Research Webpage</title></head>"
+        "<body><main><article><h1>A Standalone Research Webpage</h1>"
+        "<p>" + "This page contains substantial source text for user-reviewed full-text storage. " * 12 + "</p>"
+        "</article></main></body></html>"
+    ).encode("utf-8")
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    anchor = str(tmp_path / "runs" / "anchor")
+    environ = _env(tmp_path)
+    importer = LibraryImporter(
+        anchor, environ, capture_source_url=url, capture_source_sha256=digest,
+    )
+
+    row = importer.inspect([str(original)])[0]
+    assert row["title"] == "A Standalone Research Webpage"
+    assert row["authors"] is None
+    assert row["year"] is None
+    assert row["url"] == url
+    reviewed = importer.review_identity(row, operator_attested=True)
+    assert reviewed["status"] == "identified", reviewed
+
+    # A caller-editable row URL cannot replace the immutable inspected source.
+    saved = importer.save([dict(reviewed, url="https://attacker.example/different-page")])[0]
+    assert saved["status"] == "stored", saved
+    assert saved["url"] == url
+    assert Path(saved["stored_path"]).read_bytes() == body
+    item = catalog.inventory(anchor, environ=environ)["items"][0]
+    assert item["url"] == url
+    assert item["provenance"][-1]["identity_state"] == "user_reviewed"
+    with sqlite3.connect(content_store.db_path(anchor, environ)) as conn:
+        parsed = conn.execute(
+            "SELECT stored_relpath,char_count,source_ref,library_item_id FROM parsed_texts WHERE parsed_text_id=?",
+            (saved["parsed_text_id"],),
+        ).fetchone()
+        original_row = conn.execute(
+            "SELECT sha256,bytes_present FROM library_items WHERE library_item_id=?",
+            (saved["library_item_id"],),
+        ).fetchone()
+    parsed_path = Path(content_store.storage_root(anchor, environ)) / parsed[0]
+    assert parsed[1] > 0
+    assert "substantial source text" in parsed_path.read_text(encoding="utf-8")
+    assert parsed[3] == saved["library_item_id"]
+    assert original_row == (digest, 1)
+
+
+def test_browser_review_receipt_binds_book_container_and_edition_identity(tmp_path):
+    from core.app.library import catalog
+
+    original = tmp_path / "input" / "chapter.txt"
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_text(
+        "A Distinct Chapter\nJane Doe\n2024\n\n"
+        + "This chapter has enough body text for deterministic review and storage. " * 12,
+        encoding="utf-8",
+    )
+    anchor = str(tmp_path / "runs" / "anchor")
+    environ = _env(tmp_path)
+    importer = LibraryImporter(anchor, environ)
+    pending = importer.inspect([str(original)])[0]
+    candidate = {
+        **pending,
+        "title": "A Distinct Chapter",
+        "authors": "Jane Doe",
+        "year": 2024,
+        "source_kind": "chapter",
+        "booktitle": "Collected Work on Review Receipts",
+        "edition": "Second",
+    }
+    reviewed = importer.review_identity(candidate, operator_attested=True)
+    assert reviewed["status"] == "identified", reviewed
+
+    tampered = dict(reviewed, edition="Third")
+    rejected = importer.save([tampered])[0]
+    assert rejected["reason_code"] == "identity_review_required"
+
+    saved = importer.save([reviewed])[0]
+    assert saved["status"] == "stored", saved
+    assert saved["source_kind"] == "chapter"
+    assert saved["booktitle"] == "Collected Work on Review Receipts"
+    assert saved["edition"] == "Second"
+    item = catalog.inventory(anchor, environ=environ)["items"][0]
+    assert item["work_id"] == saved["work_id"]
+    assert item["source_kind"] == "chapter"
+    assert item["booktitle"] == "Collected Work on Review Receipts"
+    assert item["edition"] == "Second"
+    assert item["provenance"][-1]["content_sha256"] == saved["sha256"]
 
 
 @pytest.mark.parametrize(("suffix", "fmt", "markdown"), [
@@ -761,6 +888,8 @@ def test_manual_author_formats_save_and_reuse_the_correct_title_author_year_alia
     saved = importer.save([row])[0]
     assert saved["status"] == "stored", saved
     assert saved["authors"] == authors
+    from core.app.library.catalog import inventory
+    assert inventory(anchor, environ=environ)["items"][0]["first_author_surname"] == expected_surname
 
     record_path = (
         tmp_path / "state" / "library_imports" / row["_session_id"] / "review.json"
@@ -1693,9 +1822,9 @@ def test_exact_identifier_review_save_roundtrip_keeps_supported_store_alias(
     observed_refs = []
     original_probe = sources.document_identity_probe
 
-    def capture_probe(ref, text):
+    def capture_probe(ref, text, *args, **kwargs):
         observed_refs.append(dict(ref))
-        return original_probe(ref, text)
+        return original_probe(ref, text, *args, **kwargs)
 
     monkeypatch.setattr("core.app.library.importer.library_metadata.lookup_identity", exact_lookup)
     monkeypatch.setattr("core.app.library.importer.sources.document_identity_probe", capture_probe)

@@ -19,11 +19,13 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.fetch.admission import accepted_page, identity_warnings, opening_identity
 from core.fetch.storage import content_store, fetch_store
 from core.fetch.extraction import fetch_html, ocr as fetch_ocr, pdf as fetch_pdf, source_pdf
 from core.parse import extract as parse_extract
 from core.parse import source_text
 from core.resolve import sources, user_sources
+from core.shared.url_text import without_unreadable_url
 
 
 INDEX_FILENAME = "fulltext-index.txt"
@@ -455,7 +457,8 @@ def _not_none(value: object, fallback: object) -> object:
 
 
 def _catalogue_identity_ref(entry: _ManifestEntry, ref: dict) -> dict:
-    identity_ref = {entry.scheme: entry.value}
+    # The id names the reference of this run, for what was withdrawn from it.
+    identity_ref = {"id": ref.get("id"), entry.scheme: entry.value}
     if ref.get("source_kind") is not None:
         identity_ref["source_kind"] = ref["source_kind"]
     return identity_ref
@@ -465,8 +468,9 @@ def _reuse_catalogued_fulltext(
     run_dir: str,
     ref: dict,
     entry: _ManifestEntry,
+    user_supplied_via: str | None = None,
 ) -> dict | None:
-    """Seed an exact cached full text into this run without reading user input."""
+    """Seed an exact cached full text into this run (a user's entry stays their supply)."""
     try:
         manifest = sources.load_manifest(run_dir)
     except Exception as exc:
@@ -488,6 +492,7 @@ def _reuse_catalogued_fulltext(
             run_dir,
             _catalogue_identity_ref(entry, ref),
             tiers=("fulltext",),
+            for_materialization=True,
         )
     except Exception as exc:
         return {
@@ -498,34 +503,8 @@ def _reuse_catalogued_fulltext(
     if not cached:
         return None
     try:
-        with open(cached["stored_path"], encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        # The catalogue lookup marks missing paths when it can.  A race or a
-        # user-cache permission change still leaves the supplied file available
-        # for the ordinary deterministic admission path below.
-        return None
-    try:
-        sources.store_text(
-            run_dir,
-            ref,
-            "fulltext",
-            cached["origin"],
-            text,
-            source_ref=cached.get("source_ref") or cached.get("stored_relpath"),
-            mapping=cached.get("mapping") or "content_store_reuse",
-            signal=cached.get("match_signal"),
-            score=cached.get("match_score"),
-            identity_status=cached.get("identity_status"),
-            identity_note=cached.get("identity_note"),
-            content_version=cached.get("content_version"),
-            provenance_relation=cached.get("provenance_relation"),
-            supplied_by=cached.get("supplied_by"),
-            supplied_via=cached.get("supplied_via"),
-            file_format=cached.get("file_format"),
-            extraction_flags=cached.get("extraction_flags"),
-            extraction_method=cached.get("extraction_method"),
-        )
+        sources.materialize_cached_text(
+            run_dir, without_unreadable_url(ref), cached, user_supplied_via=user_supplied_via)
     except Exception as exc:
         return {
             "outcome": "unreadable",
@@ -554,6 +533,9 @@ def _ingest_entry(
     reuse_catalogue: bool = False,
     park_controlled_pdf: bool = False,
     identity_attested: bool = False,
+    source_metadata: dict | None = None,
+    accepted_identity_warnings: tuple[str, ...] = (),
+    accepted_page_doi: str | None = None,
 ) -> dict:
     rr = resolve_result or {}
     view = _reference_view(ref, rr)
@@ -573,7 +555,10 @@ def _ingest_entry(
             )
 
     if mapping == "user_manifest" or reuse_catalogue:
-        catalogue_result = _reuse_catalogued_fulltext(run_dir, view, entry)
+        catalogue_result = _reuse_catalogued_fulltext(
+            run_dir, view, entry,
+            user_supplied_via=supplied_via if supplied_by == "user" else None,
+        )
         if catalogue_result is not None:
             return catalogue_result
 
@@ -587,7 +572,7 @@ def _ingest_entry(
             str(entry.path),
             origin=method,
             reason=str(result.get("error") or "PDF extraction or quality gate failed"),
-            move=False,
+            move=False, supplied_by=supplied_by,
         )
         if not kept_as:
             return result
@@ -654,36 +639,65 @@ def _ingest_entry(
 
     expected = _reference_identity_values(view, rr)
     corroborate_text = None
+    # A file the user attests may name another work: a warning, not a refusal.
+    # A DOI of its page that the user accepted in the browser is no surprise.
+    foreign = False
+    page_dois = accepted_page.forms(accepted_page_doi)
+    expected["doi"] |= page_dois
     if raw_html is not None and html_meta is not None:
         profile = fetch_html.landing_identity_profile(
             view,
             rr,
-            html_meta,
+            accepted_page.rest_of_metadata(html_meta, page_dois),
             _candidate_context(rr, entry),
             requested_url=entry.source_ref if entry.scheme == "url" else None,
             final_url=entry.source_ref if entry.scheme == "url" else None,
         )
-        if profile.get("status") == "conflict" and not identity_attested:
-            return _scored_result(
-                "identity_mismatch", entry.path, view,
-                signal=str(profile.get("conflict_scheme") or entry.scheme), score=0.0,
-            )
+        if profile.get("status") == "conflict":
+            if not identity_attested:
+                return _scored_result(
+                    "identity_mismatch", entry.path, view,
+                    signal=str(profile.get("conflict_scheme") or entry.scheme), score=0.0,
+                )
+            foreign = True
         observed_isbns = _isbn_meta_values(html_meta)
-        if (expected.get("isbn") and observed_isbns and not (expected["isbn"] & observed_isbns)
-                and not identity_attested):
-            return _scored_result(
-                "identity_mismatch", entry.path, view, signal="isbn", score=0.0,
-            )
+        if expected.get("isbn") and observed_isbns and not (expected["isbn"] & observed_isbns):
+            if not identity_attested:
+                return _scored_result(
+                    "identity_mismatch", entry.path, view, signal="isbn", score=0.0,
+                )
+            foreign = True
         if extraction_meta.get("html_outcome") == "abstract_only" or not fetch_html.html_fulltext_ok(text):
             return _scored_result(
                 "insufficient_identity", entry.path, view, signal=entry.scheme, score=0.0,
             )
         corroborate_text = fetch_html.identity_corroboration_text(text, html_meta)
-    elif (not identity_attested
-          and _has_identifier_conflict(expected, _front_matter_identifiers(text))):
-        return _scored_result(
-            "identity_mismatch", entry.path, view, signal=entry.scheme, score=0.0,
+    elif _has_identifier_conflict(expected, _front_matter_identifiers(text)):
+        if not identity_attested:
+            return _scored_result(
+                "identity_mismatch", entry.path, view, signal=entry.scheme, score=0.0,
+            )
+        foreign = True
+    # The same warning for a file that prints no identifier of its own but opens
+    # as another work. An identical resubmission is asked again, as with a DOI.
+    if identity_attested and not foreign:
+        declared = [] if html_meta is None else [
+            fetch_html.first_meta(html_meta, key)
+            for key in ("citation_title", "dc.title", "og:title")
+        ] + [fetch_html.page_title(raw_html)] + list(html_meta.get("citation_author") or [])
+        foreign = opening_identity.names_another_work(
+            view, "\n".join([*filter(None, declared), corroborate_text or text]), rr,
+        ) and not (
+            entry.path.suffix.lower() == ".pdf"
+            and opening_identity.first_page_unreadable(str(entry.path))
         )
+
+    detail = {
+        "file": str(entry.path), "ref_id": view.get("id"), "ref_number": view.get("ref_number")}
+    if accepted_page_doi and foreign:
+        accepted_identity_warnings = accepted_page.without_foreign_identifier(
+            accepted_identity_warnings)
+        detail["reason_code"] = accepted_page.NOT_COVERED
 
     source_ref = storage_source_ref or (
         entry.source_ref if mapping == "user_manifest" else str(entry.path)
@@ -694,30 +708,48 @@ def _ingest_entry(
             signal=match_signal or entry.scheme,
             score=float(_not_none(match_score, 1.0)),
         )
+    blocked = identity_warnings.refusal_no_acceptance_lifts(
+        view, source_ref, text, fmt) if identity_attested else None
+    warned, refused = ((), None) if blocked else identity_warnings.check_user_text(
+        run_dir, view, rr, tier="fulltext", foreign=foreign or bool(accepted_page_doi),
+        attested=identity_attested, accepted=accepted_identity_warnings, detail=detail)
+    if refused is not None:
+        return refused
 
     archived = user_sources.archive_original(
         run_dir, str(entry.path), ref=view, tier="fulltext"
     )
-    stored = fetch_store.try_store_fulltext(
-        run_dir,
-        view,
-        rr,
-        text,
-        method=method,
-        source_ref=source_ref,
-        extract_method=fmt,
-        corroborate_text=corroborate_text,
-        candidate_context=_candidate_context(rr, entry),
-        identity_extract_method=fmt,
-        extraction_flags=extraction_meta.get("pdf_structure_flags"),
-        storage_provenance={
-            "mapping": mapping,
-            "supplied_by": supplied_by,
-            "supplied_via": supplied_via,
-            "file_format": fmt,
-        },
-        identity_attested=identity_attested,
-    )
+    try:
+        stored = blocked or fetch_store.try_store_fulltext(
+            run_dir,
+            view,
+            rr,
+            text,
+            method=method,
+            source_ref=source_ref,
+            extract_method=fmt,
+            corroborate_text=corroborate_text,
+            candidate_context=_candidate_context(rr, entry),
+            identity_extract_method=fmt,
+            extraction_flags=extraction_meta.get("pdf_structure_flags"),
+            storage_provenance={
+                "mapping": mapping,
+                "supplied_by": supplied_by,
+                "supplied_via": supplied_via,
+                "file_format": fmt,
+            },
+            identity_attested=identity_attested,
+            original_source_path=str(entry.path),
+            original_file_format=fmt or entry.path.suffix.lstrip(".").lower(),
+            source_metadata=source_metadata,
+            accepted_identity_warnings=warned,
+        )
+    except Exception as exc:
+        return {
+            "outcome": "unreadable",
+            "file": str(entry.path),
+            "error": f"full-text Library storage failed: {type(exc).__name__}: {exc}",
+        }
     if stored.get("status") != "stored":
         status = stored.get("status")
         if status == "identity_mismatch":
@@ -744,16 +776,11 @@ def _ingest_entry(
             score=float(_not_none(
                 stored.get("corroborate_score"), _not_none(match_score, 0.0)
             )),
+            # Only a controlled answer carries the reason: the directory audit is strict.
+            reason=(str(stored.get("reason") or "") or None)
+            if mapping == "controlled_task_answer" else None,
         )
 
-    content_store.archive_user_original(
-        run_dir,
-        str(entry.path),
-        ref=view,
-        supplied_via=supplied_via,
-        file_format=fmt,
-        move=False,
-    )
     signal = str(stored.get("corroborate_signal") or match_signal or entry.scheme)
     score = float(_not_none(
         stored.get("corroborate_score"), _not_none(match_score, 1.0)
@@ -800,6 +827,8 @@ def ingest_task_answer(
     supplied_by: str,
     supplied_via: str,
     identity_attested: bool = False,
+    source_metadata: dict | None = None,
+    accepted_identity_warnings: tuple[str, ...] = (),
 ) -> dict:
     """Admit one controlled Fetch-task answer through ordinary source gates.
 
@@ -815,6 +844,25 @@ def ingest_task_answer(
         supplied_by == "user" and supplied_via.startswith("controlled_task_answer:")
     ):
         raise ValueError("identity attestation requires authenticated controlled task provenance")
+    accepted_page_doi = None
+    if source_metadata is not None:
+        if not (
+            file_path
+            and supplied_by == "user"
+            and supplied_via.startswith("controlled_task_answer:")
+            and identity_attested
+        ):
+            raise ValueError(
+                "source metadata requires a human-confirmed controlled full-text file"
+            )
+        from core.app.library import catalog, catalog_metadata
+
+        source_metadata, accepted_page_doi = catalog_metadata.without_accepted_page_doi(
+            ref, resolve_result, source_metadata, accepted_identity_warnings,
+        )
+        source_metadata = catalog.validate_source_metadata_identity(
+            ref, resolve_result, source_metadata,
+        ) or None
     view = _reference_view(ref, resolve_result)
     queued_scan = _precomputed_ocr_scan(
         run_dir, view, source_ref, scan_file_path=ocr_scan_file_path,
@@ -859,6 +907,9 @@ def ingest_task_answer(
             apply_manifest_identity=False,
             park_controlled_pdf=True,
             identity_attested=identity_attested,
+            source_metadata=source_metadata,
+            accepted_identity_warnings=accepted_identity_warnings,
+            accepted_page_doi=accepted_page_doi,
         )
         if result.get("outcome") in {"accepted_fulltext", "duplicate"}:
             if queued_scan is not None:
@@ -884,10 +935,12 @@ def ingest_task_answer(
         }
     if queued_scan is not None:
         raise ValueError("precomputed OCR marker requires a file answer")
-    if not identity_attested and _has_identifier_conflict(
+    foreign = _has_identifier_conflict(
         _reference_identity_values(view, resolve_result),
         _front_matter_identifiers(payload_text),
-    ):
+    ) or (identity_attested and opening_identity.names_another_work(
+        view, payload_text, resolve_result))
+    if foreign and not identity_attested:
         return {
             "status": "identity_mismatch",
             "outcome": "identity_mismatch",
@@ -908,7 +961,15 @@ def ingest_task_answer(
             "ref_id": view.get("id"),
             "ref_number": view.get("ref_number"),
         }
-    stored = fetch_store.try_store_fulltext(
+    blocked = identity_warnings.refusal_no_acceptance_lifts(
+        view, task_source_ref, payload_text, "txt") if identity_attested else None
+    warned, refused = ((), None) if blocked else identity_warnings.check_user_text(
+        run_dir, view, resolve_result, tier="fulltext", foreign=foreign,
+        attested=identity_attested, accepted=accepted_identity_warnings, detail={
+            "status": "rejected", "ref_id": view.get("id"), "ref_number": view.get("ref_number")})
+    if refused is not None:
+        return refused
+    stored = blocked or fetch_store.try_store_fulltext(
         run_dir,
         view,
         resolve_result or {},
@@ -923,6 +984,8 @@ def ingest_task_answer(
             "file_format": "txt",
         },
         identity_attested=identity_attested,
+        source_metadata=source_metadata,
+        accepted_identity_warnings=warned,
     )
     if stored.get("status") != "stored":
         status = str(stored.get("status") or "rejected")
@@ -933,7 +996,7 @@ def ingest_task_answer(
                 else "insufficient_identity" if status == "identity_inconclusive"
                 else "unreadable"
             ),
-            "reason": str(stored.get("reason") or status),
+            "reason": str(stored.get("reason") or "") or status,
         }
         for key in ("reason_code", "document_relation"):
             if key in stored:
@@ -1285,26 +1348,21 @@ def _automatic_entry(
     )
 
 
-def _ingest_automatic(
-    run_dir: str,
+def _automatic_match(
+    parsed: dict,
     path: Path,
-    root: Path,
     references: dict[str, dict],
     resolved: dict[str, dict],
-) -> dict:
-    parsed = _automatic_read(path)
-    if parsed.get("outcome") != "ok":
-        return parsed
-
+) -> tuple[tuple[float, str, dict, dict] | None, dict | None]:
+    """Which reference an unlisted file belongs to, or why none. Writes nothing."""
     candidates: list[tuple[float, str, dict, dict]] = []
     failures: list[str] = []
+    supplied = user_sources.UserText(parsed["text"], parsed.get("identity"))
     for ref_id in sorted(references):
         ref = references[ref_id]
         resolve_result = resolved.get(ref_id) or {}
         view = _reference_view(ref, resolve_result)
-        signal, score, failure = user_sources.corroborate_user(
-            view, parsed["text"], parsed.get("identity")
-        )
+        signal, score, failure = supplied.corroborate(view)
         if failure is None:
             candidates.append((score, signal or "tokens", ref, resolve_result))
         else:
@@ -1317,27 +1375,64 @@ def _ingest_automatic(
             if failures and len(set(failures)) == 1
             else "needs_manual_confirmation"
         )
-        return _mark_not_found(
-            _scored_result(failure, path, None, score=0.0), path
-        )
+        return None, _scored_result(failure, path, None, score=0.0)
     top_score = candidates[0][0]
     tied = [item for item in candidates if item[0] == top_score]
     if len(tied) > 1:
-        return _mark_not_found(
-            _scored_result(
-                "needs_manual_confirmation", path, None,
-                reason="top_score_tie", score=top_score,
-            ),
-            path,
+        return None, _scored_result(
+            "needs_manual_confirmation", path, None,
+            reason="top_score_tie", score=top_score,
         )
     score, signal, ref, resolve_result = candidates[0]
     if score < sources.AUTO_THRESHOLD:
-        return _mark_not_found(
-            _scored_result(
-                "needs_manual_confirmation", path, ref, signal=signal, score=score
-            ),
-            path,
+        return None, _scored_result(
+            "needs_manual_confirmation", path, ref, signal=signal, score=score
         )
+    return candidates[0], None
+
+
+def _manifest_matches(
+    entry: _ManifestEntry,
+    references: dict[str, dict],
+    resolved: dict[str, dict],
+) -> list[tuple[dict, dict]]:
+    """The references an index row names; only exactly one takes the file."""
+    matches = []
+    for ref_id in sorted(references):
+        ref = references[ref_id]
+        values = _reference_identity_values(ref, resolved.get(ref_id))
+        if entry.value in values.get(entry.scheme, set()):
+            matches.append((ref, resolved.get(ref_id) or {}))
+    return matches
+
+
+def _unlisted_files(
+    directory: str, allowed_extensions: set[str], mentioned: set[str],
+) -> list[Path]:
+    """The files of the folder that are matched by their content."""
+    root = Path(directory).resolve()
+    return [
+        path for path in _discover_supported(directory, allowed_extensions)
+        if _relative_key(path.resolve().relative_to(root).as_posix()) not in mentioned
+        and not path.name.casefold().startswith(_NOT_FOUND_PREFIX.casefold())
+    ]
+
+
+def _ingest_automatic(
+    run_dir: str,
+    path: Path,
+    root: Path,
+    references: dict[str, dict],
+    resolved: dict[str, dict],
+) -> dict:
+    parsed = _automatic_read(path)
+    if parsed.get("outcome") != "ok":
+        return parsed
+
+    match, refusal = _automatic_match(parsed, path, references, resolved)
+    if refusal is not None:
+        return _mark_not_found(refusal, path)
+    score, signal, ref, resolve_result = match
     mapping = "deterministic" if signal in {"doi", "pmid"} else "model_corroborated"
     result = _ingest_entry(
         run_dir,
@@ -1375,12 +1470,7 @@ def ingest_directory(
     references = ref_by_id or {}
     resolved = resolve_map or {}
     for entry in entries:
-        matches = []
-        for ref_id in sorted(references):
-            ref = references[ref_id]
-            values = _reference_identity_values(ref, resolved.get(ref_id))
-            if entry.value in values.get(entry.scheme, set()):
-                matches.append((ref, resolved.get(ref_id) or {}))
+        matches = _manifest_matches(entry, references, resolved)
         if len(matches) != 1:
             outcome = "needs_manual_confirmation" if len(matches) > 1 else "insufficient_identity"
             results.append(
@@ -1397,11 +1487,6 @@ def ingest_directory(
         results.append(_ingest_entry(run_dir, ref, resolve_result, entry))
 
     root = Path(directory).resolve()
-    for path in _discover_supported(directory, allowed):
-        relative = path.resolve().relative_to(root).as_posix()
-        if _relative_key(relative) in mentioned:
-            continue
-        if path.name.casefold().startswith(_NOT_FOUND_PREFIX.casefold()):
-            continue
+    for path in _unlisted_files(directory, allowed, mentioned):
         results.append(_ingest_automatic(run_dir, path, root, references, resolved))
     return results

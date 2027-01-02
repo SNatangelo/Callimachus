@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from core.infra.db.http_status import beyond_http_range
+
 
 INSTITUTIONAL_SEARCH_PROVENANCE_DDL = """
 CREATE TABLE IF NOT EXISTS institutional_search_provenance (
@@ -76,6 +78,9 @@ def insert(conn, payload: dict[str, Any], *, created_at: str) -> None:
             raise ValueError("institutional search backend attempt is invalid")
         backend = _text("backend", attempt.get("backend"))
         attempt_outcome, transport_outcome, status = attempt.get("outcome"), attempt.get("transport_outcome"), attempt.get("http_status")
+        if transport_outcome != "network_error" and beyond_http_range(status):
+            # The table cannot hold the code: a refusal with no usable answer.
+            transport_outcome, status = "network_error", None
         status_is_http = type(status) is int and 100 <= status <= 599
         transport_is_valid = (
             (transport_outcome is None and status is None)

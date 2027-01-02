@@ -85,6 +85,7 @@ class TestProviderErrorTaxonomy(unittest.TestCase):
             calls.append(req.full_url)
             raise _http_error(req.full_url, 503)
 
+        http._shared_host_limiter()  # its own pauses must keep the real sleep
         with mock.patch.object(http, "open_request", fake_open), \
                 mock.patch.object(http.time, "sleep") as sleep:
             with self.assertRaises(urllib.error.HTTPError) as caught:

@@ -17,6 +17,7 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+from ..word_lists import record_list
 
 NAME = "cvf"
 MANIFEST = {
@@ -25,11 +26,7 @@ MANIFEST = {
 }
 API_BASE = "https://openaccess.thecvf.com"
 
-_VENUE_SPECS = (
-    {"name": "CVPR", "doi_prefixes": ("10.1109/cvpr.",), "markers": ("conference on computer vision and pattern recognition", " cvpr")},
-    {"name": "ICCV", "doi_prefixes": ("10.1109/iccv.",), "markers": ("international conference on computer vision", " iccv")},
-    {"name": "WACV", "doi_prefixes": ("10.1109/wacv.",), "markers": ("winter conference on applications of computer vision", " wacv")},
-)
+_VENUE_SPECS = record_list("curated_records", "cvf_conferences", ("name", "doi_prefixes", "markers"))
 
 
 def _norm(text: object) -> str:
@@ -52,7 +49,7 @@ def _ref_year(ref: dict) -> int | None:
 
 
 def _first_author(ref: dict) -> str | None:
-    for key in ("ay_surname", "surname", "first_author_surname"):
+    for key in ("ay_surname", "surname", "first_author_surname", "first_author"):
         value = _norm(ref.get(key))
         if value:
             return value.split()[-1]

@@ -10,8 +10,7 @@ Provision the service outside an agent session. An agent with unrestricted
 `sudo` or root access, write access to the installed release or systemd unit,
 or credentials for the authority account can replace the trust boundary and
 cannot produce an audit-ready assurance. For agent invocation after setup, see
-the [agent guide](agent-guide.md); for the assurance model, see the
-[artifact-integrity overview](../architecture/artifact-integrity.md).
+the [agent guide](agent-guide.md).
 
 The examples target Linux with systemd, Unix sockets, `SO_PEERCRED`, and
 `/proc`. WSL2 is suitable only when systemd is enabled and every protected path
@@ -298,6 +297,42 @@ sudo -u callimachus-runner /bin/sh -c '
 ```
 
 Do not enrol a legacy or agent-writable content store.
+
+### Chrome Library saves for a protected profile
+
+Chrome may start its native host after the desktop window closes, with a different
+environment. Register the profile's writer explicitly through the immutable
+runner, using the same trusted UID, socket and state directory as the authority:
+
+```bash
+sudo -n -u callimachus-runner \
+  /usr/local/sbin/callimachus-runner \
+  --register-browser-library /var/lib/callimachus-runner
+```
+
+The absolute profile must contain the authority-enrolled runs in its `runs/`
+directory. This command provisions the private writer binding only; it does not
+install an extension or change Chrome's native-host manifest. Register Chrome's
+native connection for that same profile through Callimachus's extension setup.
+Source launchers retain the selected profile explicitly. A packaged native host
+uses the standard per-user profile and requires an administrator-owned immutable
+source runner for protected saves; configure the authority's run and store roots
+for that profile before using it. Cross-UID spool access and privilege elevation
+are not provided by the browser integration.
+
+Only the authorized Callimachus extension origins can submit the two Library-save
+operations. The native host launches the registered official writer without the
+desktop interface. Import and catalogue updates use the existing integrity
+transitions, and success follows their commits. A missing registration, stale
+standalone registration, unavailable authority or mismatched store stops the
+write; it never falls back to an unsigned save. Interrupted captures and their
+review history remain available for retry after normal authority recovery.
+
+The native host cannot authenticate who starts it: the extension origin reaches it
+as a command-line string, which is a limitation of Chrome. The origin check
+therefore does not stop a program that already runs under the same account from
+starting the host and submitting the same Library saves, so control what can run
+under that account.
 
 ## Fail-closed acceptance checks
 

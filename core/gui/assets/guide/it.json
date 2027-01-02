@@ -8,19 +8,19 @@
       "steps": [
         [
           "Scegli il manoscritto",
-          "Nella schermata Analisi scegli un file oppure trascinalo nel riquadro. Controlla il nome prima di partire: la Libreria delle fonti e il manoscritto da analizzare sono due cose diverse."
+          "Nella pagina Nuova analisi, sezione Manoscritto, trascina il file nel riquadro (.docx, .tex, .pdf, .md, .txt) oppure premi Scegli file. Controlla il nome prima di partire: la Libreria delle fonti e il manoscritto da analizzare sono due cose diverse."
         ],
         [
-          "Prepara i Jury",
-          "Apri Jury 1 e Jury 2, configura i provider che vuoi usare e seleziona i modelli. Le credenziali sono condivise per provider; le assegnazioni dei due Jury restano indipendenti."
+          "Scegli i modelli",
+          "Nella sezione Modelli scegli i modelli di Jury 1, Jury 2 e Sintesi AI: ognuno apre il selettore dei modelli. Le credenziali sono condivise per provider; le assegnazioni dei Jury restano indipendenti."
         ],
         [
-          "Rivedi le Opzioni",
-          "Controlla la modalità e le scelte di revisione manuale e recupero. Qui trovi anche la severità di Jury 2. Se il recupero richiede un accesso istituzionale, prepara la sessione prevista."
+          "Rivedi le Opzioni avanzate",
+          "Apri Opzioni avanzate: Modalità, Verifica (severità di Jury 2), Revisioni manuali e Fetch assistito e OCR. Premi Applica per confermare. Se il recupero richiede un accesso istituzionale, prepara la sessione prevista."
         ],
         [
           "Avvia e segui le fasi",
-          "Avvia l’analisi e leggi l’attività in corso. Callimachus può fermarsi per chiedere di distinguere riferimenti, fornire un testo o controllare l’identità di un documento."
+          "Premi Avvia analisi, attivo solo dopo aver scelto un file, e leggi l’attività in corso. Callimachus può fermarsi per chiedere di distinguere riferimenti, fornire un testo o controllare l’identità di un documento."
         ],
         [
           "Apri e leggi il report",
@@ -36,12 +36,12 @@
         ],
         [
           "Posso fermarmi e tornare più tardi?",
-          "Le azioni disponibili dipendono dallo stato della run. Leggi l’avviso prima di interrompere e usa la Cronologia per ritrovare il lavoro; Riprendi è disponibile quando quello stato lo consente."
+          "Le azioni disponibili dipendono dallo stato della run. Leggi l’avviso prima di interrompere e usa la Cronologia, oppure Riprendi ultima nella pagina Nuova analisi, per ritrovare il lavoro; Riprendi è disponibile quando quello stato lo consente."
         ]
       ],
       "example": [
-        "Prima di premere Avvia",
-        "Manoscritto: revisione-letteratura.docx. Jury 1: modelli selezionati. Jury 2: modelli selezionati. Opzioni: revisioni manuali ammesse. Il nome del file e le selezioni devono corrispondere al lavoro che vuoi iniziare."
+        "Prima di premere Avvia analisi",
+        "Manoscritto: revisione-letteratura.docx. Jury 1: modelli selezionati. Jury 2: modelli selezionati. Opzioni avanzate: Revisioni manuali attive. Il nome del file e le selezioni devono corrispondere al lavoro che vuoi iniziare."
       ],
       "links": [
         "models",
@@ -65,7 +65,7 @@
         ],
         [
           "Recupero · ottenere il contenuto",
-          "L’app cerca i testi disponibili. Quando serve, il Fetch assistito ti permette di fornire il documento o un abstract. Le scansioni possono richiedere l’OCR; i materiali acquisiti devono ancora superare i controlli."
+          "L’app cerca i testi disponibili. Quando il recupero automatico termina e restano fonti da fornire, si apre Fetch assistito per fornire il documento o un abstract. Le scansioni possono richiedere l’OCR; i materiali acquisiti devono ancora superare i controlli."
         ],
         [
           "Verifica · confrontare affermazioni ed evidenze",
@@ -97,38 +97,38 @@
       "id": "models",
       "category": "Prima di iniziare · Modelli e Jury",
       "title": "Scegli i modelli per la verifica",
-      "lead": "I due Jury possono usare modelli diversi. Le scelte dei modelli sono indipendenti; le credenziali dello stesso provider sono condivise.",
+      "lead": "I Jury possono usare modelli diversi, e la Sintesi AI ha il proprio modello. Le scelte dei modelli sono indipendenti; le credenziali dello stesso provider sono condivise.",
       "steps": [
         [
-          "Apri il selettore del Jury",
-          "Dalla schermata Analisi apri Jury 1 o Jury 2. Il titolo del selettore indica quale gruppo stai modificando."
+          "Apri il selettore dei modelli",
+          "Dalla sezione Modelli della pagina Nuova analisi apri Jury 1, Jury 2 o Sintesi AI. Il selettore «Modelli dell’analisi» mostra una scheda per ruolo; quella attiva indica il gruppo che stai modificando."
         ],
         [
           "Configura il provider",
-          "Seleziona il servizio e inserisci le credenziali o l’endpoint richiesti. Per gli strumenti CLI usa l’accesso previsto dallo strumento. Il pulsante di controllo serve a verificare la configurazione disponibile."
+          "Scegli il provider nella colonna a sinistra: il pallino indica se è pronto o da configurare, e «Altri provider» è in fondo. Nella sua pagina inserisci le credenziali o l’endpoint richiesti; per gli strumenti CLI usa l’accesso previsto dallo strumento. «Rileva modelli» carica il catalogo e «Prova» controlla la configurazione. In una finestra stretta compare prima l’elenco dei provider, poi la pagina del provider con ← per tornare."
         ],
         [
           "Seleziona i modelli",
-          "Spunta i modelli che vuoi usare per quel Jury. Il conteggio nella navigazione aiuta a ritrovare le selezioni, anche quando provengono da provider diversi."
+          "Nell’elenco dei modelli del ruolo attivo spunta quelli da usare; «Filtra modelli» aiuta a cercarli. Le schede dei ruoli e il conteggio accanto a ogni provider riassumono le selezioni, anche da provider diversi; il passaggio del mouse su una scheda ne elenca tutti i modelli."
         ],
         [
-          "Controlla il secondo Jury e le Opzioni",
-          "Chiudi il selettore e rivedi l’altro Jury. La severità di Jury 2 si modifica nelle Opzioni della schermata Analisi."
+          "Controlla gli altri ruoli e le opzioni avanzate",
+          "Passa alle altre schede per rivedere gli altri ruoli, poi premi «Salva e chiudi». La severità di Jury 2 si modifica in Opzioni avanzate, gruppo Verifica, nella pagina Nuova analisi."
         ]
       ],
-      "notice": "Salvare una chiave non seleziona automaticamente un modello. Controlla entrambi i Jury prima di avviare.",
+      "notice": "Salvare una chiave non seleziona automaticamente un modello: una scheda con l’avviso «Nessun modello scelto» è ancora vuota. Controlla entrambi i Jury prima di avviare.",
       "faq": [
         [
           "Se cambio provider perdo le altre selezioni?",
-          "I modelli già selezionati negli altri provider restano nel Jury. I conteggi aiutano a controllare l’intero gruppo, non solo la pagina che stai guardando."
+          "I modelli già selezionati negli altri provider restano nel ruolo. Il conteggio accanto a ogni provider e le schede dei ruoli aiutano a controllare l’intero gruppo, non solo la pagina che stai guardando."
         ],
         [
           "Perché il catalogo è vuoto?",
-          "Leggi prima lo stato del controllo: il catalogo può non essere stato richiesto, essere in caricamento oppure non essere disponibile con la configurazione corrente. Un elenco vuoto, da solo, non spiega il motivo."
+          "Leggi prima lo stato del provider: il catalogo può non essere stato richiesto (usa «Rileva modelli»), essere in caricamento oppure non essere disponibile con la configurazione corrente. Un elenco vuoto, da solo, non spiega il motivo."
         ],
         [
           "Dove cambio la severità di Jury 2?",
-          "Nelle Opzioni della schermata principale Analisi. Le impostazioni del provider e le scelte dei modelli rimangono nel selettore Jury."
+          "In Opzioni avanzate, gruppo Verifica, nella pagina Nuova analisi. Le impostazioni del provider e le scelte dei modelli rimangono nel selettore dei modelli."
         ]
       ],
       "links": [
@@ -156,7 +156,7 @@
         ],
         [
           "Conferma o lascia irrisolto",
-          "Conferma il collegamento sostenuto dai dati. Se non puoi stabilirlo, lascia la richiesta aperta oppure usa l’azione prevista per proseguire senza una conferma: l’incertezza deve rimanere visibile."
+          "Conferma il collegamento sostenuto dai dati. Se titolo o DOI della fonte sono errati, usa «Correggi l’identità bibliografica» e inserisci solo ciò che puoi confermare. Se non puoi stabilirlo, scegli «Mantieni ambigua» (la fonte prosegue senza correzione e il report registra l’incertezza) oppure «Mantieni irrisolta»: l’incertezza deve rimanere visibile."
         ]
       ],
       "notice": "Il contenuto del documento non viene riscritto per farlo corrispondere a una fonte.",
@@ -187,12 +187,12 @@
       "lead": "Usa un documento che corrisponde alla fonte citata. La scelta tra Full text e Abstract descrive il contenuto che stai fornendo.",
       "steps": [
         [
-          "Seleziona la fonte",
-          "Scegli il riferimento nella lista. Confronta titolo, autori, anno e i dettagli registrati: il documento deve corrispondere all’opera citata."
+          "Parti dal riepilogo e scegli la fonte",
+          "Quando il recupero automatico termina, Fetch assistito si apre da solo se restano fonti da fornire. Il riepilogo conta le fonti senza testo, con solo abstract e con full text e si filtra per Tutte le fonti, Nessun testo, Solo abstract o Full text. Una fonte senza testo mostra «Accesso bloccato» e «Testo da fornire». Seleziona la fonte e confronta titolo, autori, anno e dettagli registrati: il documento deve corrispondere all’opera citata. I titoli lunghi finiscono con «…» e il passaggio del mouse mostra quello completo."
         ],
         [
           "Apri o acquisisci il documento",
-          "Usa il browser di sistema oppure Chrome assistito. In Chrome assistito l’acquisizione si effettua dalla sua barra con Cattura PDF o HTML. Puoi anche scegliere direttamente un file locale."
+          "Usa «Apri nel browser» oppure «Apri in Chrome». In Chrome, quando la fonte si apre, clicca sull’icona Callimachus in alto a destra per acquisirla; poi controlla file, URL, SHA-256 e bibliografia in Fetch assistito. Puoi anche scegliere o trascinare direttamente un file locale."
         ],
         [
           "Indica che cosa stai fornendo",
@@ -200,11 +200,11 @@
         ],
         [
           "Leggi il testo e lo stato",
-          "Apri Anteprima. Il pulsante Full text o Abstract a destra del titolo apre il testo estratto in una finestra di lettura. Se il titolo è abbreviato, il passaggio del mouse mostra quello completo."
+          "Apri Anteprima oppure «Vedi testo estratto»: il testo si apre in una finestra di lettura ridimensionabile, con A− e A+ per la dimensione e «Copia testo». Se non esiste un testo estratto, la finestra lo indica."
         ],
         [
           "Attendi, scarta oppure continua",
-          "Attendi gli eventuali controlli o l’OCR. Scarta annulla la fonte appena fornita; è inattivo finché non ne hai fornita una. Quando continui saltando i recuperi rimasti, quei testi restano non disponibili per la verifica."
+          "Attendi gli eventuali controlli o l’OCR. «Scarta» annulla la fonte appena fornita; compare solo quando ne hai fornita una, accanto a «Sostituisci». «Continua / salta i rimanenti» salta tutte le fonti ancora da fornire: quelle senza testo restano non verificate, quelle con solo abstract vengono verificate sul solo abstract."
         ]
       ],
       "notice": "Un documento acquisito viene controllato prima di essere usato nella verifica.",
@@ -216,11 +216,11 @@
         ],
         [
           "Posso fornire solo l’abstract?",
-          "Sì, scegli Abstract quando stai fornendo quel tipo di contenuto. Il suo limite rimane registrato; non viene trasformato in testo completo."
+          "Sì, scegli Abstract quando stai fornendo quel tipo di contenuto. Il suo limite rimane registrato: la fonte viene verificata sul solo abstract e non viene trasformata in testo completo."
         ],
         [
           "Non riesco a recuperare la fonte: posso continuare?",
-          "Usa l’azione prevista per continuare saltando i recuperi rimasti e leggi la conferma. I testi mancanti restano non disponibili; l’app non inventa il contenuto della fonte."
+          "Usa «Continua / salta i rimanenti» e leggi la conferma. I testi mancanti restano non disponibili e le fonti senza testo risultano non verificate; l’app non inventa il contenuto della fonte."
         ]
       ],
       "links": [
@@ -237,7 +237,7 @@
       "steps": [
         [
           "Fornisci il documento della fonte",
-          "Nel Fetch assistito seleziona il riferimento corretto e scegli il PDF. Controlla prima titolo, autori e contenuto: una scansione leggibile dell’opera sbagliata resta la fonte sbagliata."
+          "In Fetch assistito seleziona il riferimento corretto e scegli il PDF. Controlla prima titolo, autori e contenuto: una scansione leggibile dell’opera sbagliata resta la fonte sbagliata."
         ],
         [
           "Leggi lo stato del PDF",
@@ -249,7 +249,7 @@
         ],
         [
           "Controlla il testo estratto",
-          "Apri l’Anteprima e premi Full text per leggere il testo in una finestra più ampia. Cerca errori evidenti in parole, numeri, simboli e ordine dei paragrafi."
+          "Apri l’Anteprima e usa «Vedi testo estratto» per leggere il testo in una finestra più ampia, con A− e A+ per la dimensione e «Copia testo». Cerca errori evidenti in parole, numeri, simboli e ordine dei paragrafi."
         ],
         [
           "Risolvi le richieste rimaste",
@@ -289,11 +289,11 @@
       "steps": [
         [
           "Parti dal quadro generale",
-          "Controlla il manoscritto e lo stato della run. Il riepilogo serve a orientarti: “Verifica completata” descrive la conclusione del processo, non un’approvazione di tutte le citazioni."
+          "Controlla il manoscritto e lo stato della run. Nella pagina Completata la barra degli esiti, con la legenda, riassume l’intera analisi: «Verifica completata» descrive la conclusione del processo, non un’approvazione di tutte le citazioni."
         ],
         [
           "Leggi l’affermazione e l’evidenza insieme",
-          "Per ogni valutazione confronta la frase del manoscritto con il passaggio disponibile della fonte e con la motivazione registrata. Un testo sullo stesso argomento può non sostenere quella specifica affermazione."
+          "Per ogni valutazione confronta la frase del manoscritto con il passaggio disponibile della fonte e con la motivazione registrata, che trovi aprendo «Motivazione e prova». Un testo sullo stesso argomento può non sostenere quella specifica affermazione."
         ],
         [
           "Filtra gli elementi da rivedere",
@@ -301,11 +301,11 @@
         ],
         [
           "Controlla copertura e provenienza",
-          "Prima di concludere, verifica se erano disponibili il full text, un abstract oppure nessun testo, e quale documento è stato effettivamente usato."
+          "Prima di concludere, verifica se erano disponibili il full text, un abstract oppure nessun testo, e quale documento è stato effettivamente usato. Una fonte «Non verificata» è indicata con una frase semplice, senza dettaglio dell’evidenza."
         ],
         [
           "Conserva o condividi il report",
-          "Puoi ritrovare il report dalla Cronologia ed esportarne una copia. L’esportazione del report non include i testi completi delle fonti."
+          "Dalla pagina Completata usa «Apri report» o «Esporta report»; ritrovi la run anche nella Cronologia, con i Report conservati. L’esportazione del report non include i testi completi delle fonti."
         ]
       ],
       "notice": "“Verifica completata” non significa che tutte le citazioni siano supportate.",
@@ -367,7 +367,7 @@
         ],
         [
           "Controlla il tipo di testo",
-          "Full text indica un testo completo disponibile. Abstract indica una disponibilità limitata al riassunto o al materiale di quel livello. Nessun testo segnala che manca contenuto utilizzabile per quella fonte."
+          "Nella colonna Testo, «Testo completo» indica un testo completo disponibile. «Solo abstract» indica una disponibilità limitata al riassunto o al materiale di quel livello. «Nessun testo» segnala che manca contenuto utilizzabile per quella fonte; «Da fornire» una fonte che attende un tuo intervento."
         ],
         [
           "Leggi i limiti dell’esito",
@@ -397,8 +397,8 @@
           "Nessun contenuto utilizzabile disponibile per la fonte."
         ],
         [
-          "In coda / OCR",
-          "Attività ancora da completare; non equivale a testo ammesso."
+          "In coda / Da fornire / OCR",
+          "Attività ancora da completare, o testo che devi fornire tu; non equivale a testo ammesso."
         ]
       ],
       "example": [
@@ -424,11 +424,11 @@
       "steps": [
         [
           "Apri la Cronologia",
-          "Seleziona l’analisi da riprendere. I suoi dettagli vengono caricati quando li richiedi."
+          "Trova la riga dell’analisi da riprendere: lo stato indica «In corso», «In pausa a» una fase, «Interrotta · report parziale» o «Completata». Espandi la riga per vedere i dettagli, caricati quando li richiedi."
         ],
         [
           "Controlla il punto raggiunto",
-          "Leggi la fase e lo stato prima di scegliere l’azione. Una verifica completata può contenere esiti diversi."
+          "Nei dettagli, Avanzamento mostra ogni fase come Fatto, In pausa, In corso o Da fare; Verdetti e Fonti riassumono i risultati. Una verifica completata può contenere esiti diversi."
         ],
         [
           "Usa Riprendi",
@@ -436,7 +436,7 @@
         ],
         [
           "Distingui ripresa e nuova analisi",
-          "Prima di iniziare un altro lavoro controlla il manoscritto selezionato. Usa la Cronologia per tornare alla run precedente e leggi quali azioni sono disponibili per il suo stato."
+          "Prima di iniziare un altro lavoro controlla il manoscritto selezionato. Usa la Cronologia per tornare alla run precedente; nei suoi dettagli trovi anche i collegamenti Fonti, Report conservati e Apri cartella della run."
         ]
       ],
       "notice": "La ripresa riguarda la run selezionata: controlla il nome del manoscritto.",
@@ -447,8 +447,8 @@
           "Non necessariamente. Le azioni dipendono dallo stato e dai dati disponibili per la run selezionata. Una run terminata può offrire azioni sul report anziché la ripresa."
         ],
         [
-          "Riprendi ultimo e la riga che ho selezionato sono la stessa cosa?",
-          "Riprendi ultimo riguarda la run individuata come più recente; l’azione nella Cronologia riguarda la run che hai selezionato. Controlla sempre il nome del manoscritto."
+          "Riprendi ultima e la riga che ho selezionato sono la stessa cosa?",
+          "Riprendi ultima, nella pagina Nuova analisi, riguarda la run individuata come più recente; l’azione nella Cronologia riguarda la run che hai selezionato. Controlla sempre il nome del manoscritto."
         ]
       ],
       "links": [
@@ -465,7 +465,7 @@
       "steps": [
         [
           "Cerca una fonte",
-          "Usa la ricerca e il filtro di disponibilità per trovare il documento. Titolo, autore e anno aiutano a distinguere record simili."
+          "Usa la ricerca («Cerca titolo, autore, DOI…») e il filtro «Mostra:» per trovare il documento. Titolo, autore e anno aiutano a distinguere record simili; titoli, autori e DOI lunghi finiscono con «…» e il passaggio del mouse li mostra per intero. Apri una riga per vedere DOI, Rivista, Aggiunto, Testo, Originale e Provenienza."
         ],
         [
           "Importa paper",
@@ -473,11 +473,11 @@
         ],
         [
           "Controlla le revisioni pendenti",
-          "Se il pulsante Revisioni pendenti segnala elementi da rivedere, aprili e confronta le informazioni disponibili prima di confermare l’identità."
+          "Quando alcuni paper importati attendono revisione compare un avviso con «Rivedi ora →». In «Rivedi i paper importati» i documenti sono divisi in «Pronti da salvare», «Da controllare» e «Non leggibili»: usa «Rivedi» su una riga, scegli uno dei DOI trovati nel documento oppure inserisci un identificatore e «Recupera metadati», poi «Conferma identità». Alla fine premi «Salva N paper»."
         ],
         [
-          "Usa con attenzione le azioni di pulizia",
-          "Seleziona le voci a cui applicare un’azione e leggi la conferma. Svuota cache è un comando di pulizia distinto dalla consultazione delle fonti."
+          "Elimina con attenzione",
+          "Dal menu ⋯ di una riga puoi aprire l’Originale o il Testo parsato e copiarne il percorso ed eseguire «Elimina…». Per più voci selezionale e usa «Elimina selezione…». Leggi sempre la conferma: l’eliminazione è distinta dalla consultazione delle fonti."
         ]
       ],
       "notice": "Un documento presente nella Libreria non garantisce che sia quello citato in un nuovo manoscritto: conta il collegamento verificato per quella run.",
@@ -505,7 +505,7 @@
       "steps": [
         [
           "Controlla la fase",
-          "La barra delle fasi indica dove si trova l’analisi. La riga della fonte mostra l’attività in corso."
+          "Le pagine delle fasi mostrano un’unica barra di avanzamento per l’intera analisi, con la fase e il conteggio (per esempio «Recupero · 2 di 3 fonti»). La riga della fonte mostra l’attività in corso."
         ],
         [
           "Leggi la richiesta",
@@ -537,7 +537,7 @@
         ],
         [
           "Il testo è troppo piccolo o il tema non è leggibile",
-          "Apri Impostazioni → Generali → Personalizzazione. Regola la dimensione o usa Ripristina e verifica il tema scelto."
+          "Apri Impostazioni e scegli la scheda Personalizzazione. Regola la dimensione o usa Ripristina e verifica il tema scelto; se compare la barra «modifiche non salvate», premi Salva."
         ],
         [
           "Quali informazioni sono utili per descrivere un problema?",
@@ -558,15 +558,15 @@
       "steps": [
         [
           "Individua il campo corretto",
-          "Apri Impostazioni e cerca il nome del servizio, della chiave o del controllo. La ricerca considera nomi e descrizioni, non il contenuto delle credenziali. Scegli un risultato per raggiungere il campo; per le chiavi dei modelli si apre il relativo provider nel selettore Jury."
+          "Apri Impostazioni e usa la ricerca in alto a destra per cercare il nome del servizio, della chiave o del controllo. La ricerca considera nomi e descrizioni, non il contenuto delle credenziali. Scegli un risultato: la scheda cambia (Generali, Servizi bibliografici, Acquisizione, Personalizzazione) e la riga viene evidenziata; per le chiavi dei modelli si apre il relativo provider nel selettore dei modelli."
         ],
         [
           "Controlla il valore completo",
-          "Se devi sostituire una chiave, inserisci il valore completo nel campo. Evita spazi aggiuntivi e controlla che la credenziale appartenga proprio al servizio scelto."
+          "Se devi sostituire una chiave, inserisci il valore completo nel campo. Evita spazi aggiuntivi e controlla che la credenziale appartenga proprio al servizio scelto. Se la riga mostra «Gestita fuori dall’app», il valore arriva dall’ambiente ed è in sola lettura."
         ],
         [
           "Usa il controllo del servizio",
-          "Leggi il risultato del controllo dopo la modifica. Un vecchio messaggio positivo non conferma una chiave che è stata cambiata successivamente."
+          "Una chiave vuota offre «Ottieni una chiave» con il link ↗ al portale; una compilata offre «Verifica» e ↗. L’esito appare come «Verificata» oppure «Non valida» (con «Riprova»). Un vecchio esito positivo non conferma una chiave che è stata cambiata successivamente."
         ],
         [
           "Segui il messaggio specifico",
@@ -585,7 +585,11 @@
         ],
         [
           "Il collegamento richiede l’accesso al sito",
-          "I portali per creare o gestire token possono richiedere l’accesso all’account del servizio. Le credenziali del sito non vanno incollate nel campo destinato al token."
+          "I portali per creare o gestire token (link ↗, «Apri <sito> nel browser») possono richiedere l’accesso all’account del servizio. Le credenziali del sito non vanno incollate nel campo destinato al token."
+        ],
+        [
+          "Perché l’app chiede conferma per una rete privata o un proxy?",
+          "L’app chiede conferma prima di contattare indirizzi su una rete privata o un proxy locale. In Impostazioni, scheda Acquisizione, «Reti private e proxy» → «Gestisci» mostra e revoca i permessi salvati."
         ]
       ],
       "links": [
@@ -610,7 +614,7 @@
         ],
         [
           "Sessioni e configurazione",
-          "Le impostazioni includono credenziali e preferenze. Se esporti le impostazioni puoi proteggerle con una password."
+          "Le impostazioni includono credenziali e preferenze. In Impostazioni › Impostazioni salvate › Esporta puoi proteggere il file con una password oppure scegliere esplicitamente di esportarlo in chiaro."
         ]
       ],
       "notice": "Se perdi la password di un’esportazione cifrata, il file non è recuperabile.",
@@ -626,7 +630,7 @@
         ],
         [
           "Perché esiste una pulizia della cache del browser?",
-          "Il browser può conservare dati della navigazione e sessioni. Le opzioni di pulizia si trovano nelle impostazioni di acquisizione; verifica la scelta adatta alla sessione che stai usando."
+          "Il browser può conservare dati della navigazione e sessioni. Le opzioni di pulizia si trovano nella scheda Acquisizione delle Impostazioni; verifica la scelta adatta alla sessione che stai usando."
         ]
       ],
       "links": [
@@ -662,7 +666,7 @@
         ],
         [
           "Dove trovo gli errori dell’esecuzione?",
-          "La console opzionale si abilita dalle impostazioni Generali. Leggi il messaggio insieme alla fase e all’azione che lo ha prodotto; evita di condividere credenziali nei log."
+          "La Console, in fondo alla barra laterale, si abilita dalle impostazioni Generali. Mostra l’output dell’analisi e un campo per i comandi (segnaposto «argomenti, es. --help», pulsante «Esegui»); lo stato appare come «In esecuzione…», «Terminato» o «Terminato con codice N», e «Esporta» salva l’output. Leggi il messaggio insieme alla fase e all’azione che lo ha prodotto; evita di condividere credenziali nei log."
         ]
       ],
       "links": [

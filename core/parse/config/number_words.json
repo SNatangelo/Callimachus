@@ -1,0 +1,143 @@
+{
+  "_comment": "Words beside a number of the text that tell whether it is a citation or something else: an interval, the item of a list, a rating scale, a power, the number of a figure.",
+
+  "_comment_interval_abbreviations": "'95% CI [11, 18]' is an interval. Capitals count.",
+  "interval_abbreviations": ["CI", "IQR"],
+  "_comment_interval_names": "The same, written out.",
+  "interval_names": ["confidence interval", "interquartile range"],
+
+  "_comment_statistic_abbreviations": "They state a comparison: a sentence with one of these is a result, not a line of a table. Capitals count.",
+  "statistic_abbreviations": ["HR", "OR", "RR", "CI", "P"],
+
+  "_comment_words_that_open_a_list": "'criteria were (1) age over 18, (2) ...': the numbers that follow count the items.",
+  "words_that_open_a_list": [
+    "were", "are", "was", "is", "include", "includes", "included", "including", "comprise", "comprises",
+    "comprised", "consist of", "consists of", "consisted of", "namely", "criteria", "as follows",
+    "the following", "defined as", "either"
+  ],
+
+  "_comment_extents_not_ratings": "'on a national scale' is the extent of a work, not a rating scale.",
+  "extents_not_ratings": [
+    "large", "larger", "largest", "national", "international", "global", "regional", "local", "small",
+    "smaller", "wide", "wider", "full", "grand", "time", "industrial", "commercial", "population"
+  ],
+  "_comment_names_of_rating_scales": "'measured [1-5] on a visual analogue scale'. After a general verb such as 'measured' only these name a rating scale.",
+  "names_of_rating_scales": [
+    "likert", "analog", "analogue", "visual", "numeric", "numerical", "rating", "ratings", "response",
+    "responses", "agreement", "point", "points"
+  ],
+  "_comment_rating_words": "'items [1-5] on a Likert scale': one of these must stand before the range.",
+  "rating_words": [
+    "rated", "score", "scored", "scores", "range", "ranged", "ranging", "rating", "ratings", "grade",
+    "graded", "grading", "given", "answered", "measured", "assessed", "coded", "awarded", "responses",
+    "options", "items"
+  ],
+  "_comment_rating_words_before_any_scale": "Of the rating words, those after which any word may name the scale: 'rated [1-5] on a pain scale'.",
+  "rating_words_before_any_scale": [
+    "rated", "rating", "ratings", "score", "scored", "scoring", "scores", "grade", "graded", "grading",
+    "coded", "answered"
+  ],
+  "_comment_names_of_a_scale": "'a scale of [1-5]', 'scores from [1-5]'.",
+  "names_of_a_scale": ["scale", "scales", "score", "scores", "rating", "ratings"],
+  "_comment_verbs_that_award_points": "'Each item was awarded [1-3] points'.",
+  "verbs_that_award_points": ["awarded", "given", "scored", "assigned", "earned", "received"],
+  "_comment_participles_that_award_points": "After 'was' or 'were': 'Each domain was scored [1-3] points in the final tally'.",
+  "participles_that_award_points": ["scored", "awarded", "given", "assigned"],
+
+  "_comment_works_that_are_cited": "'Previous work [1-5] used a Likert scale', 'shown previously [1-5]': the numbers cite.",
+  "works_that_are_cited": [
+    "work", "works", "papers", "studies", "trials", "surveys", "questionnaires", "reviews", "reports",
+    "evidence", "literature", "authors", "investigators", "meta-analysis", "meta-analyses", "previously",
+    "prior", "earlier"
+  ],
+  "_comment_works_that_did_something": "Of these works, those that can be the subject of a verb: 'Several studies measured this [1-5]'.",
+  "works_that_did_something": [
+    "work", "works", "papers", "studies", "trials", "surveys", "reviews", "reports", "investigators"
+  ],
+  "_comment_not_a_verb_after_the_works": "After the works these do not open what they did: 'the trials were scored [1-5]', 'studies on pain'.",
+  "not_a_verb_after_the_works": [
+    "been", "being", "was", "were", "is", "are", "be", "of", "in", "on", "from", "by", "with", "for", "to",
+    "at", "about", "using", "and", "or"
+  ],
+  "_comment_prepositions_before_the_works": "'Participants in both surveys rated satisfaction [1-5]': the surveys are not the subject.",
+  "prepositions_before_the_works": [
+    "in", "of", "from", "by", "on", "among", "across", "between", "within", "with", "for", "to", "at",
+    "under", "over", "per"
+  ],
+  "_comment_verbs_that_rate_a_work": "'Two reviewers scored the trials [1-5]': the trials are rated, not cited.",
+  "verbs_that_rate_a_work": [
+    "rated", "scored", "graded", "coded", "ranked", "assessed", "appraised", "evaluated", "measured"
+  ],
+  "_comment_words_before_a_rated_work": "They stand between that verb and the works; a number in digits may too.",
+  "words_before_a_rated_work": [
+    "the", "these", "those", "all", "each", "every", "both", "two", "three", "four", "five", "six", "several"
+  ],
+
+  "_comment_functions_and_units": "A raised number after one of these, in small letters, is a power.",
+  "functions_and_units": [
+    "sin", "cos", "tan", "cot", "csc", "log", "ln", "exp",
+    "km", "cm", "mm", "nm", "um", "kg", "mg", "ml", "dl", "dm", "ms"
+  ],
+  "_comment_labels_before_a_number": "'p. 12', 'Fig. 3': the number is not a citation.",
+  "labels_before_a_number": [
+    "pp", "p", "vol", "nos", "no", "nr", "figs", "fig", "tbl", "table", "sections", "section", "sec", "eq",
+    "chap", "ch", "doi", "isbn"
+  ],
+  "_comment_imperial_units": "'900 ft²' is a power.",
+  "imperial_units": ["ft", "yd", "mi", "in"],
+  "_comment_units_before_a_power": "Units whose raised number is a power: 'cm²', 's⁻¹'. Capitals count.",
+  "units_before_a_power": [
+    "mm", "cm", "m", "km", "µm", "μm", "nm", "mL", "ml", "L", "dL", "dl",
+    "g", "mg", "kg", "µg", "μg", "s", "ms", "h", "Hz", "kHz", "MHz"
+  ],
+  "_comment_names_of_chi_squared": "'the χ² test', 'chi²': a raised 2 after one of these is the name of the test.",
+  "names_of_chi_squared": ["χ", "chi"],
+  "_comment_words_before_another_chi": "'tai chi²': there the number is a citation.",
+  "words_before_another_chi": ["tai"],
+  "_comment_amounts_per_length": "'kg/m' is no unit without a power: in 'kg/m²,²⁴' the first number is the square.",
+  "amounts_per_length": ["kg", "g", "mg", "µg", "μg", "cells"],
+  "_comment_beginnings_of_squared_values": "Beginnings of words. A sentence with 'mean squared error', 'variance' or 'power spectral density' gives its value in the square of the unit.",
+  "beginnings_of_squared_values": ["squar", "varian", "spectr", "σ"],
+  "_comment_labels_before_a_capital": "'phase I', 'vitamin D': the capital is a label and not a variable, so a raised number after it cites.",
+  "labels_before_a_capital": [
+    "phase", "stage", "grade", "type", "class", "vitamin", "hepatitis", "factor", "genotype", "subtype",
+    "serotype", "tier", "category"
+  ],
+  "_comment_words_before_a_variable": "'scales as T⁴', 'the factor of N⁵': the capital is a variable.",
+  "words_before_a_variable": [
+    "as", "to", "of", "with", "by", "in", "on", "is", "the", "than", "where", "at", "from", "for", "a", "an"
+  ],
+
+  "_comment_nouns_before_a_power_of_ten": "'a concentration of 10⁶'.",
+  "nouns_before_a_power_of_ten": [
+    "factor", "factors", "order", "orders", "magnitude", "power", "powers", "log", "exponent", "base",
+    "concentration", "concentrations", "titre", "titres", "titer", "titers", "load", "loads", "dilution",
+    "dilutions", "density", "densities", "count", "counts"
+  ],
+  "_comment_words_after_a_closed_phrase": "What may follow a citation that closes a phrase. Any other word is the thing counted ('10⁶ cells'), so the number is a power.",
+  "words_after_a_closed_phrase": [
+    "and", "or", "but", "nor", "which", "who", "that", "whereas", "while", "although", "though", "because",
+    "since", "if", "when", "where", "as", "than", "then", "so", "is", "was", "were", "are", "be", "been",
+    "has", "have", "had", "does", "do", "did", "can", "could", "may", "might", "will", "would", "should",
+    "in", "on", "at", "for", "with", "from", "by", "to", "after", "before", "during", "between", "among",
+    "not", "also", "however", "respectively", "versus", "showed", "shows", "found", "reported"
+  ],
+  "_comment_capitalised_words_not_labels": "'In 10⁵' opens a sentence; any other capitalised word before the ten is a label ('Table 10').",
+  "capitalised_words_not_labels": [
+    "At", "In", "Of", "With", "About", "From", "To", "For", "By", "The", "Over", "Under"
+  ],
+
+  "_comment_labels_before_a_number_in_brackets": "'equation (3)', 'Fig. (2)': a reference to a part of the paper, not a citation.",
+  "labels_before_a_number_in_brackets": [
+    "eq", "eqs", "eqn", "eqns", "equation", "equations", "formula", "formulae", "formulas", "expression",
+    "expressions", "fig", "figs", "figure", "figures", "table", "tables", "scheme", "step", "steps", "item",
+    "items", "section", "sect", "sec", "chapter", "chap", "appendix", "annex", "algorithm", "algorithms",
+    "lemma", "theorem", "corollary", "proposition", "definition", "remark", "exercise", "problem", "box",
+    "panel", "note", "notes"
+  ],
+  "_comment_functions_in_formulas": "Near one of these 'head[1]' is an index of a formula.",
+  "functions_in_formulas": [
+    "Concat", "Softmax", "sum", "max", "min", "argmax", "argmin", "mean", "avg", "prod", "norm", "ReLU",
+    "GELU", "LayerNorm"
+  ]
+}

@@ -22,9 +22,10 @@ class HostCooldownStoreError(RuntimeError):
 
 
 def _path(environ: dict[str, str] | None = None) -> str:
+    """Backoff database path; ``None`` selects ``os.environ``, a mapping, even empty, is used as given."""
     from core.fetch.storage import content_store
 
-    env = environ or os.environ
+    env = os.environ if environ is None else environ
     override = (env.get(content_store.ENV_STATE_DIR) or "").strip()
     if override:
         return os.path.join(os.path.abspath(override), "storage", FILENAME)
@@ -32,7 +33,8 @@ def _path(environ: dict[str, str] | None = None) -> str:
 
 
 def _cooldown_path(environ: dict[str, str] | None = None) -> str | None:
-    env = environ or os.environ
+    """Explicit cooldown database path; ``None`` selects ``os.environ``, a mapping, even empty, is used as given."""
+    env = os.environ if environ is None else environ
     configured = (env.get(ENV_HOST_COOLDOWN_DB) or "").strip()
     if not configured:
         return None

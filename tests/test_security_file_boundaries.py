@@ -53,19 +53,6 @@ def _load_library_files():
     return namespace["_files"]
 
 
-
-
-def _fake_git(root: Path, tracked: list[str]):
-    encoded = b"\0".join(path.encode("utf-8") for path in tracked) + b"\0"
-
-    def run(argv, **_kwargs):
-        if argv[1] == "rev-parse":
-            return SimpleNamespace(stdout=str(root))
-        return SimpleNamespace(stdout=encoded)
-
-    return run
-
-
 class LibraryImportBoundaryTests(unittest.TestCase):
     def test_folder_scan_skips_file_and_directory_links_but_explicit_files_work(self):
         discover = _load_library_files()
@@ -94,7 +81,9 @@ class LibraryImportBoundaryTests(unittest.TestCase):
             self.assertEqual(discover([str(file_link)]), [outside_file.resolve()])
 
     def test_inspect_never_hashes_or_copies_external_folder_links(self):
+        from functools import partial
         from unittest.mock import Mock
+        from core.app.library.importer import _emit_import_progress
         source_path=ROOT/"core/app/library/importer.py"
         tree=ast.parse(source_path.read_text(encoding="utf-8"))
         importer=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="LibraryImporter")
@@ -102,7 +91,8 @@ class LibraryImportBoundaryTests(unittest.TestCase):
         hash_file=Mock(side_effect=AssertionError("external file was hashed"))
         copy_file=Mock(side_effect=AssertionError("external file was copied"))
         scope={"Path":Path,"io_path":os.fspath,"_sha256":hash_file,
-               "shutil":SimpleNamespace(copyfile=copy_file),"_json_write":Mock()}
+               "shutil":SimpleNamespace(copyfile=copy_file),"_json_write":Mock(),
+               "partial":partial,"_emit_import_progress":_emit_import_progress}
         module=ast.Module(body=ast.parse("from __future__ import annotations").body+[method],type_ignores=[])
         exec(compile(module,str(source_path),"exec"),scope)
         with _temporary_workspace() as temporary:
@@ -116,8 +106,6 @@ class LibraryImportBoundaryTests(unittest.TestCase):
                 _session_dir=lambda _:base/"session",_session_path=lambda _:base/"review.json")
             self.assertEqual(scope["inspect"](instance,[str(folder)]),[])
             hash_file.assert_not_called();copy_file.assert_not_called()
-
-
 
 
 if __name__ == "__main__":

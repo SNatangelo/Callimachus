@@ -14,6 +14,8 @@ import platform
 import sys
 from typing import Any
 
+from core.shared.filesystem_paths import logical_path
+
 
 _LOADED_ENV_VALUES: dict[str, str] = {}
 
@@ -42,21 +44,35 @@ def user_data_root(*, source_root: str | os.PathLike[str] | None = None) -> Path
     if not is_frozen():
         return Path(source_root).resolve() if source_root is not None else resource_root()
 
+    return _per_user_data_dir()
+
+
+def private_work_root() -> Path:
+    """Return the per-user root for private scratch workspaces.
+
+    Unlike :func:`user_data_root`, source checkouts never resolve to the code
+    tree: the ``CALLIMACHUS_DATA_DIR`` override or the per-user data directory
+    is always used, so private workspaces are not created inside the code root
+    or a sealed copy of it.
+    """
+    return _per_user_data_dir()
+
+
+def _per_user_data_dir() -> Path:
     override = os.environ.get("CALLIMACHUS_DATA_DIR", "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        return logical_path(Path(override).expanduser())
 
     home = Path.home()
     system = platform.system()
     if system == "Windows":
-        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
-        base_path = Path(base).expanduser() if base else home / "AppData" / "Local"
+        from core.infra.platforms.paths.windows import default_base
     elif system == "Darwin":
-        base_path = home / "Library" / "Application Support"
+        from core.infra.platforms.paths.macos import default_base
     else:
-        base = os.environ.get("XDG_DATA_HOME", "").strip()
-        base_path = Path(base).expanduser() if base else home / ".local" / "share"
-    return (base_path / "Callimachus").resolve()
+        from core.infra.platforms.paths.linux import default_base
+    base_path = default_base(home)
+    return logical_path(base_path / "Callimachus")
 
 
 def ensure_user_data_root(*, source_root: str | os.PathLike[str] | None = None) -> Path:
@@ -140,6 +156,15 @@ def load_environment_file(path: str | os.PathLike[str]) -> None:
                 _LOADED_ENV_VALUES[key] = value
 
 
+def loaded_environment_names() -> frozenset[str]:
+    """Names this process copied into os.environ from the dotenv or the vault.
+
+    Provenance, not shape: any name loaded from those sources qualifies, so
+    consumers can keep them away from children whatever the name looks like.
+    """
+    return frozenset(_LOADED_ENV_VALUES)
+
+
 def process_environment_without_dotenv() -> dict[str, str]:
     """Exclude values injected from .env, retaining genuine process overrides."""
     values = dict(os.environ)
@@ -211,56 +236,33 @@ def record_startup_diagnostic(message: str) -> Path | None:
         return None
 
 
+def is_last_startup_diagnostic(message: str) -> bool:
+    """Tell whether the newest entry of the startup log already says this."""
+    entry = f" {message.rstrip()}\n".encode("utf-8")
+    try:
+        with (user_data_root() / "logs" / "startup.log").open("rb") as log:
+            log.seek(0, os.SEEK_END)
+            # Windows can store each line end as two bytes.
+            log.seek(max(0, log.tell() - len(entry) - entry.count(b"\n")))
+            return log.read().replace(b"\r\n", b"\n").endswith(entry)
+    except OSError:
+        return False
+
+
 def show_startup_error(message: str, *, title: str = "Callimachus") -> None:
     """Show a short actionable error without requiring Qt to have initialized."""
     record_startup_diagnostic(message)
     shown = False
     if platform.system() == "Windows":
-        try:
-            import ctypes
-
-            ctypes.windll.user32.MessageBoxW(None, message, title, 0x10 | 0x40000)
-            shown = True
-        except Exception:
-            pass
+        from core.infra.platforms.startup_notifications.windows import show_error
+        shown = show_error(message, title)
     elif platform.system() == "Darwin":
-        try:
-            import subprocess
-
-            safe_title = title.replace("\\", "\\\\").replace('"', '\\"')
-            safe_message = message.replace("\\", "\\\\").replace('"', '\\"')
-            result = subprocess.run(
-                ["osascript", "-e", f'display alert "{safe_title}" message "{safe_message}" as critical'],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                check=False,
-            )
-            shown = result.returncode == 0
-        except Exception:
-            pass
+        from core.infra.platforms.startup_notifications.macos import show_error
+        shown = show_error(message, title)
     else:
         import subprocess
-
-        for command in (
-            ["zenity", "--error", f"--title={title}", f"--text={message}"],
-            ["kdialog", "--error", message, "--title", title],
-        ):
-            try:
-                result = subprocess.run(
-                    command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                )
-                if result.returncode == 0:
-                    shown = True
-                    break
-            except (OSError, subprocess.SubprocessError):
-                continue
+        from core.infra.platforms.startup_notifications.linux import show_error
+        shown = show_error(message, title)
 
     if not shown:
         stream = getattr(sys, "stderr", None)

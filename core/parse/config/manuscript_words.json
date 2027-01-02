@@ -1,0 +1,127 @@
+{
+  "_comment": "Words of the running text of a paper, around its citations.",
+  "_comment_pandoc_crossref_prefixes": "Labels of pandoc-crossref and Quarto (\"@fig:x\"): not citation keys.",
+  "pandoc_crossref_prefixes": ["fig", "tbl", "eq", "sec", "lst", "thm"],
+  "_comment_ignored_words": "Common English and Italian words left out when two texts are compared.",
+  "ignored_words": [
+    "a", "an", "the", "of", "to", "in", "and", "or", "for", "with", "on", "at", "by", "from", "as", "is",
+    "are", "was", "were", "be", "been", "being", "this", "that", "these", "those", "it", "its", "their",
+    "his", "her", "our", "your", "we", "you", "they", "i", "not", "no", "than", "then", "which", "who",
+    "whom", "whose", "what", "when", "where", "how", "why", "all", "any", "both", "each", "few", "more",
+    "most", "other", "some", "such", "only", "own", "same", "so", "too", "very", "can", "will", "just",
+    "di", "e", "il", "la", "lo", "gli", "le", "un", "una", "dei", "del", "della", "che", "non", "per",
+    "con", "su", "tra", "fra", "come", "piu'", "meno", "dove", "quando", "perche'"
+  ],
+  "_comment_units_never_squared": "Units of a quantity that is not squared or cubed: a raised 3 after '600 mg' is a note where the paper cites by raised numbers. Lengths and 'ms' stay out (m², cm³, ms²).",
+  "units_never_squared": ["g", "mg", "kg", "µg", "μg", "L", "dL", "dl", "mL", "ml", "s", "h", "Hz", "kHz", "MHz"],
+  "_comment_abbreviations_inside_a_sentence": "Their full stop does not end a sentence.",
+  "abbreviations_inside_a_sentence": [
+    "al.", "approx.", "ca.", "cf.", "co.", "dr.", "e.g.", "ed.", "eds.", "eq.", "eqs.", "et al.", "etc.",
+    "fig.", "figs.", "i.e.", "inc.", "ltd.", "max.", "min.", "mr.", "mrs.", "ms.", "no.", "p.", "pp.",
+    "prof.", "ref.", "refs.", "sec.", "st.", "suppl.", "vol.", "vs."
+  ],
+  "_comment_reporting_participles": "'as shown by Smith (2019)'.",
+  "reporting_participles": [
+    "shown", "reported", "described", "proposed", "suggested", "found", "noted", "demonstrated",
+    "observed", "developed", "introduced", "argued", "defined", "cited", "discussed", "documented",
+    "established", "predicted", "explained", "identified", "claimed", "confirmed", "outlined",
+    "presented", "formulated", "derived", "coined", "termed", "called", "named", "written", "published",
+    "analysed", "analyzed", "examined", "studied", "refuted", "challenged", "criticised", "criticized",
+    "reviewed", "tested", "advanced", "supported"
+  ],
+  "_comment_verbs_after_a_citation": "'[5] Smith et al. reported ...': a sentence that opens with its citation. The cut forms ('demonstrat') are the same verbs broken at the end of a line.",
+  "verbs_after_a_citation": [
+    "report", "reported", "reports", "show", "showed", "shows", "find", "finds", "findings", "found",
+    "demonstrat", "demonstrated", "demonstrates", "describ", "described", "describes", "argu", "argued",
+    "argues", "propos", "proposed", "proposes", "observ", "observed", "observes"
+  ],
+  "_comment_plural_verbs_after_a_citation": "'[5] Smith et al. describe ...', '[5, 6] propose ...', '[5] introduced ...': the same, in the plural, and the verbs that with a capital may open an ordinary sentence ('[5] Compared with placebo, ...', '[5] Trained nurses ...'). Only in lower case, and never after one capitalised word: '[5] We propose ...' and '[5] Observe that ...' open a new sentence, and the citation closes the one before.",
+  "plural_verbs_after_a_citation": [
+    "describe", "demonstrate", "propose", "argue", "observe", "introduce", "introduces", "introduced",
+    "present", "presents", "presented", "develop", "develops", "developed", "use", "uses", "used",
+    "extend", "extends", "extended", "study", "studies", "studied", "investigate", "investigates",
+    "investigated", "compare", "compares", "compared", "evaluate", "evaluates", "evaluated", "train",
+    "trains", "trained", "apply", "applies", "applied", "provide", "provides", "provided", "suggest",
+    "suggests", "suggested", "achieve", "achieves", "achieved", "examine", "examines", "examined",
+    "analyse", "analyses", "analysed", "analyze", "analyzes", "analyzed", "explore", "explores",
+    "explored", "address", "addresses", "addressed", "combine", "combines", "combined", "adopt", "adopts",
+    "adopted", "employ", "employs", "employed", "improve", "improves", "improved", "identify",
+    "identifies", "identified", "establish", "establishes", "established", "estimate", "estimates",
+    "estimated", "conclude", "concludes", "concluded", "review", "reviews", "reviewed", "discuss",
+    "discusses", "discussed"
+  ],
+  "_comment_works_of_an_author": "'the model of Smith (2019)'.",
+  "works_of_an_author": [
+    "model", "models", "theory", "theories", "equation", "equations", "hypothesis", "framework",
+    "argument", "critique", "formulation", "approach", "paradox", "work", "book", "monograph", "paper",
+    "article", "essay", "treatise", "definition", "concept", "formalism"
+  ],
+  "_comment_words_between_authors": "They join the authors of a citation.",
+  "words_between_authors": ["and", "et", "al", "e", "y", "und"],
+  "_comment_participles_in_table_headers": "Adjectives that look like verbs: 'computed tomography', 'supervised baseline', 'distilled model'.",
+  "participles_in_table_headers": [
+    "adjusted", "unadjusted", "matched", "pooled", "observed", "expected", "predicted", "estimated",
+    "weighted", "censored", "treated", "randomised", "randomized", "combined", "selected", "hundred",
+    "based", "infrared", "computed", "supervised", "unsupervised", "blinded", "distilled", "pretrained",
+    "controlled", "stratified", "unblinded"
+  ],
+  "_comment_small_words_in_headings": "Lowercase words allowed inside a heading.",
+  "small_words_in_headings": [
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "vs", "with"
+  ],
+  "_comment_sentence_openers": "They open a sentence of the text, not a heading.",
+  "sentence_openers": [
+    "the", "this", "these", "those", "we", "in", "our", "it", "its", "a", "an", "there", "they",
+    "however", "moreover", "furthermore", "additionally", "overall", "thus", "therefore", "finally",
+    "both", "several", "some", "most", "other", "another", "for", "on", "at", "as", "when", "while",
+    "although", "if", "here", "such", "each"
+  ],
+  "_comment_sentence_openers_after_initials": "'approved in the U.S. The trial ...', 'deficient in vitamin D. Studies ...': the word after the initials opens a sentence and is not a surname. Capitals count.",
+  "sentence_openers_after_initials": [
+    "The", "This", "These", "Those", "That", "In", "On", "At", "As", "We", "Our", "Their", "It", "Its", "A",
+    "An", "However", "Studies", "Several", "Some", "Most", "Many", "Other", "Both", "All", "Each", "There",
+    "Here", "Thus", "Therefore", "Moreover", "Further", "Although", "While", "When", "If", "For", "With",
+    "Such", "Patients", "Recent", "Previous"
+  ],
+  "_comment_abbreviations_that_may_end_a_sentence": "Of the abbreviations inside a sentence, those that may also close one: '... for 30 min. The supernatant ...'.",
+  "abbreviations_that_may_end_a_sentence": ["etc.", "min.", "sec."],
+  "_comment_claim_continues_after": "A piece of sentence that opens so is not a claim by itself.",
+  "claim_continues_after": [
+    "and", "or", "but", "such as", "including", "especially", "particularly", "notably", "unlike",
+    "similar", "compared", "following", "as", "in"
+  ],
+  "_comment_relative_pronouns": "The same, for relative clauses.",
+  "relative_pronouns": ["which", "that", "who", "whose", "where"],
+  "_comment_line_continues_after": "A line that ends with one of these is cut off: the next one goes on.",
+  "line_continues_after": ["of", "and", "the", "in", "on", "for", "to", "a", "an", "with", "by", "from"],
+  "_comment_heading_cut_off_after": "With the small words of a heading: a heading never ends on one of these.",
+  "heading_cut_off_after": [
+    "between", "during", "after", "before", "than", "that", "which", "was", "were", "is", "are"
+  ],
+  "_comment_abbreviations_at_a_line_end": "Their full stop does not close an item of a list.",
+  "abbreviations_at_a_line_end": ["e.g", "i.e", "vs", "cf", "fig", "figs", "no", "approx", "ca", "dr", "mr", "mrs", "prof"],
+  "_comment_claim_verbs_after_a_break": "With the relative pronouns: a piece of sentence that opens so is not a claim by itself.",
+  "claim_verbs_after_a_break": ["is", "are", "was", "were"],
+  "_comment_verbs_of_a_sentence": "A cell with one of these is a sentence, not a table header.",
+  "verbs_of_a_sentence": [
+    "am", "is", "are", "was", "were", "be", "been", "being", "has", "have", "had", "do", "does", "did",
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must", "achieved", "achieves",
+    "increased", "increases", "decreased", "decreases", "improved", "improves", "reached", "reaches",
+    "reported", "reports", "scored", "scores", "showed", "shown", "shows", "yielded", "yields",
+    "outperformed", "outperforms", "exceeded", "exceeds", "rose", "rises", "fell", "falls"
+  ],
+  "_comment_verbs_of_a_sentence_after_an_auxiliary": "The base form of the same verbs.",
+  "verbs_of_a_sentence_after_an_auxiliary": [
+    "achieve", "increase", "decrease", "improve", "reach", "report", "score", "show", "yield",
+    "outperform", "exceed", "rise", "fall"
+  ],
+  "_comment_measures_in_table_headers": "'Method Score', 'Model Accuracy': the header of a table.",
+  "measures_in_table_headers": ["Score", "Accuracy", "Precision", "Recall", "F1", "BLEU", "ROUGE"],
+  "_comment_verbs_of_a_results_sentence": "Lowercase verbs of a sentence that reports results. 'scores' is left out on purpose, being a column header; 'reports' is in, a header naming reports being rarer than a sentence.",
+  "verbs_of_a_results_sentence": [
+    "is", "are", "was", "were", "has", "have", "had", "achieved", "improved", "reduced", "increased",
+    "decreased", "showed", "reached", "exceeded", "outperformed", "yielded", "achieves", "improves",
+    "reduces", "increases", "decreases", "shows", "reaches", "exceeds", "outperforms", "yields",
+    "reports", "obtains", "remains", "indicates", "demonstrates", "suggests", "performs"
+  ]
+}

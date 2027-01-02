@@ -40,7 +40,7 @@ def test_completed_jury_answer_hash_and_scheduler_control_are_fail_closed():
 def test_valid_jury2_completed_answer_is_accepted():
     repo = LLMRuntimeRepository(sqlite3.connect(":memory:"))
     repo.register_credential(credential_id="p:1", provider_id="p", credential_alias="p:1", credential_fingerprint="a" * 64, created_at="t")
-    answer = {"logical_request_id":"r:jury2:1","payload_fingerprint":"b" * 64,"decision":{"passages_fit_claim":True,"reason":"ok"}}
+    answer = {"logical_request_id":"r:jury2:1","payload_fingerprint":"b" * 64,"decision":{"passages":[{"id":"p1","fits_claim":True,"reason":"ok","provider_confidence":None}]}}
     payload = {"technical_result":"answer_received","http_status":200,"latency_ms":1.0,"retry_cause":None,"retry_after_seconds":None,"answer":answer,"answer_hash":answer_fingerprint(answer, version=FINGERPRINT_VERSION_V2)}
     assert repo.record_model_observation_status(source_run_id="run",source_event_id="event",logical_request_id="r:jury2:1",candidate_id=None,provider_id="p",model_id="m",credential_id="p:1",event_type="completed",payload=payload,created_at="t")[1]
 

@@ -1,0 +1,6 @@
+# Inputs of expected-store-pure-lock.txt: the pure-Python pins of the Store final venv
+# (rebuild-native.ps1 FinalInventory, CPython 3.13.15, Windows x64). They are compiled and
+# installed with --no-deps because their native dependencies are installed next, offline,
+# from the locally built wheels. Regenerate the lock (from the repository root) with the
+# command in its header.
+-r expected-store-pure-requirements.txt

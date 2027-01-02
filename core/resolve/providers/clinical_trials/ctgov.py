@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.error
+
+from ._ids import NoSuchTrial, find_ids as _find_ids
 
 REGISTRY = "ClinicalTrials.gov"
 _ID_RE = re.compile(r"\bNCT\d{8}\b", re.IGNORECASE)
@@ -15,18 +18,18 @@ _API = "https://clinicaltrials.gov/api/v2/studies/{}?fields=protocolSection"
 
 
 def find_ids(text: str) -> list[str]:
-    seen: list[str] = []
-    for match in _ID_RE.findall(text or ""):
-        norm = match.upper()
-        if norm not in seen:
-            seen.append(norm)
-    return seen
+    return _find_ids(text, _ID_RE)
 
 
 def fetch(trial_id: str) -> dict | None:
     from core.resolve import service as resolve_mod
 
-    status, body = resolve_mod._get(_API.format(trial_id), accept="application/json")
+    try:
+        status, body = resolve_mod._get(_API.format(trial_id), accept="application/json")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:  # "NCT number ... not found": an answer, not an outage
+            raise NoSuchTrial(trial_id) from exc
+        raise
     if status != 200:
         return None
     section = (json.loads(body) or {}).get("protocolSection") or {}
@@ -38,11 +41,18 @@ def fetch(trial_id: str) -> dict | None:
     summary = " ".join(
         part for part in (desc.get("briefSummary"), desc.get("detailedDescription")) if part
     ).strip()
-    nct = ident.get("nctId") or trial_id.upper()
+    nct = str(ident.get("nctId") or "").strip().upper()
+    # Identity guard: the record is the cited trial, under its current id or
+    # an obsolete id the registry merged into it.
+    aliases = ident.get("nctIdAliases") if isinstance(ident.get("nctIdAliases"), list) else []
+    known = {nct} | {str(alias).strip().upper() for alias in aliases if isinstance(alias, str)}
+    if not nct or trial_id.upper() not in known:
+        return None
     return {
         "trial_id": nct,
         "registry": REGISTRY,
         "title": title,
+        "titles": [t for t in (ident.get("officialTitle"), ident.get("briefTitle")) if t],
         "status": (section.get("statusModule") or {}).get("overallStatus"),
         "summary": summary,
         "url": f"https://clinicaltrials.gov/study/{nct}",

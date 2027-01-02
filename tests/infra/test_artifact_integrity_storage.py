@@ -224,6 +224,10 @@ def test_unresolved_violation_is_reported_as_violated(tmp_path):
         assert summary["state"] == "violated"
         assert summary["audit_ready"] is False
         assert summary["unresolved_violation_ids"] == ["violation-1"]
+        # Only the authority can say that an open transition explained it.
+        assert repo.artifact_integrity_summary(settled_ids=[])["state"] == "violated"
+        settled = repo.artifact_integrity_summary(settled_ids=["violation-1"])
+        assert (settled["state"], settled["violation_count"]) == ("clean", 1)
     finally:
         repo.close()
 

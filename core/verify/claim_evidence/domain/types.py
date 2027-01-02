@@ -7,10 +7,39 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from .jury2_decisions import (  # noqa: F401  (re-exported records)
+    Jury2Decision,
+    Jury2PassageVerdict,
+    jury2_passage_ids,
+)
+
 
 EVIDENCE_OUTCOMES = frozenset({"supports", "partial", "contradicts"})
 OUTCOMES = EVIDENCE_OUTCOMES | frozenset({"related", "off_topic", "non_decidable"})
-NON_DECIDABLE_REASONS = frozenset({"attribution", "material_limit", "no_consensus", "verification_unavailable", "retrieval_limit", "provider_uncertain"})
+NON_DECIDABLE_REASONS = frozenset({"attribution", "material_limit", "no_consensus", "verification_unavailable", "retrieval_limit"})
+
+
+# Descriptive-only closed vocabularies for explanation/evidence diagnostics.
+CITATION_ROLES = frozenset({"finding", "position", "premise", "method_or_object", "example"})
+CONTRARY_CITATION_ROLES = frozenset({"finding", "position"})
+DISCREPANCIES = frozenset({"unsupported_component", "scope", "causality", "certainty", "magnitude", "comparison"})
+MAX_DISCREPANCIES = 3
+DIAGNOSTICS_INVALID = "invalid"
+
+
+def labels_compatible(outcome: str, citation_role: object, discrepancies: tuple[str, ...]) -> bool:
+    """Return whether valid labels are admitted by the determined outcome."""
+    if citation_role is not None and (
+        not isinstance(citation_role, str) or citation_role not in CITATION_ROLES
+        or outcome not in EVIDENCE_OUTCOMES
+        or (outcome == "contradicts" and citation_role not in CONTRARY_CITATION_ROLES)
+    ):
+        return False
+    return not discrepancies or (
+        outcome == "partial" and len(discrepancies) <= MAX_DISCREPANCIES
+        and all(isinstance(item, str) and item in DISCREPANCIES for item in discrepancies)
+        and len(set(discrepancies)) == len(discrepancies)
+    )
 
 
 class Jury1DecisionValidationError(ValueError):
@@ -23,7 +52,6 @@ MECHANICAL_REJECTION_CAUSES = frozenset(
         "evidence_cardinality_invalid",
         "grounding_invalid",
         "provenance_invalid",
-        "stage_disagreement",
     }
 )
 TECHNICAL_FAILURE_CAUSES = frozenset(
@@ -34,6 +62,7 @@ TECHNICAL_FAILURE_CAUSES = frozenset(
         "timeout",
         "transport",
         "provider_failure",
+        "context_window_exceeded",
     }
 )
 PROTOCOL_ERROR_CODES = frozenset(
@@ -78,7 +107,13 @@ class Jury1Decision:
     supported_part: str | None
     incompatible_proposition: str | None
     reason: str | None
-    provider_confidence: float | None = None
+    unsupported_part: str | None = None
+    narrative_reason: str | None = None
+    citation_role: str | None = None
+    discrepancies: tuple[str, ...] = ()
+    diagnostics_status: str | None = None
+    # A partial whose claim goes beyond the source; descriptive, never a new outcome.
+    overclaim: bool = False
 
 
 def validate_jury1_decision(decision: Jury1Decision) -> Jury1Decision:
@@ -88,21 +123,28 @@ def validate_jury1_decision(decision: Jury1Decision) -> Jury1Decision:
     evidence = decision.evidence
     if not isinstance(evidence, tuple) or any(not isinstance(item, str) or not item.strip() for item in evidence):
         raise Jury1DecisionValidationError("evidence is invalid")
-    probability_only = _confidence(decision.provider_confidence)
-    if probability_only:
-        if decision.explanation is not None:
-            raise Jury1DecisionValidationError("explanation is invalid")
-    elif not isinstance(decision.explanation, str) or not decision.explanation.strip():
+    if not isinstance(decision.explanation, str) or not decision.explanation.strip():
         raise Jury1DecisionValidationError("explanation is invalid")
+    if decision.unsupported_part is not None and (
+        decision.outcome != "partial"
+        or not isinstance(decision.unsupported_part, str)
+        or not decision.unsupported_part.strip()
+    ):
+        raise Jury1DecisionValidationError("unsupported_part is invalid")
+    if decision.narrative_reason is not None and (
+        not isinstance(decision.narrative_reason, str)
+        or not decision.narrative_reason.strip()
+    ):
+        raise Jury1DecisionValidationError("narrative_reason is invalid")
     if (decision.outcome in EVIDENCE_OUTCOMES) != bool(evidence):
         raise Jury1DecisionValidationError("evidence cardinality is invalid")
     if decision.outcome in {"supports", "partial"}:
-        if not probability_only and (not isinstance(decision.supported_part, str) or not decision.supported_part.strip()):
+        if not isinstance(decision.supported_part, str) or not decision.supported_part.strip():
             raise Jury1DecisionValidationError("supported_part is invalid")
     elif decision.supported_part is not None:
         raise Jury1DecisionValidationError("supported_part is invalid")
     if decision.outcome == "contradicts":
-        if not probability_only and (not isinstance(decision.incompatible_proposition, str) or not decision.incompatible_proposition.strip()):
+        if not isinstance(decision.incompatible_proposition, str) or not decision.incompatible_proposition.strip():
             raise Jury1DecisionValidationError("incompatible_proposition is invalid")
     elif decision.incompatible_proposition is not None:
         raise Jury1DecisionValidationError("incompatible_proposition is invalid")
@@ -111,19 +153,24 @@ def validate_jury1_decision(decision: Jury1Decision) -> Jury1Decision:
             raise Jury1DecisionValidationError("reason is invalid")
     elif decision.reason is not None:
         raise Jury1DecisionValidationError("reason is invalid")
+    if type(decision.overclaim) is not bool or (
+        decision.overclaim and decision.outcome != "partial"
+    ):
+        raise Jury1DecisionValidationError("overclaim is invalid")
+    if not _diagnostics_valid(decision):
+        raise Jury1DecisionValidationError("diagnostics are invalid")
     return decision
 
 
-@dataclass(frozen=True, slots=True)
-class Jury2Decision:
-    passages_fit_claim: bool
-    reason: str | None
-    provider_confidence: float | None = None
-    provider_uncertain: bool = False
-
-
-def _confidence(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
+def _diagnostics_valid(decision: Jury1Decision) -> bool:
+    labels, status = decision.discrepancies, decision.diagnostics_status
+    empty = decision.citation_role is None and not labels
+    return (
+        status in (None, DIAGNOSTICS_INVALID)
+        and isinstance(labels, tuple)
+        and (status is None or (empty and decision.outcome != "non_decidable"))
+        and labels_compatible(decision.outcome, decision.citation_role, labels)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +225,7 @@ class TerminalResult:
     status: Literal["normal", "contested", "uncertain", "exhausted", "cancelled"]
     outcome: str | None
     resolution: str
-    assurance: Literal["passed", "not_evaluated", "contested", "non_crediting"]
+    assurance: Literal["passed", "not_evaluated", "contested", "pertinence_unchecked", "pertinence_uncertain", "non_crediting"]
     jury2_passed: bool | None
     representative: CandidateRecord | None
     tally: tuple[tuple[str, int], ...] = ()
@@ -198,6 +245,8 @@ class MachineState:
     candidates: tuple[CandidateRecord, ...] = ()
     jury2_rejected: tuple[CandidateRecord, ...] = ()
     rejected_fingerprints: tuple[str, ...] = ()
+    # Canonical span ids Jury2 rejected; Jury1 never sees them again.
+    excluded_span_ids: tuple[str, ...] = ()
     current_candidate: CandidateRecord | None = None
     next_action: Literal["jury1", "jury2", "terminal"] = "jury1"
     terminal: TerminalResult | None = None
@@ -212,7 +261,8 @@ class MachineTransition:
 @dataclass(frozen=True, slots=True)
 class LogicalRequest:
     stage: Literal[
-        "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+        "support_gate", "overclaim_gate", "full_support_gate",
+        "contrary_gate", "topic_gate",
         "explanation_evidence", "jury2",
     ]
     logical_request_id: str
@@ -222,12 +272,19 @@ class LogicalRequest:
     system_prompt: str
     candidate_fingerprint: str | None = None
     deadline_ms: int | None = None
+    # Character offsets in the decoded payload where a part shared with the
+    # other calls of the pair ends.  Set only for calls that repeat it serially.
+    cache_breaks: tuple[int, ...] = ()
+    # UTF-8 size of the longest payload the cycle can reach, on its first call
+    # only: a lane too small for it refuses before any answer is paid for.
+    largest_payload_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class TechnicalFailure:
     stage: Literal[
-        "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+        "support_gate", "overclaim_gate", "full_support_gate",
+        "contrary_gate", "topic_gate",
         "explanation_evidence", "jury2",
     ]
     logical_request_id: str
@@ -279,7 +336,8 @@ def validate_logical_request(request: LogicalRequest) -> LogicalRequest:
     if (
         not isinstance(request, LogicalRequest)
         or request.stage not in {
-            "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+            "support_gate", "overclaim_gate", "full_support_gate",
+            "contrary_gate", "topic_gate",
             "explanation_evidence", "jury2",
         }
         or not request.logical_request_id

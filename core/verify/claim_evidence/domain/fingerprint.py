@@ -25,12 +25,15 @@ def fingerprint(value: Any, *, version: str = FINGERPRINT_VERSION) -> str:
 
 
 def pair_fingerprint(
-    *, claim_id: str, ref_id: str, scope: str, version: str = FINGERPRINT_VERSION
+    *, claim_id: str, ref_id: str, scope: str, version: str = FINGERPRINT_VERSION,
+    input_generation: str = "",
 ) -> str:
     """Bind one run-local claim/reference/scope identity."""
+    identity = {"claim_id": claim_id, "ref_id": ref_id, "scope": scope}
+    if input_generation:
+        identity["input_generation"] = input_generation
     return _named(
-        "pair-v1",
-        {"claim_id": claim_id, "ref_id": ref_id, "scope": scope}, version=version,
+        "pair-v1", identity, version=version,
     )
 
 
@@ -75,7 +78,7 @@ def candidate_fingerprint(
 
 def answer_fingerprint(value: Any, *, version: str = FINGERPRINT_VERSION) -> str:
     """Hash a durable jury answer with the current immutable codec version."""
-    return _named("answer-v2", value, version=version)
+    return _named("answer-v3", value, version=version)
 
 
 def _named(namespace: str, value: Any, *, version: str) -> str:

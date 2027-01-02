@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_validator():
-    path = ROOT / "packaging" / "windows_gui.py"
+    path = ROOT / "packaging" / "windows" / "gui_binary.py"
     spec = importlib.util.spec_from_file_location("windows_gui_binary_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -134,7 +134,7 @@ def test_frozen_smoke_rejects_console_exe_before_launch(monkeypatch, tmp_path):
 
 
 def test_installer_smoke_rejects_console_exe_before_launch(monkeypatch, tmp_path):
-    smoke_path = ROOT / "packaging" / "smoke_windows_installer.py"
+    smoke_path = ROOT / "packaging" / "windows" / "smoke_installer.py"
     spec = importlib.util.spec_from_file_location("installer_smoke_pe_gate", smoke_path)
     assert spec is not None and spec.loader is not None
     smoke = importlib.util.module_from_spec(spec)

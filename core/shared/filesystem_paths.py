@@ -77,3 +77,17 @@ def logical_path(
     if resolve:
         candidate = candidate.resolve(strict=strict)
     return Path(_without_windows_extended_prefix(str(candidate)))
+
+
+def is_within(
+    child: str | os.PathLike[str], root: str | os.PathLike[str], *, strict: bool = True,
+) -> bool:
+    """Return whether ``child`` resolves inside ``root`` in the logical namespace.
+
+    Both sides are projected through :func:`logical_path`, so an extended
+    ``\\\\?\\`` spelling of one side cannot defeat containment. Resolution
+    errors propagate; they are never treated as containment.
+    """
+    return logical_path(child, strict=strict).is_relative_to(
+        logical_path(root, strict=strict)
+    )

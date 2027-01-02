@@ -129,6 +129,7 @@ def _candidate_identifiers(msg: dict, doi: str) -> dict[str, str]:
 
 def discover(ref: dict) -> dict | None:
     """Look up metadata locally, retaining remote Crossref as the authority."""
+    from core.fetch.transport.public_http import configured_service_origin
     from core.resolve import service as resolve_mod
 
     base = _base_url()
@@ -139,7 +140,9 @@ def discover(ref: dict) -> dict | None:
         return {"status": "unverified", "via": NAME, "reason": "no lookup fields"}
     url = f"{base}/service/lookup?{urllib.parse.urlencode(params)}"
     try:
-        status, body = resolve_mod._get(url)
+        # The user chose this address, so it may be on this computer or its network.
+        with configured_service_origin(base):
+            status, body = resolve_mod._get(url)
         if int(status) != 200:
             if int(status) == 404:
                 return {"status": "unverified", "via": NAME, "reason": "HTTP 404", "provider_outcome": "not_found"}

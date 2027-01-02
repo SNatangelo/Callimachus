@@ -112,8 +112,8 @@ def _request(url: str, *, data: bytes | None = None, headers: dict | None = None
 def _answered(status: int | None) -> bool:
     """Whether a status means the engine actually served results.
 
-    HTTP 202 is excluded deliberately: DuckDuckGo uses it for an anti-bot
-    interstitial, which must be treated as refusal rather than an empty answer.
+    HTTP 202 is excluded deliberately: it means "accepted, no results yet" and
+    must be treated as refusal rather than an empty answer.
     """
     try:
         code = int(status or 0)

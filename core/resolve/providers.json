@@ -5,6 +5,8 @@
     "jmlr",
     "neurips",
     "openreview",
+    "tmlr",
+    "pmlr_landing",
     "tac",
     "deeplearningbook",
     "princeton_bialek",
@@ -22,7 +24,10 @@
     "scholar_archive",
     "un_digital_library",
     "courtlistener",
-    "institutional_search"
+    "institutional_search",
+    "cited_page",
+    "web_fallback_search",
+    "web_title_search"
   ],
   "fetch_order": [
     "deeplearningbook",
@@ -237,6 +242,12 @@
     "openreview": {
       "enabled": true
     },
+    "tmlr": {
+      "enabled": true
+    },
+    "pmlr_landing": {
+      "enabled": true
+    },
     "repository": {
       "enabled": true
     },
@@ -310,8 +321,6 @@
     "thegwilr.org": "gwilr_official_issue",
     "web.archive.org": "wayback",
     "archive.org": "wayback",
-    "html.duckduckgo.com": "websearch",
-    "duckduckgo.com": "websearch",
     "api.tavily.com": "websearch",
     "api.mojeek.com": "websearch"
   },
@@ -358,6 +367,7 @@
   ],
   "preprint_doi_patterns_extra": [
     "^10\\.1101/(?:\\d{4}\\.\\d{2}\\.\\d{2}\\.\\d+|\\d{6})",
+    "^10\\.64898/\\d{4}\\.\\d{2}\\.\\d{2}\\.\\d+",
     "^10\\.48550/arxiv\\.",
     "^10\\.2139/ssrn\\.",
     "^10\\.21203/",

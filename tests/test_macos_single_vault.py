@@ -5,7 +5,9 @@ from contextlib import contextmanager
 import json
 
 import pytest
-from core.app.settings import credentials as store, macos_vault as aggregate, macos_keychain as native
+from core.app.settings import credentials as store
+from core.app.settings.platforms.macos import vault as aggregate
+from core.infra.platforms.credentials.macos import keychain as native
 from tests.test_macos_keychain_session import vault  # reuse the isolated native-store fixture
 
 

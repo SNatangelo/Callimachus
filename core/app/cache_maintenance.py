@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -28,6 +29,7 @@ def _environment_gate(
     run_dir: str,
     *,
     environ: dict[str, str] | None = None,
+    expected_content_store_root: str | None = None,
 ) -> RunIntegrityGate | None:
     values = os.environ if environ is None else environ
     if not str(values.get("CITATION_VERIFIER_INTEGRITY_SOCKET") or "").strip():
@@ -35,8 +37,33 @@ def _environment_gate(
     gate = RunIntegrityGate.from_environment(values)
     gate.activate_worker(run_dir)
     gate.preflight(run_dir)
-    gate.preflight_content_store(run_dir)
+    checked = gate.preflight_content_store(run_dir)
+    if expected_content_store_root is not None:
+        actual = checked.get("content_store_root")
+        if (
+            not isinstance(actual, str)
+            or not os.path.isabs(actual)
+            or os.path.normcase(os.path.realpath(actual))
+            != os.path.normcase(os.path.realpath(expected_content_store_root))
+        ):
+            raise IntegrityGateError(
+                "the integrity authority does not protect the selected Library; "
+                "check the native connection and authority configuration"
+            )
     return gate
+
+
+def give_up_transition(gate: Any, run_dir: str, lease: Any, *, reason: str) -> None:
+    """Hand a failed change over to recovery instead of holding the Library.
+
+    Aborting never certifies a partly changed store: the authority closes the
+    lease only when nothing changed, and otherwise lets the next user undo it.
+    The application stays open, so its lease would block every other run.
+    """
+    try:
+        gate.abort_pipeline_transition(run_dir, lease, reason=reason)
+    except IntegrityGateError:
+        pass  # the failure that brought us here is the one to report
 
 
 def deactivate_reusable_texts(
@@ -68,37 +95,17 @@ def deactivate_reusable_texts(
             checkpoint_kind="external_input",
             mutates_content_store=True,
         )
-    mutation_completed = False
     try:
         affected = content_store.deactivate_parsed_texts(
             run_dir,
             identifiers,
             environ=environ,
         )
-        mutation_completed = True
         if gate is not None:
             gate.commit_pipeline_transition(run_dir, lease)
-    except IntegrityGateError:
-        # A failed checkpoint after the mutation must remain open for the
-        # authority's normal crash recovery. Aborting it would bless the old
-        # manifest even though the store already contains the completed update.
-        if gate is not None and lease is not None and not mutation_completed:
-            gate.abort_pipeline_transition(
-                run_dir,
-                lease,
-                reason="cache maintenance did not start",
-            )
-        raise
     except BaseException:
-        if gate is not None and lease is not None:
-            try:
-                gate.abort_pipeline_transition(
-                    run_dir,
-                    lease,
-                    reason="cache maintenance did not complete",
-                )
-            except IntegrityGateError:
-                pass
+        if gate is not None:
+            give_up_transition(gate, run_dir, lease, reason="cache maintenance did not complete")
         raise
     return {
         "run_dir": run_dir,
@@ -107,3 +114,68 @@ def deactivate_reusable_texts(
         "files_deleted": 0,
         "user_originals_preserved": True,
     }
+
+
+def clear_temporary_copies(run_dir: str, *, environ: dict[str, str] | None = None) -> int:
+    """Delete saved archive answers and extracted PDF texts; return the bytes freed.
+
+    Both are rebuilt on demand. The Library, the finished runs with their own
+    Fetch responses, the retraction list and a fixed answer folder chosen for
+    benchmarks are left alone.
+    """
+    from core.shared.filesystem_paths import io_path
+    from core.resolve.answer_cache import DB_FILENAME
+
+    folder = os.path.join(content_store.storage_root(run_dir, environ), "external_cache")
+    texts = io_path(os.path.join(folder, "pdf-extractions"))
+    # The database goes first: while another analysis holds it open Windows
+    # refuses, and nothing has been deleted yet.
+    answers = [io_path(os.path.join(folder, DB_FILENAME + suffix)) for suffix in ("", "-wal", "-shm")]
+
+    def clear() -> int:
+        if os.path.islink(io_path(folder)) or os.path.islink(texts):
+            raise RuntimeError("the folder of the temporary copies is a symbolic link")
+        freed = 0
+        for path in answers:
+            if os.path.lexists(path):
+                size = os.lstat(path).st_size
+                os.unlink(path)
+                freed += size
+        if os.path.isdir(texts):
+            size = sum(
+                os.lstat(os.path.join(current, name)).st_size
+                for current, _folders, names in os.walk(texts) for name in names
+            )
+            shutil.rmtree(texts)
+            freed += size
+        return freed
+
+    return mutate_library(run_dir, clear, environ=environ)
+
+
+def mutate_library(run_dir: str, operation: Callable[[], Any], *, environ=None) -> Any:
+    """Coordinate a library mutation with the existing run/store authority."""
+    from pathlib import Path
+    values = os.environ if environ is None else environ
+    if (Path(run_dir) / "run.sqlite").is_file():
+        _inactive_run_required(run_dir)
+    elif str(values.get("CITATION_VERIFIER_INTEGRITY_SOCKET") or "").strip():
+        raise RuntimeError("protected library maintenance requires an inactive run")
+    gate = _environment_gate(
+        run_dir, environ=environ,
+        expected_content_store_root=content_store.storage_root(run_dir, values),
+    )
+    lease = None
+    if gate is not None:
+        lease = gate.begin_pipeline_transition(
+            run_dir, checkpoint_kind="external_input", mutates_content_store=True,
+        )
+    try:
+        result = operation()
+        if gate is not None:
+            gate.commit_pipeline_transition(run_dir, lease)
+    except BaseException:
+        if gate is not None:
+            give_up_transition(gate, run_dir, lease, reason="library change did not complete")
+        raise
+    return result

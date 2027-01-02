@@ -1,0 +1,90 @@
+\begin{filecontents}{refs.bib}
+@article{k1,
+  author = {Siegel, R. L. and Miller, K. D. and Wagle, N. S. and Jemal, A.},
+  title = {Cancer statistics, 2023},
+  journal = {CA: A Cancer Journal for Clinicians},
+  year = {2023},
+  volume = {73},
+  number = {1},
+  pages = {17--48},
+  doi = {10.3322/caac.21763}
+}
+
+@article{k2,
+  author = {Herbst, R. S. and Morgensztern, D. and Boshoff, C.},
+  title = {The biology and management of non-small cell lung cancer},
+  journal = {Nature},
+  year = {2018},
+  volume = {553},
+  number = {7689},
+  pages = {446--454},
+  doi = {10.1038/nature25183}
+}
+
+@article{k3,
+  author = {Reck, M. and Rodriguez-Abreu, D. and Robinson, A. G. and Hui, R. and Brahmer, J. R.},
+  title = {Pembrolizumab versus chemotherapy for PD-L1-positive non-small-cell lung cancer},
+  journal = {New England Journal of Medicine},
+  year = {2016},
+  volume = {375},
+  number = {19},
+  pages = {1823--1833},
+  doi = {10.1056/NEJMoa1606774}
+}
+
+@article{k4,
+  author = {Gandhi, L. and Rodriguez-Abreu, D. and Gadgeel, S. and Esteban, E. and Garassino, M. C.},
+  title = {Pembrolizumab plus chemotherapy in metastatic non-small-cell lung cancer},
+  journal = {New England Journal of Medicine},
+  year = {2018},
+  volume = {378},
+  number = {22},
+  pages = {2078--2092},
+  doi = {10.1056/NEJMoa1801005}
+}
+
+@article{k5,
+  author = {Soria, J. C. and Ohe, Y. and Vansteenkiste, J. and Reungwetwattana, T. and Ramalingam, S. S.},
+  title = {Osimertinib in untreated EGFR-mutated advanced non-small-cell lung cancer},
+  journal = {New England Journal of Medicine},
+  year = {2018},
+  volume = {378},
+  number = {2},
+  pages = {113--125},
+  doi = {10.1056/NEJMoa1713137}
+}
+
+@article{k6,
+  author = {Peters, S. and Camidge, D. R. and Shaw, A. T. and Gadgeel, S. and Mok, T.},
+  title = {Alectinib versus crizotinib in untreated ALK-positive non-small-cell lung cancer},
+  journal = {New England Journal of Medicine},
+  year = {2017},
+  volume = {377},
+  number = {9},
+  pages = {829--838},
+  doi = {10.1056/NEJMoa1704795}
+}
+\end{filecontents}
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+
+\begin{document}
+\title{Systemic therapy of non-small-cell lung cancer: a short review}
+\maketitle
+
+This short review summarises the evidence that currently guides the management of lung cancer.
+
+Lung cancer remains the leading cause of cancer death in both sexes worldwide \cite{k1}.
+
+The molecular biology of non-small-cell lung cancer is increasingly well understood \cite{k2}.
+
+Pembrolizumab improved survival compared with chemotherapy in tumours expressing PD-L1 \cite{k3}.
+
+The addition of pembrolizumab to chemotherapy prolonged overall survival \cite{k4}.
+
+Osimertinib is the preferred first-line treatment of EGFR-mutated disease \cite{k5}.
+
+Alectinib proved superior to crizotinib as first-line therapy of ALK-rearranged tumours \cite{k6}.
+
+\bibliography{refs}
+\end{document}

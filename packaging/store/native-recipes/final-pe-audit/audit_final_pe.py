@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import pefile
 
 HERE = Path(__file__).resolve().parent
-ROOT = next(p for p in HERE.parents if (p / "packaging" / "build_windows_installer.py").is_file())
+ROOT = next(p for p in HERE.parents if (p / "packaging" / "windows" / "build_installer.py").is_file())
 BUILD = ROOT / "build" / "desktop"
 NATIVE = BUILD / "native-14.40"
 DIST = BUILD / "dist" / "Callimachus"

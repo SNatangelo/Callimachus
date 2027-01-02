@@ -23,31 +23,41 @@ import json
 import os
 
 try:
+    from core.infra.fulltext_absence import no_full_text_is_a_fact
     from core.resolve import sources
     from core.infra.db import RunRepository
     from core.parse.footnotes import cross_reference_map
+    from core.report.user_supplied_not_found import derived_resolve_map
 except ImportError:
     import sources
+    from fulltext_absence import no_full_text_is_a_fact
     from db import RunRepository
     from footnotes import cross_reference_map
+    from user_supplied_not_found import derived_resolve_map
 
 TIER_ORDER = ["fulltext", "abstract"]
 
 # Phase 0 accuracy grade -> (floor tier, chase_fulltext, provisional_on_unknown).
 #   maximum          : full text only, never settle for the abstract (a missing full
 #                      text leaves the source UNVERIFIED, never silently downgraded).
+#                      A held abstract of a work that certainly has no full text
+#                      (core.infra.fulltext_absence) is its complete text: nothing is
+#                      asked for. A text merely not located is still asked for.
 #   maximum_fallback : like maximum (full text only when it is KNOWN to exist), BUT when
 #                      we cannot even tell whether a fuller text exists
 #                      (fulltext_exists == "unknown"), the abstract is accepted as a
 #                      PROVISIONAL basis — flagged, never green — while the gap stays
 #                      open so the user can still provide the full text. If a full text
 #                      is known to exist (fulltext_exists == True) the strict rule holds.
+#                      If none exists (fulltext_exists == False) the abstract is the
+#                      complete text, as in Verify, and leaves no gap.
 #   standard         : full text preferred and still chased; abstract is a fallback whose
 #                      negative is inconclusive when a full text exists (default).
 #   abstract         : abstract+title is acceptable as the final tier; the full text is
 #                      NOT chased (faster; no nagging for PDFs).
-#   standard_web     : retained as an alias of standard; generic third-party web pages
-#                      are not source-attributed evidence and cannot enter Verify.
+#   standard_web     : standard, plus a keyed web search (Tavily or Mojeek) for the full
+#                      text of sources not found otherwise. Gap rules are the same as
+#                      standard; third-party pages are never evidence and cannot enter Verify.
 ACCURACY = {
     "maximum":          ("fulltext", True, False),
     "maximum_fallback": ("fulltext", True, True),
@@ -99,8 +109,10 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
     try:
         parse = repo.effective_parse_payload()
         manual_parse_adjudication = repo.manual_parse_review_projection()
-        resolve_map = repo.resolve_payload_map()
         man = repo.source_manifest_payload()
+        # The report's derivation: a source the user supplied confirms its
+        # identity, and Verify's admission of a user text the program did not find.
+        resolve_map = derived_resolve_map(repo, man.get("entries", []))
         unreadable_payload = repo.unreadable_payload()
         fetch_attempts_by_ref = {
             ref["id"]: repo.list_fetch_attempts(ref["id"])
@@ -109,31 +121,34 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
         }
     finally:
         repo.close()
-    tiers_by_ref = {}
+    entries_by_ref = {}
     for e in man.get("entries", []):
-        tiers_by_ref.setdefault(e["ref_id"], {})[e["tier"]] = e
+        entries_by_ref.setdefault(e["ref_id"], []).append(e)
+    # One entry per tier, chosen exactly as Verify's best_for chooses it: the
+    # manifest is newest-first, so keeping the last entry would describe an
+    # older text (a preprint) than the one Verify reads (the version of record).
+    tiers_by_ref = {
+        rid: sources.best_by_tier(entries) for rid, entries in entries_by_ref.items()
+    }
 
-    # A back-reference note ("Id. at 96.", "X, supra note 10, at 331.") never
-    # stores a source of its own: resolve inherits the antecedent's result but
-    # not its storage, and verify reads the antecedent's stored text instead
-    # (see _verify_pairs in core/app/phases/verify.py).  Read its tiers from the
-    # antecedent here too, so it is reported as already covered rather than as a
-    # gap.  Otherwise the fetch phase re-downloads and re-extracts the
-    # antecedent's document once per citing note — 198 times over on a law
-    # review whose apparatus is half back-references.
-    # Merge only tiers absent from the child, mirroring verify's per-tier
-    # fallback. Child provenance always wins; an antecedent with no text leaves
-    # the note a genuine gap.
+    # A back-reference note ("Id. at 96.", "X, supra note 10, at 331.") is
+    # verified against its antecedent's stored text only: _verify_pairs in
+    # core/app/phases/verify.py calls best_for on the antecedent and never
+    # reads the note's own entries.  Resolve does copy the antecedent's
+    # abstract onto the note, and that copy is stored under the note's id, but
+    # Verify never reads it.  So the note's tiers here are the antecedent's
+    # tiers and nothing else: covered when the antecedent is, a gap when the
+    # antecedent has no text.  Counting the note's own copy would report a
+    # tier Verify does not read; ignoring the antecedent would make the fetch
+    # phase re-download its document once per citing note (198 times over on a
+    # law review whose apparatus is half back-references).
     for rid, (antecedent_id, _pinpoint) in cross_reference_map(parse["references"]).items():
-        antecedent_tiers = tiers_by_ref.get(antecedent_id)
-        if antecedent_tiers:
-            child_tiers = tiers_by_ref.setdefault(rid, {})
-            for tier, entry in antecedent_tiers.items():
-                child_tiers.setdefault(tier, entry)
+        tiers_by_ref[rid] = dict(tiers_by_ref.get(antecedent_id) or {})
 
     floor = TIER_ORDER.index(min_tier)
     gaps = []
     ready = []
+    no_fulltext = []  # maximum only: no full text exists, none is requested
     unverified = []   # existence unconfirmed: report suggests "search online?" (opt-in)
     n_unresolved = 0  # network/HTTP failures (transient): drives the network_blocked signal
     for ref in parse["references"]:
@@ -158,10 +173,13 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
             ex = {key: value for key, value in ex.items() if key != "abstract"}
         full_entry = have.get("fulltext")
         has_full = full_entry is not None
+        full_version = (full_entry or {}).get("content_version")
         full_is_preprint = (
             bool(full_entry)
-            and full_entry.get("content_version") in sources.NON_RECORD_VERSIONS
+            and full_version in sources.NON_RECORD_VERSIONS
         )
+        full_version_unknown = bool(full_entry) and full_version == sources.UNKNOWN_VERSION
+        full_is_provisional = full_is_preprint or full_version_unknown
         require_record = (min_tier == "fulltext")
         has_abs = "abstract" in have or bool(ex.get("abstract"))
         has_web = "web" in have
@@ -183,15 +201,20 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
                 "suggested_action": "online search (opt-in) to confirm existence",
             })
 
-        if has_full and not (full_is_preprint and require_record):
+        if has_full and not (full_is_provisional and require_record):
             item = {"ref_id": rid, "ref_number": ref["ref_number"],
                     "tier": "fulltext", "origin": full_entry["origin"]}
-            if full_is_preprint:
-                item["content_version"] = full_entry.get("content_version")
+            if full_is_provisional:
+                item["content_version"] = full_version
                 if full_entry.get("provenance_relation"):
                     item["provenance_relation"] = full_entry.get("provenance_relation")
                 item["provisional"] = True
-                if full_entry.get("provenance_relation") == sources.OFFICIALLY_SURFACED_COPY:
+                if full_version_unknown:
+                    item["note"] = (
+                        "full text source version could not be determined; it is not "
+                        "established as the version of record, so the verdict is provisional"
+                    )
+                elif full_entry.get("provenance_relation") == sources.OFFICIALLY_SURFACED_COPY:
                     item["note"] = (
                         f"full text is a {full_entry.get('content_version')} surfaced as an "
                         "official citation-path copy; it is not the formal version of record, "
@@ -204,30 +227,20 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
             ready.append(item)
             continue
 
-        if has_full and full_is_preprint:
-            gaps.append({
+        if has_full and full_is_provisional:
+            gap = {
                 "ref_id": rid,
                 "ref_number": ref["ref_number"],
                 "existence_status": status,
                 "existence_reason": ex.get("reason"),
                 "has_abstract": has_abs,
                 "has_web": has_web,
-                "has_preprint_fulltext": True,
-                "content_version": full_entry.get("content_version"),
+                "content_version": full_version,
                 "provenance_relation": full_entry.get("provenance_relation"),
                 "fulltext_exists": fulltext_exists,
                 "oa_status": ex.get("oa_status", "unknown"),
                 "available_origin": full_entry["origin"],
                 "suggested_tier": "fulltext",
-                "needs": (
-                    "published full text (version of record) needed; only a "
-                    f"{full_entry.get('content_version')} is available - verified "
-                    "PROVISIONALLY, never green"
-                ) if full_entry.get("provenance_relation") != sources.OFFICIALLY_SURFACED_COPY else (
-                    "published full text (version of record) needed; only a "
-                    f"{full_entry.get('content_version')} surfaced as an official "
-                    "citation-path copy is available - verified PROVISIONALLY, never green"
-                ),
                 "provisional": True,
                 "book_availability": ex.get("book_availability"),
                 "availability_note": ex.get("availability_note"),
@@ -235,10 +248,34 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
                 "reference_status_tag": ex.get("reference_status_tag"),
                 "fabrication_risk": ex.get("fabrication_risk"),
                 "evidence_profile": ex.get("evidence_profile"),
-            })
+            }
+            if full_version_unknown:
+                gap["needs"] = (
+                    "published full text (version of record) needed; source version "
+                    "could not be determined, so the retrieved text is only available "
+                    "PROVISIONALLY and cannot establish the version of record"
+                )
+            else:
+                gap["has_preprint_fulltext"] = True
+                gap["needs"] = (
+                    "published full text (version of record) needed; only a "
+                    f"{full_entry.get('content_version')} is available - verified "
+                    "PROVISIONALLY, never green"
+                ) if full_entry.get("provenance_relation") != sources.OFFICIALLY_SURFACED_COPY else (
+                    "published full text (version of record) needed; only a "
+                    f"{full_entry.get('content_version')} surfaced as an official "
+                    "citation-path copy is available - verified PROVISIONALLY, never green"
+                )
+            gaps.append(gap)
             continue
 
-        if fulltext_exists is False and has_abs and TIER_ORDER.index("abstract") <= floor:
+        if accuracy == "maximum" and has_abs and no_full_text_is_a_fact(ex):
+            # Not a gap: there is no full text the user could provide.
+            no_fulltext.append({"ref_id": rid, "ref_number": ref["ref_number"]})
+            continue
+
+        if fulltext_exists is False and has_abs and (
+                TIER_ORDER.index("abstract") <= floor or provisional_on_unknown):
             ready.append({"ref_id": rid, "ref_number": ref["ref_number"],
                           "tier": "abstract", "origin": origin, "ceiling": "abstract",
                           "note": "full text does not exist (e.g. conference abstract): "
@@ -307,8 +344,10 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
 
     unreadable = [e for e in unreadable_payload.get("entries", [])
                   if e.get("ocr_status") != "done"]
-    any_usable = bool(ready) or any(
-        g["has_abstract"] or g["has_web"] or g.get("has_preprint_fulltext") for g in gaps
+    any_usable = bool(ready) or bool(no_fulltext) or any(
+        g["has_abstract"] or g["has_web"] or g.get("has_preprint_fulltext")
+        or g.get("content_version") == sources.UNKNOWN_VERSION
+        for g in gaps
     )
     network_blocked = (not any_usable) and n_unresolved > 0
     suspected = [
@@ -340,14 +379,18 @@ def build_gap_report(run_dir: str, *, accuracy: str) -> dict:
     out = {
         "ready_fulltext": ready,
         "gaps": gaps,
+        "no_fulltext_exists": no_fulltext,
         "unverified": unverified,
         "unreadable_pdfs": unreadable,
         "network_blocked": network_blocked,
         "manual_parse_adjudication": manual_parse_adjudication,
         "summary": {
             "references": len(parse["references"]),
-            "ready_fulltext": len(ready),
+            # The list also holds sources ready on their abstract alone.
+            "ready_fulltext": sum(1 for r in ready if r["tier"] == "fulltext"),
+            "ready_abstract": sum(1 for r in ready if r["tier"] == "abstract"),
             "gaps": len(gaps),
+            "no_fulltext_exists": len(no_fulltext),
             "unverified": len(unverified),
             "unresolved_network": n_unresolved,
             "manual_no_sources": sum(1 for row in manual_parse_adjudication

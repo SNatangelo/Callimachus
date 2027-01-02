@@ -8,7 +8,7 @@ def compact_message_dialog(parent, QtCore, QtGui, QtWidgets, *, title, message,
                            confirm_label, dark=False, cancel_label=None, path=None,
                            object_name="compactMessageDialog", icon_name="help",
                            details=None, details_label="Details"):
-    from core.gui.atlas_icons import icon
+    from core.gui.presentation.icons import icon
 
     dialog = QtWidgets.QDialog(parent)
     dialog.setObjectName(object_name)

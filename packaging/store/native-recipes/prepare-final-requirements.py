@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 SECURITY_OVERRIDE_PACKAGES={'certifi','pip','setuptools','wheel','brotli','pillow'}
-SECURITY_MINIMUMS={'certifi':'2026.10.19','pip':'26.2.2','setuptools':'84.1.0','wheel':'0.46.2','brotli':'1.2.1','pillow':'13.0.0'}
+SECURITY_MINIMUMS={'certifi':'2026.11.20','pip':'26.3.1','setuptools':'84.2.1','wheel':'0.48.0','brotli':'1.2.1','pillow':'13.0.0'}
 
 def canonicalize(name):
     return re.sub(r'[-_.]+', '-', name).lower()
@@ -55,12 +55,13 @@ def render_requirements(versions, excluded, overrides):
 
 def main():
     root=Path(__file__).resolve().parent
-    versions=json.loads((root/'original-distributions.json').read_text(encoding='utf-8'))
-    rebuilt={'brotli','cffi','charset-normalizer','cryptography','greenlet','numpy','onnxruntime','opencv-python','pillow','pyclipper','pyinstaller','pymupdf','pyside6','pyside6_addons','pyside6_essentials','pyyaml','shapely','shiboken6'}
+    # original-distributions.json is the historical 1.1.0 receipt; render from the current expected Store inventory.
+    versions=json.loads((root/'expected-store-inventory.json').read_text(encoding='utf-8'))
+    rebuilt={'brotli','cffi','charset-normalizer','cryptography','greenlet','numpy','onnxruntime','opencv-python','opencv-python-headless','pillow','pyclipper','pyinstaller','pymupdf','pyside6','pyside6_addons','pyside6_essentials','pyyaml','shapely','shiboken6'}
     overrides=validated_active_constraints(release_constraints_path(root))
     lines=render_requirements(versions, rebuilt, overrides)
     (root/'final-pure-requirements.txt').write_text('\n'.join(lines)+'\n', encoding='utf-8')
-    print(len(lines),'original package versions retained with active release-constraint overrides; rebuilt native and Qt wheels excluded')
+    print(len(lines),'expected Store package versions with active release-constraint overrides; rebuilt native and Qt wheels excluded')
 
 if __name__ == '__main__':
     main()

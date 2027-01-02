@@ -15,25 +15,36 @@ import json
 import os
 import re
 import shutil
+from functools import cached_property
 from html.parser import HTMLParser
+from itertools import islice
 from pathlib import Path
+import logging
 
+from core.fetch.admission import accepted_page, identity_warnings
 from core.fetch.storage import content_store
+from core.fetch.storage.content_store_library import LibraryIdentityConflict
+from core.fetch.storage.fetch_library import _library_ref_for_resolution, library_resolution
+from core.parse.html_tree import named_as_furniture
 from . import sources
+from .user_title import compare_declared_title, phrase_of, tokens_of
 
 TIERS = ("fulltext", "abstract")
 OUTCOMES = (
     "accepted_abstract", "accepted_fulltext", "duplicate", "identity_mismatch",
     "abstract_section_missing", "challenge_or_login_page", "insufficient_identity",
-    "needs_manual_confirmation", "unreadable",
-)
+    "needs_manual_confirmation", "unreadable")
+# A "Main" line heads a Nature article's body only after a finished sentence, a blank line or a
+# heading mark: elsewhere it is a word of a wrapped line, as in "Main Outcomes and Measures".
+_MAIN_HEADING = (
+    r"(?:[.!?)\]][\"'”’)\]]*[\s\d,–-]*\n|\n[ \t\r]*\n|(?=^[ \t]*#))(?P<main>[ \t]*(?:#{1,6}[ \t]*)?(?-i:Main|MAIN))"
+    r"(?![\s:\-]*(?:(?-i:[a-z])|(?:outcome|result|measure|finding)s?\b))[ \t]*[:\-]?[ \t\r]*$")
 
 
 def ensure_user_source_dirs(run_dir: str | os.PathLike[str]) -> dict[str, str]:
     """Create and return the user-facing tier directories (idempotently)."""
     root = Path(run_dir) / "user_sources"
-    result = {tier: str(root / ("fulltexts" if tier == "fulltext" else "abstracts"))
-              for tier in TIERS}
+    result = {tier: str(root / ("fulltexts" if tier == "fulltext" else "abstracts")) for tier in TIERS}
     for path in result.values():
         Path(path).mkdir(parents=True, exist_ok=True)
     return result
@@ -53,9 +64,7 @@ def archive_original(run_dir: str, path: str, *, ref: dict, tier: str) -> dict:
     nested_path = nested / base
     if not nested_path.exists():
         shutil.copyfile(path, nested_path)
-    return {
-        "stored_as": str(nested_path.relative_to(run_dir)).replace(os.sep, "/")
-    }
+    return {"stored_as": str(nested_path.relative_to(run_dir)).replace(os.sep, "/")}
 
 
 def _norm(value: object) -> str:
@@ -114,8 +123,7 @@ class _HTML(HTMLParser):
     def handle_starttag(self, tag, attrs):
         tag = tag.lower(); attrs = {str(k).lower(): str(v or "") for k, v in attrs}
         self._stack.append(tag)
-        chrome = (attrs.get("class", "") + " " + attrs.get("id", "")).lower()
-        chrome_marker = re.search(r"(?:cookie|consent|paywall|login|toolbar|sidebar|chrome|banner)", chrome)
+        chrome_marker = named_as_furniture(tag, attrs.get("class", ""), attrs.get("id", ""))
         marked_skip = tag in {"script", "style", "nav", "footer", "form", "aside", "header"} or bool(chrome_marker)
         if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}:
             self._skip_stack.append(marked_skip)
@@ -180,9 +188,12 @@ def _explicit_abstract(parser: _HTML, values: dict) -> tuple[str | None, str | N
     # Background/Methods/Results/Conclusions are common structured-abstract
     # subsections and must remain part of the abstract.  Introduction and later
     # headings mark the article body; keywords and references are never abstract.
-    boundary = re.search(r"(?im)^\s*(?:keywords?|introduction|references?|bibliography)\s*[:\-]?\s*$", tail)
-    abstract = tail[:boundary.start()] if boundary else tail
-    return abstract.strip(), "abstract_section"
+    # So does a publisher's notice that the rest is for subscribers.
+    boundary = re.search(
+        r"(?im)^\s*(?:(?:keywords?|introduction|references?|bibliography|access options"
+        r"|similar content being viewed by others)\s*[:\-]?\s*$"
+        r"|this is a preview of subscription content\b)|" + _MAIN_HEADING, tail)
+    return (tail[:boundary.start(boundary.lastgroup or 0)] if boundary else tail).strip(), "abstract_section"
 
 
 def extract_abstract_section(text: str) -> tuple[str | None, str | None]:
@@ -197,10 +208,9 @@ def extract_abstract_section(text: str) -> tuple[str | None, str | None]:
         return None, None
     tail = text[match.end():]
     boundary = re.search(
-        r"(?im)^\s{0,3}(?:#{1,6}\s*)?(?:keywords?|introduction|references?|bibliography)\s*[:\-]?\s*$",
-        tail,
-    )
-    return (tail[:boundary.start()] if boundary else tail).strip(), "abstract_section"
+        r"(?im)^\s{0,3}(?:#{1,6}\s*)?(?:keywords?|introduction|references?|bibliography"
+        r"|similar content being viewed by others)\s*[:\-]?\s*$|" + _MAIN_HEADING, tail)
+    return (tail[:boundary.start(boundary.lastgroup or 0)] if boundary else tail).strip(), "abstract_section"
 
 
 def _meta_identity(parser: "_HTML", values: dict | None = None) -> dict:
@@ -323,48 +333,137 @@ def _identifier_in_body(text: str, identifier: str, *, bibliography_only: bool =
     return identifier.lower() in (before_refs if bibliography_only else text).lower()
 
 
-def corroborate_user(ref: dict, text: str, metadata: dict | None = None) -> tuple[str | None, float, str | None]:
-    """Conservative user identity gate; returns signal, score, rejection reason."""
-    metadata = metadata or {}
-    ref_doi = _doi(ref.get("doi")); found_doi = _doi(metadata.get("doi") or text)
-    if ref_doi and found_doi and ref_doi != found_doi:
-        return "doi", 0.0, "identity_mismatch"
-    if ref_doi and found_doi == ref_doi and (
-        metadata.get("doi") or _identifier_in_body(text, ref_doi)
-    ):
-        return "doi", 1.0, None
-    ref_pmid = _norm(ref.get("pmid")); found_pmid = _norm(metadata.get("pmid"))
-    if ref_pmid and found_pmid and ref_pmid == found_pmid:
-        return "pmid", 1.0, None
-    # Never use a DOI appearing only after a bibliography boundary as corroboration.
-    identity_text = " ".join(
-        [text, str(metadata.get("identity_text") or ""),
-         str(metadata.get("title") or ""), str(metadata.get("author") or ""),
-         str(metadata.get("year") or "")]
+class UserText:
+    """One supplied text with its metadata, to be checked against many references.
+
+    Matching a folder compares every file with every reference, and normalising
+    a whole document is the slow part. What depends only on the file is computed
+    here once, when first needed. It holds its own text and metadata, so it
+    cannot be paired with another file's.
+    """
+
+    def __init__(self, text: str, metadata: dict | None = None):
+        self._text = text
+        self._metadata = dict(metadata or {})
+
+    @cached_property
+    def _found_doi(self) -> str | None:
+        return _doi(self._metadata.get("doi") or self._text)
+
+    @cached_property
+    def _body(self) -> str:
+        metadata = self._metadata
+        identity_text = " ".join(
+            [self._text, str(metadata.get("identity_text") or ""),
+             str(metadata.get("title") or ""), str(metadata.get("author") or ""),
+             str(metadata.get("year") or "")]
+        )
+        visible = sources._identity_visible_text(identity_text)
+        return re.split(r"(?i)\b(?:references|bibliography)\b", visible, maxsplit=1)[0]
+
+    @cached_property
+    def _body_tokens(self) -> frozenset[str]:
+        return frozenset(sources._identity_distinctive_tokens(self._body))
+
+    @cached_property
+    def _body_phrase(self) -> str:
+        return sources._identity_comparison_phrase(self._body)
+
+    def corroborate(self, ref: dict, *, assigned: bool = False) -> tuple[str | None, float, str | None]:
+        """Conservative user identity gate; returns signal, score, rejection reason.
+
+        ``assigned``: a person gave this file to this reference, so whatever
+        title the file declares for itself may stand for the cited one.
+        """
+        metadata = self._metadata
+        ref_doi = _doi(ref.get("doi")); found_doi = self._found_doi
+        if ref_doi and found_doi and ref_doi != found_doi:
+            return "doi", 0.0, "identity_mismatch"
+        if ref_doi and found_doi == ref_doi and (
+            metadata.get("doi") or _identifier_in_body(self._text, ref_doi)
+        ):
+            return "doi", 1.0, None
+        ref_pmid = _norm(ref.get("pmid")); found_pmid = _norm(metadata.get("pmid"))
+        if ref_pmid and found_pmid and ref_pmid == found_pmid:
+            return "pmid", 1.0, None
+        # Never use a DOI appearing only after a bibliography boundary as corroboration.
+        title_candidates = [ref.get("title") or ref.get("raw_entry") or ""]
+        # The file's own title is always found in the file, so it counts only
+        # when the reference holds it too; otherwise any page with the same
+        # author and year would be linked to the reference.
+        declared = str(metadata.get("title") or "")
+        alternates = list(ref.get("alternate_titles") or []) if declared else []
+        title_candidates.extend(alternates)
+        named = conflict = False
+        if declared and not assigned:
+            named, conflict = compare_declared_title(
+                declared, str(ref.get("title") or ""), alternates, str(ref.get("raw_entry") or ""))
+        if declared and (assigned or named):
+            title_candidates.append(declared)
+        body, got = self._body, self._body_tokens
+        overlap = max(
+            (len(tokens_of(title) & got) / max(len(tokens_of(title)), 1)
+             for title in (str(written) for written in title_candidates if written)),
+            default=0.0,
+        )
+        author_ok, year_ok = self._author_and_year(ref)
+        if overlap >= 0.75 and author_ok and year_ok and not conflict:
+            return "title_author_year", round(overlap, 3), None
+        score = round(overlap, 3)
+        # ``ingest`` reads the score alone: a page whose title is the problem
+        # must stay below every threshold that links a file.
+        if declared and not assigned and (conflict or overlap < 0.75):
+            score = min(score, 0.5)
+        if overlap >= 0.55 or (author_ok and year_ok):
+            return "tokens", score, "needs_manual_confirmation"
+        return "tokens", score, "insufficient_identity"
+
+    def _author_and_year(self, ref: dict) -> tuple[bool, bool]:
+        author_phrase = phrase_of(str(ref.get("ay_surname") or ""))
+        year = str(ref.get("year") or "")
+        author_ok = not author_phrase or f" {author_phrase} " in f" {self._body_phrase} "
+        return author_ok, not year or bool(re.search(rf"(?<!\d){re.escape(year)}(?!\d)", self._body))
+
+    def only_by_author_and_year(self, refs: list[dict]) -> dict | None:
+        """The one reference whose author and year the file shows, or none."""
+        matching = (ref for ref in refs if ref.get("ay_surname") and ref.get("year")
+                    and all(self._author_and_year(ref))
+                    and self.corroborate(ref)[2] != "identity_mismatch")
+        shown = list(islice(matching, 2))
+        return shown[0] if len(shown) == 1 else None
+
+
+def corroborate_user(ref: dict, text: str, metadata: dict | None = None, *,
+                     assigned: bool = False) -> tuple[str | None, float, str | None]:
+    """``UserText.corroborate`` for a single reference."""
+    return UserText(text, metadata).corroborate(ref, assigned=assigned)
+
+
+def holds_program_text(run_dir: str, ref: dict, *, tier: str) -> bool:
+    """Whether the run holds a ``tier`` text the program matched to the cited work.
+
+    A user file that would take its place is stored only once the user accepts
+    the warning, so a checked text is never replaced silently.
+    """
+    return any(
+        entry.get("ref_id") == ref.get("id") and entry.get("tier") == tier
+        and entry.get("mapping") != "operator_attested"
+        for entry in sources.load_manifest(run_dir).get("entries", [])
     )
-    title_candidates = [ref.get("title") or ref.get("raw_entry") or ""]
-    title_candidates.extend(metadata.get("alternate_titles") or [])
-    if metadata.get("title"):
-        title_candidates.append(metadata["title"])
-    visible_identity_text = sources._identity_visible_text(identity_text)
-    body = re.split(r"(?i)\b(?:references|bibliography)\b", visible_identity_text, maxsplit=1)[0]
-    got = sources._identity_distinctive_tokens(body)
-    overlap = max(
-        (len(sources._identity_distinctive_tokens(title) & got)
-         / max(len(sources._identity_distinctive_tokens(title)), 1)
-         for title in title_candidates if title),
-        default=0.0,
-    )
-    author_phrase = sources._identity_comparison_phrase(str(ref.get("ay_surname") or ""))
-    year = str(ref.get("year") or "")
-    body_phrase = sources._identity_comparison_phrase(body)
-    author_ok = not author_phrase or f" {author_phrase} " in f" {body_phrase} "
-    year_ok = not year or re.search(rf"(?<!\d){re.escape(year)}(?!\d)", body)
-    if overlap >= 0.75 and author_ok and year_ok:
-        return "title_author_year", round(overlap, 3), None
-    if overlap >= 0.55 or (author_ok and year_ok):
-        return "tokens", round(overlap, 3), "needs_manual_confirmation"
-    return "tokens", round(overlap, 3), "insufficient_identity"
+
+
+def attested_abstract_rejection(ref: dict, text: str, metadata: dict | None) -> dict | None:
+    """An abstract whose DOI or PMID names another work: the user must accept the warning."""
+    signal, _score, failure = corroborate_user(ref, text, metadata)
+    ref_pmid, found_pmid = _norm(ref.get("pmid")), _norm((metadata or {}).get("pmid"))
+    # A DOI that matches the cited one outweighs a mistyped cited PMID.
+    doi_confirmed = signal == "doi" and failure is None and bool(_doi((metadata or {}).get("doi")))
+    pmid_conflict = bool(ref_pmid and found_pmid and ref_pmid != found_pmid) and not doi_confirmed
+    if failure != "identity_mismatch" and not pmid_conflict:
+        return None
+    return {"outcome": "identity_mismatch",
+            "signal": signal if failure == "identity_mismatch" else "pmid", "score": 0.0,
+            "reason": "the file identifies a different work than the cited one"}
 
 
 def identity_view(ref: dict, resolve_result: dict | None = None) -> dict:
@@ -447,6 +546,8 @@ def ingest_file(
     supplied_via: str | None = None,
     source_ref: str | None = None,
     identity_attested: bool = False,
+    resolve_result: dict | None = None,
+    accepted_identity_warnings: tuple[str, ...] = (), accepted_page_doi: str | None = None,
 ) -> dict:
     """Admit one explicit user source through the tier-specific identity gate.
 
@@ -471,41 +572,127 @@ def ingest_file(
         and supplied_via.startswith("controlled_task_answer:")
     ):
         raise ValueError("identity attestation requires authenticated controlled task provenance")
-    if identity_attested:
+    attested = identity_attested
+    if attested:
         signal, score, failure = "operator_confirmation", 1.0, None
     else:
-        signal, score, failure = corroborate_user(ref, text, metadata)
+        # The caller chose the reference; only an agent's choice is not a person's.
+        signal, score, failure = corroborate_user(
+            ref, text, metadata,
+            assigned=supplied_by == "user" or supplied_by.startswith("operator:"))
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    manifest = sources.load_manifest(run_dir)
+    held = [e for e in manifest.get("entries", []) if e.get("ref_id") == ref.get("id")
+            and e.get("tier") == tier and e.get("sha256") == digest]
     if failure:
         return {"outcome": failure, "file": path, "signal": signal, "score": score,
                 "ref_id": ref.get("id"), "ref_number": ref.get("ref_number")}
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    manifest = sources.load_manifest(run_dir)
-    if any(e.get("ref_id") == ref.get("id") and e.get("tier") == tier and e.get("sha256") == digest
-           for e in manifest.get("entries", [])):
+    # A file naming another work, a replaced matched text and Resolve's own
+    # doubts are stored only once the user accepts each warning.
+    foreign, accepted_identity_warnings, uncovered = accepted_page.for_abstract(
+        accepted_page_doi, metadata, attested and tier == "abstract" and (
+            attested_abstract_rejection(ref, text, metadata) is not None), accepted_identity_warnings)
+    if held and attested:
+        # A held user-attested copy stands only if it accepted every warning
+        # raised now: otherwise the user re-accepts with the same file.
+        raised = identity_warnings.raised_for_user_text(
+            run_dir, ref, resolve_result, tier=tier, foreign=foreign)
+        held = [e for e in held if e.get("identity_status") != "operator_attested"
+                or ((accepted := identity_warnings.accepted_on_text(
+                    e.get("accepted_identity_warnings"))) is not None
+                    and not identity_warnings.unaccepted(raised, accepted))]
+    # A copy of the text the run already holds replaces nothing.
+    if held:
         return {"outcome": "duplicate", "file": path, "signal": signal, "score": score,
                 "ref_id": ref.get("id"), "ref_number": ref.get("ref_number")}
+    warned, refused = identity_warnings.check_user_text(
+        run_dir, ref, resolve_result, tier=tier, foreign=foreign, attested=attested,
+        accepted=accepted_identity_warnings,
+        detail={"file": path, "ref_id": ref.get("id"), "ref_number": ref.get("ref_number"), **uncovered})
+    if refused is not None:
+        return refused
     archived = archive_original(run_dir, path, ref=ref, tier=tier)
+    # Declared identifiers nothing verified (a missing resolve result means
+    # unresolved) must not become Library work columns or aliases.
+    library_ref = _library_ref_for_resolution(
+        identity_view(ref, resolve_result),
+        library_resolution(run_dir, ref["id"], resolve_result))
+    provenance_via = supplied_via or f"user_{tier}"
     try:
         flat = sources.store_provided_raw(run_dir, path, ref=ref)
-        provenance_via = supplied_via or f"user_{tier}"
+        from core.app.library import catalog, metadata as library_metadata
+
+        metadata_fields = library_metadata.metadata_from_resolution(resolve_result)
+        provenance = library_metadata.provenance_from_resolution(resolve_result)
+        provenance.update({
+            "kind": tier,
+            "provider": "user_source",
+            "method": "manual_ingest",
+            "supplied_by": supplied_by,
+            "supplied_via": provenance_via,
+            "content_sha256": content_store._sha256_file(path),
+        })
+        if source_ref and str(source_ref).startswith(("http://", "https://")):
+            provenance["source_url"] = source_ref
+        # The user's file confirms the identity for this run; the cross-run
+        # Library is a side effect. A reference with no stable identity
+        # (store_text records why) or one the Library refuses as a conflict
+        # keeps its text in this run, and its row records the reason.
+        library_item_id = None
+        record_in_library, library_skip_reason = True, None
+        if warned:
+            # Later runs would reuse it as the cited work without the warnings.
+            record_in_library, library_skip_reason = False, "identity_warning_accepted"
+        elif content_store._primary_identity(library_ref) is not None:
+            try:
+                catalog.record_work(
+                    run_dir,
+                    library_ref,
+                    metadata=metadata_fields,
+                    archive_ref=library_ref,
+                    # Resolve owns the durable validated snapshot. Manual source
+                    # admission adds metadata and an original without rewriting it.
+                    resolution=None,
+                    provenance=provenance,
+                )
+                archived_library_item = content_store.archive_user_original(
+                    run_dir,
+                    path,
+                    ref=library_ref,
+                    supplied_via=provenance_via,
+                    supplied_by=supplied_by,
+                    file_format="html" if ext in {".html", ".htm"} else None,
+                    move=False,
+                )
+            except LibraryIdentityConflict as exc:
+                logging.getLogger(__name__).warning(
+                    "Library write refused for %s: %s; the user source is stored "
+                    "in this run only", ref.get("id"), exc,
+                )
+                record_in_library, library_skip_reason = False, "identity_conflict"
+            else:
+                if not isinstance(archived_library_item, dict) or not archived_library_item.get("library_item_id"):
+                    raise RuntimeError("Library did not archive the accepted original source")
+                library_item_id = archived_library_item["library_item_id"]
         entry = sources.store_text(
             run_dir, ref, tier, "user", text,
             source_ref=source_ref or flat or os.path.abspath(path),
-            mapping=("operator_attested" if identity_attested else
+            mapping=("operator_attested" if attested else
                      "deterministic" if signal in {"doi", "pmid"} else "model_corroborated"),
             signal=signal, score=score, supplied_by=supplied_by, supplied_via=provenance_via,
-            identity_status=("operator_attested" if identity_attested else "exact_identifier" if signal in {"doi", "pmid"}
+            identity_status=("operator_attested" if attested else "exact_identifier" if signal in {"doi", "pmid"}
                              else "externally_corroborated_text"),
-            identity_note=("identity confirmed by the authenticated operator through the controlled task answer"
-                           if identity_attested else "user supplied text matched the resolved DOI/PMID"
+            identity_note=(identity_warnings.identity_note(warned)
+                           if attested else "user supplied text matched the resolved DOI/PMID"
                            if signal in {"doi", "pmid"}
                            else "user supplied text corroborated by title, author and year"),
             file_format=("html" if ext in {".html", ".htm"} else None),
+            library_item_id=library_item_id,
+            library_ref=library_ref,
+            record_in_library=record_in_library,
+            library_skip_reason=library_skip_reason,
+            accepted_identity_warnings=warned,
         )
-        content_store.archive_user_original(run_dir, path, ref=ref,
-                                            supplied_via=provenance_via,
-                                            file_format="html" if ext in {".html", ".htm"} else None,
-                                            move=False)
     except Exception as exc:
         return {"outcome": "unreadable", "file": path, "error": str(exc)}
     return {"outcome": "accepted_" + tier, "file": path, "ref_id": ref.get("id"),
@@ -515,50 +702,99 @@ def ingest_file(
             "identity_note": entry.get("identity_note")}
 
 
-def ingest_directory(run_dir: str, ref_by_id: dict[str, dict], directory: str, *, tier: str = "fulltext",
-                     auto_threshold: float = sources.AUTO_THRESHOLD) -> list[dict]:
+def directory_files(directory: str, *, tier: str) -> list[str]:
+    """The files ``ingest_directory`` reads, in its order."""
     allowed = ({".html", ".htm", ".txt", ".md", ".markdown"} if tier == "abstract"
                else set(__import__("core.parse.extract", fromlist=["supported_extensions"]).supported_extensions()))
+    paths = [os.path.join(directory, name) for name in sorted(os.listdir(directory))]
+    return [path for path in paths
+            if os.path.isfile(path) and Path(path).suffix.lower() in allowed]
+
+
+def _already_stored(entries: list[dict], ref_by_id: dict[str, dict], tier: str, text: str) -> dict | None:
+    """The duplicate row for a file whose text an earlier run linked here."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    for entry in entries:
+        ref = ref_by_id.get(entry.get("ref_id"))
+        if ref and entry.get("tier") == tier and entry.get("sha256") == digest:
+            return {"outcome": "duplicate", "ref_id": entry["ref_id"], "ref_number": ref.get("ref_number"),
+                    "signal": entry.get("match_signal") or "tokens", "score": float(entry.get("match_score") or 0.0)}
+    return None
+
+
+def scored_refs(refs: list[dict], parsed: dict, supplied: UserText | None = None) -> tuple[list[tuple], list[str]]:
+    """The references a read file corroborates, best first, and why the others do not."""
+    candidates, failures = [], []
+    supplied = supplied or UserText(parsed["text"], parsed.get("identity"))
+    for ref in refs:
+        sig, score, failure = supplied.corroborate(ref)
+        if not failure:
+            candidates.append((score, sig, ref))
+        else:
+            failures.append(failure)
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates, failures
+
+
+def automatic_ref(candidates: list[tuple], threshold: float) -> dict | None:
+    """The one reference a folder file goes to by itself, or none."""
+    tied = len(candidates) > 1 and candidates[0][0] == candidates[1][0]
+    if not candidates or tied or candidates[0][0] < threshold:
+        return None
+    return candidates[0][2]
+
+
+def ingest_directory(run_dir: str, ref_by_id: dict[str, dict], directory: str, *, tier: str = "fulltext",
+                     auto_threshold: float = sources.AUTO_THRESHOLD,
+                     resolve_by_id: dict[str, dict] | None = None) -> list[dict]:
     refs = list((ref_by_id or {}).values())
     results = []
-    for name in sorted(os.listdir(directory)):
-        path = os.path.join(directory, name)
-        if os.path.isfile(path) and Path(path).suffix.lower() in allowed:
-            candidates = []
-            failures = []
-            parsed = read_user_source(path, tier=tier)
-            if parsed.get("outcome") != "ok":
-                results.append({"outcome": parsed.get("outcome", "unreadable"), "file": path,
-                                "ref_id": None, "ref_number": None})
-                continue
-            for ref in refs:
-                sig, score, failure = corroborate_user(
-                    ref, parsed["text"], parsed.get("identity"))
-                if not failure:
-                    candidates.append((score, sig, ref))
-                else:
-                    failures.append(failure)
-            candidates.sort(key=lambda item: item[0], reverse=True)
-            # A score tie does not identify which citation the file belongs to.
-            # Even when tied refs share an identifier, keep the directory API
-            # conservative and require explicit mapping; this avoids silently
-            # duplicating one supplied source across references.
-            tied = [item for item in candidates
-                    if candidates and item[0] == candidates[0][0]]
-            if len(tied) > 1:
-                results.append({"outcome": "needs_manual_confirmation", "file": path,
-                                "ref_id": None, "ref_number": None,
-                                "score": candidates[0][0], "reason": "top_score_tie"})
-                continue
-            if not candidates or candidates[0][0] < auto_threshold:
-                if not candidates and failures and len(set(failures)) == 1:
-                    outcome = failures[0]
-                else:
-                    outcome = "needs_manual_confirmation"
-                results.append({"outcome": outcome, "file": path,
-                                "ref_id": candidates[0][2].get("id") if candidates else None,
-                                "ref_number": candidates[0][2].get("ref_number") if candidates else None,
-                                "score": candidates[0][0] if candidates else 0.0})
+    entries = None  # the manifest, read again only after a file may have changed it
+    for path in directory_files(directory, tier=tier):
+        parsed = read_user_source(path, tier=tier)
+        if parsed.get("outcome") != "ok":
+            results.append({"outcome": parsed.get("outcome", "unreadable"), "file": path,
+                            "ref_id": None, "ref_number": None})
+            continue
+        supplied = UserText(parsed["text"], parsed.get("identity"))
+        candidates, failures = scored_refs(refs, parsed, supplied)
+        # A score tie does not identify which citation the file belongs to.
+        # Even when tied refs share an identifier, keep the directory API
+        # conservative and require explicit mapping; this avoids silently
+        # duplicating one supplied source across references.
+        ref = automatic_ref(candidates, auto_threshold)
+        # A rule that now asks first must not ask again about a file it already took.
+        if not ref and entries is None:
+            entries = sources.load_manifest(run_dir).get("entries", [])
+        stored = None if ref else _already_stored(entries, ref_by_id, tier, parsed["text"])
+        if stored:
+            results.append({**stored, "file": path})
+            continue
+        if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+            results.append({"outcome": "needs_manual_confirmation", "file": path,
+                            "ref_id": None, "ref_number": None,
+                            "score": candidates[0][0], "reason": "top_score_tie"})
+            continue
+        if ref is None:
+            if not candidates and failures and len(set(failures)) == 1:
+                outcome = failures[0]
             else:
-                results.append(ingest_file(run_dir, candidates[0][2], path, tier=tier))
+                outcome = "needs_manual_confirmation"
+            likely, score = (candidates[0][2], candidates[0][0]) if candidates else (None, 0.0)
+            if likely is None and outcome == "needs_manual_confirmation":
+                likely = supplied.only_by_author_and_year(refs)
+                score = supplied.corroborate(likely)[1] if likely else 0.0
+            results.append({"outcome": outcome, "file": path,
+                            "ref_id": likely.get("id") if likely else None,
+                            "ref_number": likely.get("ref_number") if likely else None,
+                            "score": score})
+        else:
+            results.append(ingest_file(
+                run_dir,
+                ref,
+                path,
+                tier=tier,
+                resolve_result=(resolve_by_id or {}).get(ref.get("id")),
+            ))
+            entries = None
     return results

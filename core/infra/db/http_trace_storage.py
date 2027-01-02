@@ -67,7 +67,8 @@ def normalize_http_attempt(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"raw HTTP attempt {key} must be nonempty text or null")
     stage = out.get("jury_stage")
     if stage is not None and stage not in {
-        "support_gate", "full_support_gate", "contrary_gate", "topic_gate",
+        "support_gate", "overclaim_gate", "full_support_gate",
+        "contrary_gate", "topic_gate",
         "explanation_evidence", "jury2",
     }:
         raise ValueError("raw HTTP attempt jury_stage is invalid")

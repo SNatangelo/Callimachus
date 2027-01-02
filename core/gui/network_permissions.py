@@ -105,6 +105,12 @@ class PermissionStore:
             raise ValueError("remembered network permissions exceed the storage limit")
         return serialized
 
+    def clear_memory(self) -> None:
+        """Honour no earlier grant, whether or not storage could be cleared."""
+        with self._lock:
+            self._session.clear()
+            self._always.clear()
+
     def entries(self) -> list[dict[str, Any]]:
         """Return detached records for the permission manager."""
         with self._lock:
@@ -201,12 +207,14 @@ class PermissionController:
         ask: Callable[[dict[str, Any]], str],
         send: Callable[[str], None],
         on_error: Callable[[str], None] | None = None,
+        on_control: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._key = key if type(key) is str and _HEX_64.fullmatch(key) is not None else None
         self._store = store
         self._ask = ask
         self._send = send
         self._on_error = on_error
+        self._on_control = on_control
         self._buffer = ""
         self._passthrough_until_newline = False
         self._buffer_lock = threading.RLock()
@@ -303,6 +311,21 @@ class PermissionController:
 
         # An authenticated control frame is not ordinary diagnostic output.
         # Invalid authenticated payloads are consumed without granting access.
+        if isinstance(payload, dict) and payload.get("type") == "source_correction_ack":
+            keys = set(payload)
+            if (
+                keys in ({"type", "request_id", "status"}, {"type", "request_id", "status", "error"})
+                and isinstance(payload.get("request_id"), str)
+                and _HEX_32.fullmatch(payload["request_id"]) is not None
+                and payload.get("status") in {"pending", "applied", "stale", "failed"}
+                and ("error" not in payload or isinstance(payload["error"], str))
+                and self._on_control is not None
+            ):
+                try:
+                    self._on_control(payload)
+                except Exception:
+                    self._report_error("Source correction acknowledgement could not be handled.")
+            return ""
         if type(payload) is not dict or set(payload) != {"type", "request_id", "scope"}:
             return ""
         if payload.get("type") != "network_request":
@@ -491,6 +514,7 @@ def ask_permission(parent, QtWidgets, scope: dict[str, Any], language: str = "en
         button_row.addWidget(button)
 
     dialog.exec()
+    dialog.deleteLater()
     choice = selected["choice"]
     return choice if choice in _CHOICES else "deny"
 
@@ -578,3 +602,4 @@ def manage_permissions(parent, QtWidgets, store: PermissionStore, language: str 
 
     revoke.clicked.connect(revoke_selected)
     dialog.exec()
+    dialog.deleteLater()

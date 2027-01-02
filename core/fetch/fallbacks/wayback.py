@@ -107,7 +107,9 @@ def _springer_legacy_alias(url: str) -> str | None:
     return urllib.parse.urlunsplit(("http", parsed.netloc, "/content/pdf/" + doi_pdf, parsed.query, parsed.fragment))
 
 
-def build_candidates(urls, *, fetch_url, seen=None, max_lookups: int = 3) -> list[dict]:
+def build_candidates(
+    urls, *, fetch_url, seen=None, max_lookups: int = 3, version_of=None,
+) -> list[dict]:
     """Turn original URLs into archived-snapshot fetch candidates.
 
     At most ``max_lookups`` distinct non-archive URLs are looked up (archive.org
@@ -119,8 +121,13 @@ def build_candidates(urls, *, fetch_url, seen=None, max_lookups: int = 3) -> lis
     for url in urls:
         if looked >= max_lookups:
             break
-        if not url or url in seen or _is_archive_url(url):
+        if not url or url in seen:
             continue
+        try:
+            if _is_archive_url(url):
+                continue
+        except ValueError:
+            continue  # malformed: there is no address to look up
         alias = _springer_legacy_alias(url)
         if alias and alias in seen:
             continue
@@ -137,15 +144,36 @@ def build_candidates(urls, *, fetch_url, seen=None, max_lookups: int = 3) -> lis
             continue
         seen.add(snapshot)
         kind = "pdf" if lookup_url.split("?", 1)[0].rstrip("/").lower().endswith(".pdf") else "html"
-        out.append({
+        spec = {
             "url": snapshot,
             "kind": kind,
             "method": "wayback",
             "fallback_stage": "wayback",
             "referer": None,
             "discovery_reason": f"wayback snapshot of {lookup_url}",
-        })
+        }
+        if version_of is not None:
+            spec["content_version"] = version_of(lookup_url)
+        out.append(spec)
     return out
+
+
+def snapshot_content_version(
+    original: str | None, original_versions: dict, *, cited_is_preprint: bool,
+) -> str:
+    """The version of an archived snapshot: the version of the page it archived.
+
+    A snapshot of a preprint server's page is the preprint, not the version of
+    record.  When the citation is itself a preprint, that preprint is what the
+    citation names, as for the live fetch.
+    """
+    from core.resolve import sources
+
+    if not cited_is_preprint and original:
+        version = sources.content_version_for(original, original_versions.get(original))
+        if version in sources.NON_RECORD_VERSIONS:
+            return version
+    return sources.PUBLISHED_VERSION
 
 
 _WALL_MARKERS = (

@@ -36,7 +36,7 @@ class ParseReviewController:
             )
             if not tasks:
                 return []
-            references = {ref.ref_id: ref for ref in repo.list_references()}
+            references = {ref.ref_id: ref for ref in repo.list_effective_references()}
             claims = {claim.claim_id: claim for claim in repo.list_claims()}
             views: list[dict[str, Any]] = []
             for task in tasks:
@@ -66,6 +66,14 @@ class ParseReviewController:
                     ]
                 views.append(view)
             return views
+        finally:
+            repo.close()
+
+    def list_sources(self) -> list[dict[str, str]]:
+        repo = RunRepository.open_readonly(self.run_dir)
+        try:
+            return [{"id": ref.ref_id, "label": f"[{ref.ref_number}] {ref.raw_entry}"}
+                    for ref in repo.list_effective_references()]
         finally:
             repo.close()
 

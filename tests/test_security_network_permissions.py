@@ -341,7 +341,11 @@ def _fake_widgets(choice: str):
             self.children = []
             self.layouts = []
             self.accepted = False
+            self.deleted = False
             state.dialogs.append(self)
+
+        def deleteLater(self):
+            self.deleted = True
 
         def setObjectName(self, name):
             self.object_name = name

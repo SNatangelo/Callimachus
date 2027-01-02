@@ -8,13 +8,29 @@ from __future__ import annotations
 import csv
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 import xml.etree.ElementTree as ET
 
 from .journal_authority import normalize_issn
 
 
+class NlmParse(NamedTuple):
+    records: list[dict]
+    parsed: int  # blocks carrying both NlmId and JournalTitle
+    skipped_invalid_issn: int  # parsed blocks whose every ISSN value is invalid
+    # Invalid ISSN values dropped from kept records that also carry a valid ISSN.
+    dropped_invalid_issn: int = 0
+
+
 def nlm_records(text: str) -> list[dict]:
+    return parse_nlm(text).records
+
+
+def parse_nlm(text: str) -> NlmParse:
     records = []
+    parsed = 0
+    skipped_invalid_issn = 0
+    dropped_invalid_issn = 0
     for block in text.split("--------------------------------------------------------"):
         values = {}
         for line in block.splitlines():
@@ -26,22 +42,34 @@ def nlm_records(text: str) -> list[dict]:
         title = values.get("JournalTitle")
         if not record_id or not title:
             continue
+        parsed += 1
         aliases = [
             value for key in ("MedAbbr", "IsoAbbr")
             if (value := values.get(key))
         ]
-        issns = [
-            value for key in ("ISSN (Print)", "ISSN (Online)")
-            if (value := values.get(key))
-        ]
+        issns = []
+        supplied_issns = 0
+        for key in ("ISSN (Print)", "ISSN (Online)"):
+            value = values.get(key)
+            if value:
+                supplied_issns += 1
+            # One malformed ISSN must not fail the whole catalog build.
+            if value and normalize_issn(value) is not None:
+                issns.append(value)
+        if supplied_issns and not issns:
+            # Counted, never silent: the caller bounds how many may be lost.
+            skipped_invalid_issn += 1
         if issns:
+            # A record kept through its valid ISSN still loses its invalid one;
+            # counted for the update summary, never part of the abort rule.
+            dropped_invalid_issn += supplied_issns - len(issns)
             records.append({
                 "record_id": "nlm:" + record_id,
                 "canonical_title": title,
                 "aliases": aliases,
                 "issns": issns,
             })
-    return records
+    return NlmParse(records, parsed, skipped_invalid_issn, dropped_invalid_issn)
 
 
 def csv_records(path: Path):

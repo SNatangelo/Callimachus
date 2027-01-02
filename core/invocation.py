@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Iterable
 
 
@@ -90,6 +90,13 @@ def run_prefix(
     ):
         executable = project_venv_executable(platform_name)
     return _shell_command((executable, "run.py"), platform_name)
+
+
+def shared_run_prefix() -> str:
+    """Return the prefix for a file others may read: the program's name, no folder of this computer."""
+    if getattr(sys, "frozen", False):
+        return run_prefix(executable=PurePath(sys.executable).name)
+    return "python run.py"
 
 
 def format_run_examples(text: str) -> str:

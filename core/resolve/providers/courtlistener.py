@@ -32,6 +32,7 @@ try:
     from core.resolve import http as _http
 except ImportError:  # direct execution
     from resolve import http as _http
+from ..word_lists import word_list
 
 NAME = "courtlistener"
 CREDENTIAL_SPECS = ({
@@ -76,14 +77,7 @@ _PARTY_TAIL_RE = re.compile(r"^\s*(?P<name>" + _PARTY_TOKEN + r"(?:\s+" + _PARTY
 
 # Tokens shared by so many case names that agreement on them proves nothing. The
 # check below needs a *distinctive* word in common, so these are not counted.
-_GENERIC = {
-    "the", "of", "and", "for", "inc", "llc", "llp", "ltd", "co", "corp", "corporation",
-    "company", "et", "al", "state", "states", "united", "city", "county", "town",
-    "dept", "department", "board", "commission", "commissioner", "secretary",
-    "director", "administrator", "attorney", "general", "america", "american",
-    "national", "federal", "government", "district", "county's", "office", "agency",
-    "association", "committee", "council", "authority", "service", "services",
-}
+_GENERIC = set(word_list("venue_words", "common_words_in_case_names"))
 
 
 def api_token(environ: dict[str, str] | None = None) -> str | None:

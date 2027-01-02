@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import textwrap
 import zipfile
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -117,7 +118,7 @@ _CASE_SPECS = [
         "lines": [
             (
                 "PDF superscript claim demonstrates the parser behavior across a longer body of text "
-                "with enough alphabetic content to pass the quality gate before the citation marker.1"
+                "with enough alphabetic content to pass the quality gate before the citation marker.{sup:1}"
             ),
             (
                 "Additional prose keeps the extracted text comfortably above the minimum threshold so "
@@ -377,10 +378,20 @@ def _pdf_escape(text: str) -> str:
 
 def _write_pdf(path: Path, lines: list[str]) -> None:
     stream_lines = ["BT", "/F1 12 Tf", "72 760 Td"]
-    for idx, line in enumerate(lines):
+    # A line longer than the page is clipped by a real reader: wrap at 80 characters.
+    # "{sup:1}" ends a line with a digit set raised, as a real superscript is.
+    shown = []
+    for line in lines:
+        text, _, raised = line.partition("{sup:")
+        pieces = textwrap.wrap(text, 80) or [""]
+        shown.extend((piece, "") for piece in pieces[:-1])
+        shown.append((pieces[-1], raised.rstrip("}")))
+    for idx, (text, raised) in enumerate(shown):
         if idx:
             stream_lines.append("0 -18 Td")
-        stream_lines.append(f"({_pdf_escape(line)}) Tj")
+        stream_lines.append(f"({_pdf_escape(text)}) Tj")
+        if raised:
+            stream_lines.append(f"/F1 8 Tf 5 Ts ({_pdf_escape(raised)}) Tj 0 Ts /F1 12 Tf")
     stream_lines.append("ET")
     stream = "\n".join(stream_lines).encode("latin-1", errors="replace")
     objects = [
@@ -461,7 +472,7 @@ def _normalize_result(result: dict) -> dict:
         # These historical semantic fixtures deliberately stay additive-only.
         for field in (
             "parser_sentence_index", "marker_group_index", "marker_group_count",
-            "marker_start", "marker_end",
+            "marker_start", "marker_end", "marker_display",
         ):
             claim.pop(field, None)
         old_claim_id = claim.get("id")
@@ -550,7 +561,12 @@ def _generate_cases() -> list[dict]:
     _write_inputs()
     cases = []
     for spec in _CASE_SPECS:
-        result, debug_md = _run_case(spec)
+        try:
+            result, debug_md = _run_case(spec)
+        except ValueError as error:  # a refused manuscript is recorded as its refusal
+            expected = {"error": type(error).__name__, "message": str(error).split(": ")[0]}
+        else:
+            expected = {"result": result, "debug_md": debug_md}
         cases.append(
             {
                 "name": spec["name"],
@@ -559,10 +575,7 @@ def _generate_cases() -> list[dict]:
                 "citations_mode": spec.get("citations_mode", "auto"),
                 "ocr_stub_text": spec.get("ocr_stub_text"),
                 "ocr_stub_method": spec.get("ocr_stub_method"),
-                "expected": {
-                    "result": result,
-                    "debug_md": debug_md,
-                },
+                "expected": expected,
             }
         )
     return cases
@@ -574,6 +587,14 @@ class TestParseGolden(unittest.TestCase):
     def test_parse_golden(self):
         for case in load_cases():
             with self.subTest(case=case["name"]):
+                refused = case["expected"].get("error")
+                if refused:
+                    # Markers were read but no reference list was: the manuscript is refused.
+                    with self.assertRaises(ValueError) as caught:
+                        _run_case(case)
+                    self.assertEqual(type(caught.exception).__name__, refused)
+                    self.assertIn(case["expected"]["message"], str(caught.exception))
+                    continue
                 result, debug_md = _run_case(case)
                 self.assertEqual(result, case["expected"]["result"])
                 self.assertEqual(debug_md, case["expected"]["debug_md"])

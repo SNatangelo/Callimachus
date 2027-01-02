@@ -17,25 +17,27 @@ PLATFORMS = (
     {"platform": "macos-x64", "os": "macos-15-intel"},
 )
 WINDOWS_FILES = frozenset({
-    "packaging/build_windows_installer.py",
-    "packaging/install_vc_runtime.ps1",
-    "packaging/smoke_windows_installer.py",
-    "packaging/windows-installer.nsi",
-    "packaging/NSIS-3.10-LICENSE.txt",
+    "packaging/windows/build_installer.py",
+    "packaging/windows/install_vc_runtime.ps1",
+    "packaging/windows/smoke_installer.py",
+    "packaging/windows/installer.nsi",
+    "packaging/windows/NSIS-3.10-LICENSE.txt",
     "tests/test_windows_installer_build.py",
 })
 LINUX_FILES = frozenset({
-    "packaging/collect_ubuntu_sources.py",
-    "tests/test_ubuntu_sources.py",
+    "packaging/linux/collect_ubuntu_sources.py",
+    "packaging/linux/launcher.sh",
 })
 MACOS_FILES = frozenset({
-    "packaging/build_macos.py",
-    "packaging/smoke_macos.py",
+    "packaging/macos/patch_pyside_requirements.py",
+    "packaging/macos/prepare_bindings.sh",
+    "packaging/macos/prepare_cryptography.py",
+    "packaging/macos/prepare_runtime.sh",
 })
 DOCUMENTATION_FILES = frozenset({
     "README.md", "DEPLOYMENT.md", "LICENSING.md", "CLA.md", "CONTRIBUTING.md",
 })
-DOCUMENTATION_PREFIXES = ("docs/", "knowledge/", "assets/readme/")
+DOCUMENTATION_PREFIXES = ("docs/", "assets/readme/")
 
 
 def select_platforms(changed_files: set[str] | None) -> list[dict[str, str]]:

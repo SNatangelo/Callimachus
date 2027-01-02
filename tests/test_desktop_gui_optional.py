@@ -2,10 +2,7 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
-
-import sqlite3
 import json
-import re
 import sys
 import threading
 import time
@@ -14,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.gui.desktop import _source_summary_html, _stylesheet, load_translations
+from core.gui.desktop import _stylesheet, load_translations
+from core.gui.sources.summary_html import _source_summary_html
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +52,6 @@ def _process_events_until(app, predicate, timeout=3.0):
     return False
 
 
-
-
 def _select_gui_settings_category(window, category):
     if category == "models":
         rows = window._settings_rows
@@ -66,24 +62,10 @@ def _select_gui_settings_category(window, category):
         _select_jury_provider(window, provider)
         return
     index = next(
-        index for index in range(window.settings_categories.count())
+        index for index in range(len(window.settings_tabs.keys))
         if window._settings_categories_key(index) == category
     )
-    window.settings_categories.setCurrentRow(index)
-
-
-def _general_setting(window, object_name):
-    from PySide6 import QtWidgets
-
-    window.navigation.setCurrentRow(3)
-    QtWidgets.QApplication.instance().processEvents()
-    _select_gui_settings_category(window, "general")
-    QtWidgets.QApplication.instance().processEvents()
-    editors = window.findChildren(QtWidgets.QWidget, object_name)
-    assert editors
-    # Rendering a settings category replaces its old widgets with deleteLater;
-    # use the newest editor while Qt drains deferred deletions.
-    return editors[-1]
+    window._select_settings_category(index)
 
 
 def _personalization_setting(window, object_name):
@@ -111,17 +93,6 @@ def _enable_cli_console(window):
     return control
 
 
-def _set_theme(window, dark):
-    from PySide6 import QtWidgets
-
-    control = _personalization_setting(window, "appearanceDark" if dark else "appearanceLight")
-    assert isinstance(control, QtWidgets.QPushButton)
-    control.click()
-    QtWidgets.QApplication.instance().processEvents()
-    assert window._dark == bool(dark)
-    return control
-
-
 def _select_jury_provider(window, provider, role="jury1"):
     from PySide6 import QtWidgets
     window._show_jury_models(role)
@@ -141,24 +112,6 @@ def _select_jury_provider(window, provider, role="jury1"):
                                             QtWidgets.QSpinBox, QtWidgets.QCheckBox))]
             window._settings_editors[name] = editors[0] if editors else field
     return chooser
-
-
-def _jury_setting_editor(chooser, name):
-    from PySide6 import QtWidgets
-
-    for caption in chooser.config.findChildren(QtWidgets.QLabel, "settingCaption"):
-        if caption.property("settingName") != name:
-            continue
-        layout = caption.parentWidget().layout()
-        row = layout.getWidgetPosition(caption)[0]
-        field = layout.itemAt(row, QtWidgets.QFormLayout.ItemRole.FieldRole).widget()
-        combos = field.findChildren(QtWidgets.QComboBox)
-        if combos:
-            return combos[0]
-        lines = field.findChildren(QtWidgets.QLineEdit)
-        if lines:
-            return lines[0]
-    raise AssertionError(f"Jury chooser has no editor for {name}")
 
 
 def test_jury_response_check_is_async_blocks_failure_and_retries_after_fix(monkeypatch):
@@ -209,8 +162,6 @@ def test_jury_response_check_is_async_blocks_failure_and_retries_after_fix(monke
     finally:
         release.set()
         window.close()
-
-
 
 
 @pytest.mark.parametrize("change", ["deselect", "new_analysis", "settings"])
@@ -273,18 +224,6 @@ def test_pending_jury_check_cannot_launch_after_selection_or_analysis_changes(mo
         release.set()
         window._settings_dirty.clear()
         window.close()
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize(
@@ -432,26 +371,6 @@ def test_invalid_preview_still_blocks_when_both_juries_are_selected(monkeypatch)
         window.close()
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_source_summary_does_not_fabricate_acceptance_and_distinguishes_other_results():
     translations = load_translations("en")
     pairs = [
@@ -473,6 +392,7 @@ def test_source_summary_does_not_fabricate_acceptance_and_distinguishes_other_re
             "claim_id": "claim-not-evaluated", "ref_id": "ref-1",
             "status": "accepted", "terminal_outcome": "supports",
             "terminal_cause": "jury2_off", "winner_call_id": "winner-off",
+            "jury1_outcome": "supports",
             "jury2_record": {"result": "not_evaluated", "reason": None},
         },
     ]
@@ -568,16 +488,16 @@ def test_source_verdict_assessments_expand_by_keyboard_and_do_not_leak_between_s
         assert translations["summary_jury2_accepted"] in view.toPlainText()
         assert "Jury 2: " in view.toPlainText()
         if "Source r1" in dialog.windowTitle():
-            collapse = view.document().find(
-                translations["summary_collapse_recorded_verdict"]
-            )
+            collapse = view.document().find(translations["done_reasoning_toggle"])
             assert not collapse.isNull()
+            assert "\u25be" in view.toPlainText()  # expanded chevron
             assert view.verticalScrollBar().maximum() > 0
             view.verticalScrollBar().setValue(24)
             QtTest.QTest.keyClick(view, QtCore.Qt.Key.Key_Tab)
             QtTest.QTest.keyClick(view, QtCore.Qt.Key.Key_Return)
             QtTest.QTest.qWait(20)
             assert current_explanation not in view.toPlainText()
+            assert "\u25b8" in view.toPlainText()  # collapsed chevron
             assert scroll_checks[-1][0] == scroll_checks[-1][1]
         dialog.close()
         return 0
@@ -593,42 +513,6 @@ def test_source_verdict_assessments_expand_by_keyboard_and_do_not_leak_between_s
         app.processEvents()
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_console_live_tail_stays_bounded_and_export_is_byte_identical(
     monkeypatch, tmp_path
 ):
@@ -636,18 +520,19 @@ def test_console_live_tail_stays_bounded_and_export_is_byte_identical(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     import core.gui.desktop as desktop
+    import core.gui.console.controller as console_controller
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(desktop, "user_data_root", lambda: tmp_path)
-    monkeypatch.setattr(desktop, "_CONSOLE_LIVE_WINDOW_BYTES", 4096)
+    monkeypatch.setattr(console_controller, "_CONSOLE_LIVE_WINDOW_BYTES", 4096)
     window = desktop.create_desktop_window()
     _enable_cli_console(window)
-    window._begin_console_capture()
-    log_path = window._console_log_path
+    window._console_controller.begin_capture()
+    log_path = window._console_controller._console_log_path
     assert log_path is not None
     window.navigation.setCurrentRow(4)
     source = ("inizio\n" + "é🍕東京" * 2000).encode("utf-8")
-    window._append_console_output(source.decode("utf-8"))
+    window._console_controller.append_output(source.decode("utf-8"))
 
     visible = window.commands_output.toPlainText()
     visible_bytes = visible.encode("utf-8")
@@ -656,13 +541,13 @@ def test_console_live_tail_stays_bounded_and_export_is_byte_identical(
         trim_at += 1
     assert visible_bytes == source[trim_at:]
     assert len(visible_bytes) <= 4096
-    assert window._console_loaded_start == window._console_live_start_offset
-    assert window._console_loaded_start > 0
+    assert window._console_controller._console_loaded_start == window._console_controller._console_live_start_offset
+    assert window._console_controller._console_loaded_start > 0
     assert log_path.read_bytes() == source
 
     window._process = object()
     destination = tmp_path / "console-export.log"
-    assert window._export_console_log_to(destination)
+    assert window._console_controller.export_log_to(destination)
     assert destination.read_bytes() == log_path.read_bytes()
     assert "console-export.log" in window.commands_status_label.text()
     window._process = None
@@ -694,32 +579,12 @@ def test_header_version_uses_frozen_resource_root_version_file(monkeypatch, tmp_
         header = window.findChild(QtWidgets.QFrame, "brandHeader")
         assert header is not None
         labels = header.findChildren(QtWidgets.QLabel)
-        assert [label.text() for label in labels if label.text() == version] == [version]
+        # The bundled VERSION reaches the About dialog; the header shows no version label.
+        assert window._about_version == version
+        assert [label.text() for label in labels if label.text() == version] == []
     finally:
         window.close()
         app.processEvents()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_paused_fetch_can_be_reopened_and_resume_routes_to_guided_window(monkeypatch):
@@ -777,12 +642,12 @@ def test_paused_fetch_can_be_reopened_and_resume_routes_to_guided_window(monkeyp
     window.close()
 
 
+def _history_row_primary(window, row=0):
+    """The visible per-row primary action button (Resume / Open report)."""
+    from PySide6.QtWidgets import QPushButton
 
-
-
-
-
-
+    host = window.history_table.cellWidget(row, 5)
+    return host.findChild(QPushButton, "historyRowPrimary") if host is not None else None
 
 
 def test_paused_parse_opens_review_before_skip_and_history_can_reopen(monkeypatch, tmp_path):
@@ -832,17 +697,22 @@ def test_paused_parse_opens_review_before_skip_and_history_can_reopen(monkeypatc
     )
     assert len(opened) == 1
     assert started == []
-    dialog = window._parse_review_window
+    dialog = window._parse_review_host.review
     dialog.close()
     opened[0]["on_dismiss"]()
     app.processEvents()
-    assert window._parse_review_window is dialog
-    assert window.open_parse_review_button.isVisibleTo(window)
+    assert window._parse_review_host.review is dialog
+    # While paused in Parse with pending decisions the pause banner is the
+    # single entry point back into the review; the footer button stays hidden.
+    assert window._atlas_parse_pause_banner.isVisibleTo(window)
+    assert window.parse_pause_review_button.isVisibleTo(window)
+    assert window.parse_pause_review_button.isEnabled()
+    assert not window.open_parse_review_button.isVisibleTo(window)
 
     window.history_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
     window._update_history_actions()
     window.navigation.setCurrentRow(1)
-    assert window.history_parse_review_button.isVisibleTo(window)
+    assert _history_row_primary(window).isVisibleTo(window)
     window._open_selected_history_parse_review()
     assert len(opened) == 1
     assert not dialog.isHidden()
@@ -856,8 +726,6 @@ def test_paused_parse_opens_review_before_skip_and_history_can_reopen(monkeypatc
     app.processEvents()
     assert destroyed == [True]
     window.close()
-
-
 
 
 def test_parse_review_resume_from_its_button_defers_dialog_deletion(monkeypatch, tmp_path):
@@ -905,7 +773,7 @@ def test_parse_review_resume_from_its_button_defers_dialog_deletion(monkeypatch,
     window.show()
     window.set_run_dir(run_dir)
     window._open_parse_review(run_dir)
-    dialog = window._parse_review_window
+    dialog = window._parse_review_host.review
     dialog.destroyed.connect(lambda: destroyed.append(True))
     for _ in range(100):
         if dialog._current is not None:
@@ -921,8 +789,6 @@ def test_parse_review_resume_from_its_button_defers_dialog_deletion(monkeypatch,
     app.processEvents()
     assert destroyed == [True]
     window.close()
-
-
 
 
 def test_history_cannot_switch_fork_or_delete_run_with_open_parse_review(monkeypatch, tmp_path):
@@ -992,12 +858,10 @@ def test_history_cannot_switch_fork_or_delete_run_with_open_parse_review(monkeyp
     window._fork_selected_history_verify()
     assert window._run_dir == run_a
     assert started == []
-    window._parse_review_window.close()
+    window._parse_review_host.review.close()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     window.close()
-
-
 
 
 def test_finished_run_shows_and_opens_final_report(monkeypatch):
@@ -1101,25 +965,23 @@ def test_new_analysis_clears_completed_failed_and_interrupted_runs(
     window._set_paper("next-manuscript.pdf")
     assert window.new_analysis_button.isEnabled()
 
-    window._commands_process = object()
+    window._console_controller._process = object()
     window._update_run_controls()
     assert not window.new_analysis_button.isEnabled()
-    window._commands_process = None
+    window._console_controller._process = None
     window._guided_window = object()
     window._update_run_controls()
     assert not window.new_analysis_button.isEnabled()
     window._guided_window = None
-    window._parse_review_window = object()
+    window._parse_review_host.review = object()
     window._update_run_controls()
     assert not window.new_analysis_button.isEnabled()
-    window._parse_review_window = None
+    window._parse_review_host.review = None
     window._update_run_controls()
     window._set_paper("")
     assert not window.new_analysis_button.isEnabled()
     window.close()
     assert app is not None
-
-
 
 
 def test_identity_review_pause_resumes_without_fabricating_an_operator_answer(monkeypatch):
@@ -1176,10 +1038,6 @@ def test_identity_review_history_resume_does_not_submit_a_skip_answer(monkeypatc
     assert app is not None
 
 
-
-
-
-
 def test_skip_manual_checkbox_stops_on_unsupported_task(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -1204,8 +1062,6 @@ def test_skip_manual_checkbox_stops_on_unsupported_task(monkeypatch):
     assert "unsupported task" in window.phase_label.text()
     window.close()
     assert app is not None
-
-
 
 
 def test_background_tabs_open_before_loading_and_discard_stale_results(monkeypatch):
@@ -1254,14 +1110,6 @@ def test_background_tabs_open_before_loading_and_discard_stale_results(monkeypat
     assert "cache" not in calls
     assert "settings" not in calls
     window.close()
-
-
-
-
-
-
-
-
 
 
 def test_source_page_order_filter_and_run_changes_drop_stale_source_identity(monkeypatch):
@@ -1338,7 +1186,7 @@ def test_source_page_order_filter_and_run_changes_drop_stale_source_identity(mon
 
     window.set_run_dir("run")
     assert _process_events_until(
-        app, lambda: window._source_page_loaded_run == "run"
+        app, lambda: window._source_paging.loaded_run == "run"
         and window.source_table.rowCount() == 12,
     )
     click_source()
@@ -1386,8 +1234,8 @@ def test_source_page_order_filter_and_run_changes_drop_stale_source_identity(mon
         and visible_ref_ids() and visible_ref_ids()[0].startswith("n"),
     )
     assert loaded_new_run, (
-        window._run_dir, window._source_page_loaded_run, window._loading_kinds,
-        window._source_query_signature, page_calls[-5:],
+        window._run_dir, window._source_paging.loaded_run, window._loading_kinds,
+        window._source_paging._query_signature, page_calls[-5:],
         window.source_stack.currentIndex(),
         window.source_table.item(0, 1).text() if window.source_table.item(0, 1) else None,
     )
@@ -1398,18 +1246,6 @@ def test_source_page_order_filter_and_run_changes_drop_stale_source_identity(mon
     assert detail_calls[0] == ("run", "r0")
     assert all(run_dir == "run" for run_dir, _ref_id in detail_calls)
     window.close()
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_deleting_current_paused_run_detaches_analysis_and_ignores_stale_history_page(
@@ -1459,14 +1295,17 @@ def test_deleting_current_paused_run_detaches_analysis_and_ignores_stale_history
     try:
         window.set_run_dir("paused-run")
         for name, busy_value in (
-            ("_commands_process", object()),
-            ("_institutional_launch_request", object()),
+            ("_guided_window", object()),
             ("_library_busy", True),
         ):
             initial = getattr(window, name)
             setattr(window, name, busy_value)
             assert not window._history_row_is_deletable(row), name
             setattr(window, name, initial)
+        active_console_process = window._console_controller._process
+        window._console_controller._process = object()
+        assert not window._history_row_is_deletable(row), "console process"
+        window._console_controller._process = active_console_process
         assert window._history_row_is_deletable(row)
         window.navigation.setCurrentRow(1)
         assert _process_events_until(app, lambda: window.history_table.rowCount() == 1)
@@ -1483,14 +1322,14 @@ def test_deleting_current_paused_run_detaches_analysis_and_ignores_stale_history
             )
         )
         def become_busy_during_confirmation(*_args, **_kwargs):
-            window._commands_process = object()
+            window._console_controller._process = object()
             return True
 
         monkeypatch.setattr(window, "_confirm_library_action", become_busy_during_confirmation)
         window._delete_selected_history()
         assert not deleted
         assert window._run_dir == "paused-run"
-        window._commands_process = None
+        window._console_controller._process = None
         monkeypatch.setattr(
             window, "_confirm_library_action", lambda *_args, **_kwargs: True,
         )
@@ -1517,176 +1356,10 @@ def test_deleting_current_paused_run_detaches_analysis_and_ignores_stale_history
         assert window._run_dir is None
     finally:
         release_stale.set()
-        window._commands_process = None
-        window._institutional_launch_request = None
+        window._console_controller._process = None
+        window._guided_window = None
         window._library_busy = False
         window.close()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_llm_role_choices_persist_across_refresh_and_new_window(monkeypatch):
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setenv("CITATION_VERIFIER_OPENAI_API_KEY", "secret-not-for-settings")
-    from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QApplication
-    from core.gui.desktop import create_desktop_window
-
-    app = QApplication.instance() or QApplication([])
-    settings = QSettings("Callimachus", "Callimachus")
-    windows = []
-
-    try:
-        candidates = [
-            {"selector": "example:model-a", "label": "Model A", "configured": True},
-            {"selector": "example:model-b", "label": "Model B", "configured": True},
-        ]
-        first_window = create_desktop_window(
-            verify_candidates_loader=lambda: candidates,
-        )
-        windows.append(first_window)
-        jury1a, jury2a = first_window.llm_role_choices["example:model-a"]
-        jury1b, jury2b = first_window.llm_role_choices["example:model-b"]
-        jury1a.setChecked(True)
-        jury2b.setChecked(True)
-        assert first_window._selected_llm_roles() == {
-            "jury1": ["example:model-a"],
-            "jury2": ["example:model-b"],
-        }
-
-        stored = settings.value("llm_role_selection")
-        assert json.loads(stored) == {
-            "jury1": ["example:model-a"],
-            "jury2": ["example:model-b"],
-        }
-        assert "secret-not-for-settings" not in stored
-        assert settings.allKeys() == ["dark_theme", "llm_role_selection"]
-        assert settings.value("dark_theme", True, type=bool) is False
-
-        first_window._refresh_llm_choices()
-        jury1a, jury2a = first_window.llm_role_choices["example:model-a"]
-        jury1b, jury2b = first_window.llm_role_choices["example:model-b"]
-        assert jury1a.isChecked() and not jury2a.isChecked()
-        assert not jury1b.isChecked() and jury2b.isChecked()
-
-        candidates[:] = [
-            candidates[0],
-            {"selector": "example:new-model", "label": "New model", "configured": True},
-        ]
-        first_window._refresh_llm_choices()
-        new_jury1, new_jury2 = first_window.llm_role_choices["example:new-model"]
-        assert not new_jury1.isChecked() and not new_jury2.isChecked()
-        first_window.close()
-        windows.remove(first_window)
-
-        candidates[:] = [
-            {"selector": "example:model-a", "label": "Model A", "configured": True},
-            {"selector": "example:model-b", "label": "Model B", "configured": True},
-            {"selector": "example:new-model", "label": "New model", "configured": True},
-        ]
-        second_window = create_desktop_window(
-            verify_candidates_loader=lambda: candidates,
-        )
-        windows.append(second_window)
-        jury1a, jury2a = second_window.llm_role_choices["example:model-a"]
-        jury1b, jury2b = second_window.llm_role_choices["example:model-b"]
-        new_jury1, new_jury2 = second_window.llm_role_choices["example:new-model"]
-        assert jury1a.isChecked() and not jury2a.isChecked()
-        assert not jury1b.isChecked() and jury2b.isChecked()
-        assert not new_jury1.isChecked() and not new_jury2.isChecked()
-        second_window.close()
-        windows.remove(second_window)
-
-        settings.setValue("llm_role_selection", json.dumps({
-            "jury1": ["example:removed-model"],
-            "jury2": ["example:removed-model"],
-        }))
-        settings.sync()
-        unknown_window = create_desktop_window(
-            verify_candidates_loader=lambda: [
-                {"selector": "example:new-a", "label": "New A", "configured": True},
-                {"selector": "example:new-b", "label": "New B", "configured": True},
-            ],
-        )
-        windows.append(unknown_window)
-        assert all(
-            not checkbox.isChecked()
-            for roles in unknown_window.llm_role_choices.values()
-            for checkbox in roles
-        )
-        unknown_window.close()
-        windows.remove(unknown_window)
-
-        settings.setValue("llm_role_selection", '{"jury1":[7],"jury2":[]}')
-        settings.sync()
-        invalid_window = create_desktop_window(
-            verify_candidates_loader=lambda: [
-                {"selector": "example:model-a", "label": "Model A", "configured": True},
-                {"selector": "example:model-b", "label": "Model B", "configured": True},
-            ],
-        )
-        windows.append(invalid_window)
-        assert all(
-            not checkbox.isChecked()
-            for roles in invalid_window.llm_role_choices.values()
-            for checkbox in roles
-        )
-        assert "Saved model choices are invalid" in invalid_window.llm_status.text()
-    finally:
-        for window in reversed(windows):
-            window.close()
-    assert app is not None
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_history_resume_rechecks_current_durable_row_before_starting(monkeypatch):
@@ -1715,12 +1388,6 @@ def test_history_resume_rechecks_current_durable_row_before_starting(monkeypatch
     assert resumed == []
     assert started == []
     window.close()
-
-
-
-
-
-
 
 
 def _desktop_stop_process_stub(qprocess_type):
@@ -1769,6 +1436,8 @@ def test_new_analysis_requests_stop_and_clears_only_after_process_exit(monkeypat
 
     assert window.new_analysis_button.isEnabled()
     assert window.new_analysis_button.text() == translations["new_analysis_stop"]
+    assert window.new_analysis_button.property("atlasIcon") == "trash"
+    assert not window.new_analysis_button.icon().isNull()
     window.new_analysis_button.click()
 
     timer = window._stop_escalation_timer
@@ -1797,8 +1466,6 @@ def test_new_analysis_requests_stop_and_clears_only_after_process_exit(monkeypat
     assert window.new_analysis_button.isEnabled()
     window.close()
     assert app is not None
-
-
 
 
 @pytest.mark.parametrize("language", ["en", "it"])
@@ -1845,8 +1512,6 @@ def test_desktop_stop_escalates_after_grace_and_reports_unclean_stop(
     assert app is not None
 
 
-
-
 def test_stale_stop_escalation_does_not_kill_a_subsequent_process(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -1873,22 +1538,6 @@ def test_stale_stop_escalation_does_not_kill_a_subsequent_process(monkeypatch):
     window._stopping = False
     window.close()
     assert app is not None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_history_single_selected_run_delete_is_separate_and_protected(monkeypatch):
@@ -1927,13 +1576,17 @@ def test_history_single_selected_run_delete_is_separate_and_protected(monkeypatc
     assert delete_color.red() > delete_color.green()
     assert delete_color.red() > delete_color.blue()
     assert not window.history_delete_button.isEnabled()
-    # Bulk checkboxes must not change the dedicated highlighted-row action.
+    window.history_table.clearSelection()
+    window.history_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    app.processEvents()
+    assert window.history_delete_run_button.isEnabled()
+    assert not window.history_delete_run_button.icon().isNull()
+    # The single-run action must never choose a target from a bulk selection.
     window.history_table.item(2, 0).setCheckState(Qt.CheckState.Checked)
     window.history_table.selectRow(1)
     app.processEvents()
     assert not window.history_delete_run_button.isEnabled()
-    window.history_table.selectRow(0)
-    window.history_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    window.history_table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
     app.processEvents()
     assert window.history_delete_button.isEnabled()
     assert window.history_delete_run_button.isEnabled()
@@ -1950,8 +1603,6 @@ def test_history_single_selected_run_delete_is_separate_and_protected(monkeypatc
     assert not window.history_delete_run_button.isEnabled()
     window.close()
     assert app is not None
-
-
 
 
 def test_public_export_buttons_require_completed_verify(monkeypatch):
@@ -2020,10 +1671,11 @@ def test_public_export_buttons_require_completed_verify(monkeypatch):
 
     window.navigation.setCurrentRow(1)
     app.processEvents()
-    assert window.history_export_report_button.isVisible()
     window.history_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    assert not window._atlas_history_selection_bar.isHidden()
+    assert window.history_bar_export_button.isEnabled()
     assert window.history_export_report_button.isEnabled()
-    window.history_export_report_button.click()
+    window.history_bar_export_button.click()
     assert _process_events_until(app, lambda: window._report_export_cancel_event is None)
     assert exported[-1] == ("/runs/full", "/exports/public.html", False)
     window.history_table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
@@ -2265,20 +1917,6 @@ def test_public_export_cancel_finishes_while_queued_behind_busy_load_pool(
             app.processEvents()
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_crashed_process_is_not_misclassified_by_numeric_exit_code(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -2304,8 +1942,6 @@ def test_crashed_process_is_not_misclassified_by_numeric_exit_code(monkeypatch):
     assert window.phase_label.toolTip() in window.current_activity.toolTip()
     window.close()
     assert app is not None
-
-
 def test_history_completed_run_forks_verify_with_selected_backends(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -2521,9 +2157,14 @@ def test_llm_startup_discovery_keeps_roles_explicit_and_persists_valid_overlay(m
         assert not first.llm_discovery_status.isVisible()
         assert not first.llm_discovery_details.isVisible()
         assert not first.llm_status.isVisible()
-        assert first.llm_picker_check.isVisible() and first.llm_picker_check.isEnabled()
+        # The default page is an unverified CLI account: refreshing its model
+        # list is offered only once the account is ready (a7f21d07).
+        assert not first.llm_picker_check.isVisible()
         assert first.llm_picker_status.isVisible()
-        first.llm_choice_dialog.close()
+        first._atlante_jury_chooser.show_provider("ollama")
+        app.processEvents()
+        assert first.llm_picker_check.isVisible() and first.llm_picker_check.isEnabled()
+        first.llm_choice_dialog.reject()
         jury1, jury2 = first.llm_role_choices["ollama:qwen2.5"]
         assert not jury1.isChecked() and not jury2.isChecked()
         first.navigation.setCurrentRow(3)
@@ -2565,12 +2206,6 @@ def test_llm_startup_discovery_keeps_roles_explicit_and_persists_valid_overlay(m
         for window in windows:
             window._discard_settings()
             window.close()
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize(
@@ -2796,3 +2431,132 @@ def test_codex_catalog_startup_and_restart_keep_only_configured_luna(monkeypatch
             window.close()
 
 
+def test_llm_role_choices_persist_across_refresh_and_new_window(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("CITATION_VERIFIER_OPENAI_API_KEY", "secret-not-for-settings")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from core.gui.desktop import create_desktop_window
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("Callimachus", "Callimachus")
+    windows = []
+
+    try:
+        candidates = [
+            {"selector": "example:model-a", "label": "Model A", "configured": True},
+            {"selector": "example:model-b", "label": "Model B", "configured": True},
+        ]
+        first_window = create_desktop_window(
+            verify_candidates_loader=lambda: candidates,
+        )
+        windows.append(first_window)
+        jury1a, jury2a = first_window.llm_role_choices["example:model-a"]
+        jury1b, jury2b = first_window.llm_role_choices["example:model-b"]
+        jury1a.setChecked(True)
+        jury2b.setChecked(True)
+        assert first_window._selected_llm_roles() == {
+            "jury1": ["example:model-a"],
+            "jury2": ["example:model-b"],
+        }
+
+        stored = settings.value("llm_role_selection")
+        assert json.loads(stored) == {
+            "jury1": ["example:model-a"],
+            "jury2": ["example:model-b"],
+        }
+        assert "secret-not-for-settings" not in stored
+        assert settings.allKeys() == ["dark_theme", "llm_role_selection"]
+        assert settings.value("dark_theme", True, type=bool) is False
+
+        first_window._refresh_llm_choices()
+        jury1a, jury2a = first_window.llm_role_choices["example:model-a"]
+        jury1b, jury2b = first_window.llm_role_choices["example:model-b"]
+        assert jury1a.isChecked() and not jury2a.isChecked()
+        assert not jury1b.isChecked() and jury2b.isChecked()
+
+        candidates[:] = [
+            candidates[0],
+            {"selector": "example:new-model", "label": "New model", "configured": True},
+        ]
+        first_window._refresh_llm_choices()
+        new_jury1, new_jury2 = first_window.llm_role_choices["example:new-model"]
+        assert not new_jury1.isChecked() and not new_jury2.isChecked()
+        first_window.close()
+        windows.remove(first_window)
+
+        candidates[:] = [
+            {"selector": "example:model-a", "label": "Model A", "configured": True},
+            {"selector": "example:model-b", "label": "Model B", "configured": True},
+            {"selector": "example:new-model", "label": "New model", "configured": True},
+        ]
+        second_window = create_desktop_window(
+            verify_candidates_loader=lambda: candidates,
+        )
+        windows.append(second_window)
+        jury1a, jury2a = second_window.llm_role_choices["example:model-a"]
+        jury1b, jury2b = second_window.llm_role_choices["example:model-b"]
+        new_jury1, new_jury2 = second_window.llm_role_choices["example:new-model"]
+        assert jury1a.isChecked() and not jury2a.isChecked()
+        assert not jury1b.isChecked() and jury2b.isChecked()
+        assert not new_jury1.isChecked() and not new_jury2.isChecked()
+        second_window.close()
+        windows.remove(second_window)
+
+        remembered_roles = {
+            "jury1": ["example:removed-model"],
+            "jury2": ["example:removed-model"],
+        }
+        settings.setValue("llm_role_selection", json.dumps(remembered_roles))
+        settings.sync()
+        current_candidates = [
+            {"selector": "example:new-a", "label": "New A", "configured": True},
+            {"selector": "example:new-b", "label": "New B", "configured": True},
+        ]
+        unknown_window = create_desktop_window(
+            verify_candidates_loader=lambda: current_candidates,
+        )
+        windows.append(unknown_window)
+        # Local candidates are not a complete remote model catalogue. Keep
+        # the saved choice pending discovery without selecting a replacement.
+        assert unknown_window._selected_llm_roles() == remembered_roles
+        assert all(
+            not checkbox.isChecked()
+            for selector in ("example:new-a", "example:new-b")
+            for checkbox in unknown_window.llm_role_choices[selector]
+        )
+        assert json.loads(settings.value("llm_role_selection")) == remembered_roles
+        current_candidates.clear()
+        unknown_window._refresh_llm_choices()
+        assert unknown_window._selected_llm_roles() == remembered_roles
+        assert json.loads(settings.value("llm_role_selection")) == remembered_roles
+        current_candidates.append({
+            "selector": "example:removed-model", "label": "Recovered model",
+            "configured": True,
+        })
+        unknown_window._refresh_llm_choices()
+        assert unknown_window._selected_llm_roles() == remembered_roles
+        assert unknown_window._llm_option_labels["example:removed-model"] == "Recovered model"
+        unknown_window.close()
+        windows.remove(unknown_window)
+
+        settings.setValue("llm_role_selection", '{"jury1":[7],"jury2":[]}')
+        settings.sync()
+        invalid_window = create_desktop_window(
+            verify_candidates_loader=lambda: [
+                {"selector": "example:model-a", "label": "Model A", "configured": True},
+                {"selector": "example:model-b", "label": "Model B", "configured": True},
+            ],
+        )
+        windows.append(invalid_window)
+        assert all(
+            not checkbox.isChecked()
+            for roles in invalid_window.llm_role_choices.values()
+            for checkbox in roles
+        )
+        assert "Saved model choices are invalid" in invalid_window.llm_status.text()
+    finally:
+        for window in reversed(windows):
+            window.close()
+    assert app is not None

@@ -1,6 +1,6 @@
 # Format Handlers
 
-`core/format_handlers/` is the single registry for format-specific parser
+`core/parse/format_handlers/` is the single registry for format-specific parser
 behaviour.  Each module provides parsing hooks that adapt the generic parser
 pipeline to the artifacts and structure of a particular input format.
 
@@ -16,7 +16,7 @@ Every format-handler module must define one of:
 
 The module is auto-discovered by `__init__.py` at import time.  The label(s)
 must match the `fmt` string produced by the corresponding extractor in
-`core/extractors/`.
+`core/parse/extractors/`.
 
 ### Hooks
 
@@ -38,6 +38,15 @@ Override this when the format has **structural bibliography boundaries**
 (heading patterns, list-item structure) that make the PDF-oriented heuristics
 in the default unnecessary or harmful.
 
+LaTeX trusts the numbers its extractor writes.  When the author typed the list "1. ..." by
+hand (no `thebibliography`, no `.bib`) and cites by number, what starts again from 1 below it
+goes back to the body: numbered steps, or a second list, which `reference_list_notices` tells
+the reader of.  Markdown does the same with numbered steps; when a number comes
+back in any other way, or there is a list per chapter, the default splits and reads the section.
+The labels "[1]", "[2]" ... of the notes that go back become "1.", "2.", so that they cite nothing;
+a "[2]" that can also be a citation, or that opens a line after the last note, stays.  A number that
+the text cites and only the returned text has is always told.
+
 #### `segment_sentences(body: str, *, meta: dict | None = None) -> list[str]`
 
 Split body text into sentences.
@@ -53,7 +62,8 @@ Parse a bibliography block into reference dicts.
 Override this when the format's bibliography structure makes the
 default's PDF artifacts heuristics (`_find_biblio_end_index`,
 `_truncate_bleed`) unnecessary.  LaTeX and Markdown both override this
-to skip prose-bleed detection entirely.
+to skip prose-bleed detection entirely.  Markdown goes back to the default when
+a number comes back in the list, or the document holds one list per chapter.
 
 #### `is_table_row(sentence: str, markers: list) -> bool`
 
@@ -105,11 +115,11 @@ for a format) delegates to the `"txt"` handler.
 
 ## Add a new format handler in 3 steps
 
-1. Drop `core/format_handlers/<name>.py`
+1. Drop `core/parse/format_handlers/<name>.py`
 2. Add or update its entry in `core/parse/parsers.json`
 3. Run the parser suite
 
-If adding a handler requires editing `core/citation_schemes/numeric.py` to
+If adding a handler requires editing `core/parse/citation_schemes/numeric.py` to
 special-case its table-row detection, the handler interface is missing a
 hook and the gap should be fixed here instead of hardcoding another branch
 in the scheme.
@@ -125,7 +135,7 @@ Callers in `parse_manuscript.py` never branch on `fmt`; they call
 handler is active.
 
 This is the **plug-and-play guarantee**: dropping a new `.py` file into
-this directory and a matching extractor into `core/extractors/` fully
+this directory and a matching extractor into `core/parse/extractors/` fully
 integrates a new format — no orchestrator changes needed.
 
 ## Minimal example

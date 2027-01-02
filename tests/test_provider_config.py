@@ -120,7 +120,7 @@ class TestProviderConfig(unittest.TestCase):
                 set(preprint["text_markers"])
             )
         )
-        self.assertEqual(len(preprint["doi_patterns"]), 7)
+        self.assertEqual(len(preprint["doi_patterns"]), 8)
 
         trusted = provider_config.trusted_hosts()
         self.assertTrue(

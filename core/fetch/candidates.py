@@ -12,6 +12,8 @@ import threading
 import time
 import urllib.parse
 
+from core.shared.url_text import split_url
+
 try:
     import core.fetch.transport.http as _http_mod
     import core.fetch.refdata as _refdata_mod
@@ -421,7 +423,7 @@ def _is_official_arxiv_html_candidate(item: dict) -> bool:
         if isinstance(context, dict) and isinstance(context.get("identifiers"), dict)
         else None
     )
-    parsed = urllib.parse.urlsplit(str(item.get("url") or ""))
+    parsed = split_url(item.get("url"))
     html_match = re.fullmatch(
         r"/html/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?/\d{7})(?:v\d+)?)",
         parsed.path,
@@ -575,7 +577,10 @@ def _finalize_specs(out: list[dict]) -> list[dict]:
             if len(contexts) > 1:
                 current["identity_contexts"] = contexts
                 titles = {_refdata_mod._title_key(ctx.get("title")) for ctx in contexts if ctx.get("title")}
-                current["identity_context_conflict"] = len(titles) > 1
+                current["identity_context_conflict"] = bool(
+                    current.get("identity_context_conflict") or item.get("identity_context_conflict")
+                    or len(titles) > 1 or _sources._identity_context_identifiers_conflict(contexts)
+                )
         provenance = list(current.get("provenance") or [])
         for provider in (
             current.get("discovered_via"),
@@ -731,14 +736,18 @@ def _candidate_specs(
         # Metadata can classify a bare Handle as PDF from its MIME declaration.
         # Retain that original candidate, then expand only this exact public
         # Handle form through the repository provider with the traced callback.
-        if repository.is_bare_handle_url(item["url"]):
+        if split_url(item["url"]).netloc and repository.is_bare_handle_url(item["url"]):
             get_fn = _provider_get_fn(
                 run_dir=run_dir, ref_id=ref_id, fetch_context=fetch_context,
                 deadline=_provider_callback_deadline(ref),
             )
-            for landing_item in repository.landing_items(
-                item["url"], ref=effective_ref, get_fn=get_fn,
-            ):
+            try:
+                landing_items = repository.landing_items(
+                    item["url"], ref=effective_ref, get_fn=get_fn,
+                )
+            except ValueError:
+                landing_items = []  # a malformed link in the repository page
+            for landing_item in landing_items:
                 add(
                     landing_item["method"], landing_item["url"],
                     landing_item.get("kind"), landing_item.get("content_version"),

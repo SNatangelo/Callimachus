@@ -512,7 +512,7 @@ def _source_scoped_local_journal(
         return None
     from core.resolve import matching
 
-    source_span = matching._source_spanned_coordinate(ref, "container", raw)
+    source_span = matching.coordinates._source_spanned_coordinate(ref, "container", raw)
     if source_span is None:
         return None
     source_value = raw[source_span[0]:source_span[1]]

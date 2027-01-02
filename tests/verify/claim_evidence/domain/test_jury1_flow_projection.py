@@ -1,13 +1,19 @@
 # tests/verify/claim_evidence/domain/test_jury1_flow_projection.py
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
+from dataclasses import replace
+
 import pytest
 
 from core.verify.claim_evidence.contracts.jury1_flow import build_jury1_flow_payload
+from core.verify.claim_evidence.domain.explanation_fields import (
+    candidate_explanation_fields,
+)
 from core.verify.claim_evidence.domain.jury1_decisions import (
     ContraryGateDecision,
     ExplanationEvidenceDecision,
     FullSupportGateDecision,
+    OverclaimGateDecision,
     Jury1FlowError,
     SupportGateDecision,
     TopicGateDecision,
@@ -46,24 +52,21 @@ def explanation(
     )
 
 
-def test_flow_routes_support_then_full_support_or_contrary_then_topic():
+def test_flow_routes_support_then_overclaim_and_full_support_or_contrary_then_topic():
     assert evaluate_jury1_flow(payload(), {}).next_stage == "support_gate"
     assert evaluate_jury1_flow(
         payload(), {"support_gate": SupportGateDecision(True)}
+    ).next_stage == "overclaim_gate"
+    assert evaluate_jury1_flow(
+        payload(),
+        {
+            "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(False),
+        },
     ).next_stage == "full_support_gate"
     assert evaluate_jury1_flow(
         payload(), {"support_gate": SupportGateDecision(False)}
     ).next_stage == "contrary_gate"
-
-
-def test_low_confidence_gate_becomes_non_decidable_before_candidate_selection():
-    result = evaluate_jury1_flow(
-        payload(), {"support_gate": SupportGateDecision(True, 0.7, True)}
-    )
-    assert result.next_stage is None
-    assert result.mapped.decision.outcome == "non_decidable"
-    assert result.mapped.decision.reason == "provider_uncertain"
-    assert result.mapped.source_span_ids == ()
     answers = {
         "support_gate": SupportGateDecision(False),
         "contrary_gate": ContraryGateDecision(False),
@@ -88,6 +91,7 @@ def test_support_branch_fixes_verdict_before_explanation(
 ):
     answers = {
         "support_gate": SupportGateDecision(True),
+        "overclaim_gate": OverclaimGateDecision(False),
         "full_support_gate": FullSupportGateDecision(full),
     }
     pending = evaluate_jury1_flow(payload(), answers)
@@ -106,11 +110,65 @@ def test_support_branch_fixes_verdict_before_explanation(
     ).mapped
     assert mapped.decision.outcome == outcome
     assert mapped.decision.supported_part == supported
+    assert mapped.decision.unsupported_part == unsupported
+    assert mapped.decision.narrative_reason == "Post-verdict explanation."
+    assert mapped.decision.reason is None
     assert mapped.source_span_ids == ("s1",)
     if outcome in {"supports", "partial"}:
         assert f"Supported: {supported}" in mapped.decision.explanation
     if outcome == "partial":
         assert f"Unsupported: {unsupported}" in mapped.decision.explanation
+
+
+def test_overclaim_is_a_partial_that_keeps_its_name():
+    answers = {
+        "support_gate": SupportGateDecision(True),
+        "overclaim_gate": OverclaimGateDecision(True),
+    }
+    pending = evaluate_jury1_flow(payload(), answers)
+    assert pending.next_stage == "explanation_evidence"
+    assert pending.determined_outcome == "overclaim"
+
+    explained = explanation(
+        supported="The source reports an association.",
+        unsupported="The claim states causation.",
+    )
+    mapped = evaluate_jury1_flow(
+        payload(), {**answers, "explanation_evidence": explained},
+    ).mapped
+    partial = evaluate_jury1_flow(
+        payload(),
+        {
+            "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(False),
+            "full_support_gate": FullSupportGateDecision(False),
+            "explanation_evidence": explained,
+        },
+    ).mapped
+    assert mapped.decision.overclaim is True
+    assert replace(mapped.decision, overclaim=False) == partial.decision
+    assert candidate_explanation_fields(mapped.decision) == {
+        **candidate_explanation_fields(partial.decision), "overclaim": True,
+    }
+
+
+def test_overclaim_needs_the_part_that_exceeds_the_source():
+    with pytest.raises(Jury1FlowError):
+        evaluate_jury1_flow(payload(), {
+            "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(True),
+            "explanation_evidence": explanation(
+                supported="The source reports an association."),
+        })
+
+
+def test_overclaim_closes_the_support_branch():
+    with pytest.raises(Jury1FlowError):
+        evaluate_jury1_flow(payload(), {
+            "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(True),
+            "full_support_gate": FullSupportGateDecision(True),
+        })
 
 
 def test_contrary_branch_fixes_verdict_before_explanation():
@@ -162,6 +220,7 @@ def test_no_support_no_contrary_requires_post_verdict_explanation(
 def test_only_post_verdict_explanation_can_project_non_decidable():
     answers = {
         "support_gate": SupportGateDecision(True),
+        "overclaim_gate": OverclaimGateDecision(False),
         "full_support_gate": FullSupportGateDecision(True),
         "explanation_evidence": explanation(
             reason="Retrieved material may omit decisive evidence.",
@@ -171,11 +230,16 @@ def test_only_post_verdict_explanation_can_project_non_decidable():
     }
     result = evaluate_jury1_flow(payload("extractive_rag"), answers)
     assert result.mapped.decision.outcome == "non_decidable"
+    assert result.mapped.decision.reason == "retrieval_limit"
+    assert result.mapped.decision.narrative_reason == (
+        "Retrieved material may omit decisive evidence."
+    )
 
 
 def test_retrieval_limit_is_only_valid_for_rag():
     answers = {
         "support_gate": SupportGateDecision(True),
+        "overclaim_gate": OverclaimGateDecision(False),
         "full_support_gate": FullSupportGateDecision(True),
         "explanation_evidence": explanation(
             reason="Retrieved material may omit decisive evidence.",
@@ -191,6 +255,7 @@ def test_explanation_evidence_accepts_six_and_rejects_seven_spans():
     def answers(ids):
         return {
             "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(False),
             "full_support_gate": FullSupportGateDecision(True),
             "explanation_evidence": explanation(
                 supported="The source establishes its assigned role.",
@@ -222,6 +287,7 @@ def test_explanation_evidence_accepts_six_and_rejects_seven_spans():
         },
         {
             "support_gate": SupportGateDecision(True),
+            "overclaim_gate": OverclaimGateDecision(False),
             "full_support_gate": FullSupportGateDecision(True),
             "explanation_evidence": explanation(ids=("unknown",)),
         },

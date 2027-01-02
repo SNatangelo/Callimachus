@@ -13,14 +13,16 @@ import shutil
 import stat
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from core.fetch.extraction.pdf import _quality as _pdf_quality_ok
 from core.fetch.storage import content_store
 from core.parse import extract as parse_extract
 from core.parse import manuscript_identity
-from core.resolve import sources
+from core.resolve import sources, user_sources
 from core.resolve.user_sources import corroborate_user
 from core.shared.filesystem_paths import io_path, logical_path
 from core.app.library import metadata as library_metadata
@@ -28,7 +30,10 @@ from core.app.library import metadata as library_metadata
 
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$", re.IGNORECASE)
 _PMID_RE = re.compile(r"^\d+$")
-_IDENTITY_FIELDS = ("title", "doi", "pmid", "isbn", "arxiv_id", "pmcid", "year", "authors")
+_IDENTITY_FIELDS = (
+    "title", "doi", "pmid", "isbn", "arxiv_id", "pmcid", "year", "authors",
+    "source_kind", "booktitle", "edition",
+)
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -91,6 +96,18 @@ class PendingLibraryReviewError(RuntimeError):
 
 class _LibraryImportProgressError(Exception):
     """Keep progress callback failures out of per-file import error handling."""
+
+
+def _emit_import_progress(
+    callback: Callable[[dict[str, Any]], None] | None,
+    event: dict[str, Any],
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(event)
+    except Exception as exc:
+        raise _LibraryImportProgressError("library import progress callback failed") from exc
 
 
 def _identity_result(
@@ -198,6 +215,8 @@ def _manual_first_author_surname(authors: str) -> str | None:
 def _simple_row(record: dict[str, Any], session_id: str, digest: str) -> dict[str, Any]:
     evidence = record.get("initial_evidence") or {}
     identifiers = _first_identifiers(evidence)
+    capture_source = record.get("capture_source")
+    capture_source = capture_source if isinstance(capture_source, dict) else {}
     return {
         "file": record.get("source_path"),
         "source_extension": record.get("source_extension"),
@@ -214,6 +233,12 @@ def _simple_row(record: dict[str, Any], session_id: str, digest: str) -> dict[st
         "pmcid": record.get("pmcid") or (identifiers["pmcid"][0] if len(identifiers["pmcid"]) == 1 else None),
         "year": record.get("year"),
         "authors": record.get("authors"),
+        "source_kind": record.get("source_kind"),
+        "booktitle": record.get("booktitle"),
+        "edition": record.get("edition"),
+        # This is display/provenance only. Identity validation reads the
+        # immutable record binding below, never this caller-editable row field.
+        "url": capture_source.get("url"),
         "method": record.get("method"),
         "reason": record.get("reason"),
         "reason_code": record.get("reason_code"),
@@ -242,7 +267,119 @@ def _identity_snapshot(row: dict[str, Any]) -> dict[str, object]:
     snapshot["year"] = (
         int(year_text) if len(year_text) == 4 and year_text.isdigit() else None
     )
+    for field in ("source_kind", "booktitle", "edition"):
+        value = " ".join(str(row.get(field) or "").split()).casefold()
+        snapshot[field] = value or None
     return snapshot
+
+
+def _validated_capture_source_url(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or len(value) > 8192:
+        raise LibraryImportError("capture source URL must be an HTTP or HTTPS URL", code="invalid_capture_source")
+    try:
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme.casefold() not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError
+        parsed.port  # Reject malformed/out-of-range ports.
+    except (ValueError, UnicodeError):
+        raise LibraryImportError("capture source URL must be an HTTP or HTTPS URL", code="invalid_capture_source") from None
+    return value.strip()
+
+
+_CATALOG_FIELDS = (
+    "type", "entry_type", "source_kind", "title", "subtitle", "journal", "journal_abbrev",
+    "volume", "issue", "pages", "page_start", "page_end", "article_number", "year",
+    "publication_date", "booktitle", "publisher", "publisher_place", "edition", "series",
+    "chapter", "url", "website", "site_name", "access_date", "abstract", "language",
+    "note", "raw_entry", "doi", "pmid", "pmcid", "arxiv_id", "isbn", "issn",
+    "container_title", "editors",
+)
+
+
+def _catalog_metadata(
+    references: list[dict[str, Any]], ref: dict[str, Any], record: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep approved typed citation fields from the matching parsed reference."""
+    ref_id = str(record.get("ref_id") or "")
+    matches = [item for item in references if ref_id and str(item.get("id") or "") == ref_id]
+    source = matches[0] if len(matches) == 1 else {}
+    fields = {
+        key: source[key] for key in _CATALOG_FIELDS
+        if source.get(key) not in (None, "", [], {})
+    }
+    # The identity snapshot was explicitly validated during this import review.
+    for key in (
+        "title", "year", "doi", "pmid", "pmcid", "arxiv_id", "isbn", "authors",
+        "source_kind", "booktitle", "edition",
+    ):
+        if ref.get(key) not in (None, "", [], {}):
+            fields[key] = ref[key]
+    return fields
+
+
+def _catalog_provenance(
+    record: dict[str, Any],
+    ref: dict[str, Any],
+    *,
+    digest: str,
+    method: str,
+    parsed_text_id: str,
+    library_item_id: str,
+) -> dict[str, Any]:
+    review = record.get("identity_review")
+    review = review if isinstance(review, dict) else {}
+    metadata_lookup = review.get("metadata_lookup")
+    metadata_lookup = metadata_lookup if isinstance(metadata_lookup, dict) else {}
+    accepted = record.get("accepted_identity")
+    accepted_source = accepted.get("source") if isinstance(accepted, dict) else ""
+    kind = (
+        "exact_identifier" if accepted_source == "automatic_identifier_metadata"
+        else "manual" if accepted_source in {"operator_attested", "operator_review"}
+        else "user_library_review"
+    )
+    provenance: dict[str, Any] = {
+        "kind": kind,
+        "provider": str(metadata_lookup.get("provider") or "document_import"),
+        "method": method,
+        "status": "accepted",
+        "identity_state": "user_reviewed",
+        "origin": Path(str(record.get("source_path") or "document")).name,
+        "import_filename": Path(str(record.get("source_path") or "document")).name,
+        "content_sha256": digest,
+        "identity_status": "user_library_reviewed",
+        "identity_note": "Document identity passed the Library review and extraction checks.",
+        "supplied_by": "user",
+        "supplied_via": "user_library_review",
+        "extraction_method": method,
+        "provenance_relation": "parsed_from_original",
+        "source_text_id": parsed_text_id,
+        "library_item_id": library_item_id,
+    }
+    for field in ("retrieved_at", "source_url"):
+        value = metadata_lookup.get(field)
+        if isinstance(value, str) and value.strip():
+            provenance[field] = value.strip()
+    response_hash = metadata_lookup.get("response_sha256")
+    if isinstance(response_hash, str) and re.fullmatch(r"[0-9a-f]{64}", response_hash):
+        provenance["response_sha256"] = response_hash
+    for scheme in ("doi", "pmid", "pmcid", "arxiv_id", "isbn"):
+        if ref.get(scheme):
+            provenance["identity_scheme"] = scheme
+            provenance["identity_value"] = str(ref[scheme])
+            break
+    score = record.get("score")
+    if type(score) in (float, int) and 0 <= float(score) <= 1:
+        provenance["match_score"] = float(score)
+    if record.get("method"):
+        provenance["match_signal"] = str(record["method"])
+    return provenance
 
 
 class LibraryImporter:
@@ -253,10 +390,28 @@ class LibraryImporter:
         anchor_run: str,
         environ: dict[str, str],
         references: list[dict] = (),
+        *,
+        capture_source_url: str | None = None,
+        capture_source_sha256: str | None = None,
     ) -> None:
         self.anchor_run = anchor_run
         self.environ = dict(environ)
         self.references = [dict(ref) for ref in references if isinstance(ref, dict)]
+        source_url = _validated_capture_source_url(capture_source_url)
+        source_digest = str(capture_source_sha256 or "").strip().lower() or None
+        if (source_url is None) != (source_digest is None):
+            raise LibraryImportError(
+                "capture source URL and SHA-256 must be bound together",
+                code="invalid_capture_source",
+            )
+        if source_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+            raise LibraryImportError(
+                "capture source SHA-256 is invalid", code="invalid_capture_source",
+            )
+        self.capture_source = (
+            {"url": source_url, "sha256": source_digest}
+            if source_url is not None else None
+        )
         state_root = logical_path(content_store.storage_root(anchor_run, self.environ))
         self.import_root = state_root.parent / "library_imports"
         self.session_id = str(uuid.uuid4())
@@ -403,6 +558,7 @@ class LibraryImporter:
         *,
         check_initial_format: bool = True,
         progress: Callable[[str], None] | None = None,
+        inspection_preview: dict[str, Any] | None = None,
     ) -> tuple[Path, str, str, dict[str, Any], str, str]:
         extension = self._staged_extension(record)
         staged_dir = self._session_dir(session_id) / "staged"
@@ -427,6 +583,7 @@ class LibraryImporter:
             raise LibraryImportError(
                 "staged document integrity check failed", code=changed_code,
             )
+        preview_data = None
         try:
             probe = parse_extract.probe_file(io_path(staged))
             content_family = probe.get("detected_format") if isinstance(probe, dict) else None
@@ -435,6 +592,10 @@ class LibraryImporter:
             if progress is not None:
                 progress("extracting")
             text, fmt, metadata = parse_extract.extract_text(io_path(staged))
+            if inspection_preview is not None and isinstance(text, str) and isinstance(metadata, dict):
+                # Abstract-only sources can supply suggestions even when full-text
+                # inspection cannot admit their text as a complete document.
+                preview_data = {"text": text.lstrip()[:1600], "metadata": metadata}
             if not isinstance(fmt, str) or not fmt.strip():
                 raise ValueError("extractor did not report a document format")
             if not isinstance(text, str) or not text.strip():
@@ -463,6 +624,7 @@ class LibraryImporter:
             if progress is not None:
                 progress("checking")
         except _LibraryImportProgressError:
+            preview_data = None
             raise
         except LibraryImportError:
             raise
@@ -471,11 +633,140 @@ class LibraryImporter:
             raise LibraryImportError(
                 detail, code=unreadable_code, raw_reason=detail,
             ) from exc
-        if _sha256(staged) != digest:
+        finally:
+            if preview_data is not None and inspection_preview is not None:
+                if _sha256(staged) != digest:
+                    raise LibraryImportError(
+                        "staged document changed during validation", code=changed_code,
+                    )
+                inspection_preview.update(preview_data)
+        if preview_data is None and _sha256(staged) != digest:
             raise LibraryImportError(
                 "staged document changed during validation", code=changed_code,
             )
         return staged, text, fmt, metadata, content_family, method
+
+    def _read_abstract_document(
+        self,
+        session_id: str,
+        digest: str,
+        record: dict[str, Any],
+    ) -> tuple[Path, str, str, dict[str, Any], str, str, dict[str, Any]]:
+        """Read a tier-specific abstract without requiring full-paper length."""
+        extension = self._staged_extension(record)
+        staged_dir = self._session_dir(session_id) / "staged"
+        staged = staged_dir / f"{digest}{extension}"
+        staged_io = Path(io_path(staged))
+        if staged_io.is_symlink() or not staged_io.is_file():
+            raise LibraryImportError(
+                "staged abstract source is unavailable", code="staged_file_missing",
+            )
+        if logical_path(staged, strict=True).parent != logical_path(staged_dir, strict=True):
+            raise LibraryImportError(
+                "staged abstract source escapes its review session",
+                code="staged_file_missing",
+            )
+        if _sha256(staged) != digest:
+            raise LibraryImportError(
+                "staged abstract source integrity check failed",
+                code="staged_file_changed",
+            )
+        try:
+            probe = parse_extract.probe_file(io_path(staged))
+            content_family = probe.get("detected_format") if isinstance(probe, dict) else None
+            if not isinstance(content_family, str) or not content_family.strip():
+                raise ValueError("file probe did not report a content format")
+
+            source_identity: dict[str, Any] = {}
+            metadata: dict[str, Any] = {}
+            if extension.casefold() in {".html", ".htm", ".xhtml"}:
+                parsed = user_sources.extract_abstract_html(io_path(staged))
+                fmt = "html"
+                signal = parsed.get("signal")
+                source_identity = parsed.get("identity") if isinstance(parsed.get("identity"), dict) else {}
+                method = f"abstract_html:{signal or 'explicit_section'}"
+            else:
+                if extension.casefold() == ".pdf":
+                    from core.fetch.extraction import pdf as pdf_extraction
+
+                    variants = pdf_extraction.extract_variants(io_path(staged))
+                    native_variants = [
+                        item for item in variants
+                        if item.get("method") in {"pymupdf", "pdfminer", "pdftotext"}
+                        and isinstance(item.get("text"), str)
+                        and item["text"].strip()
+                    ]
+                    quality_variants = [
+                        item for item in native_variants if item.get("quality_ok") is True
+                    ]
+                    candidates = quality_variants or [
+                        item for item in native_variants
+                        if not item.get("structure_flags")
+                    ]
+                    if not candidates:
+                        raise ValueError("PDF has no readable text layer suitable for abstract extraction")
+                    selected = min(
+                        candidates,
+                        key=lambda item: (
+                            len(item.get("structure_flags") or ()),
+                            ("pymupdf", "pdfminer", "pdftotext").index(item["method"]),
+                        ),
+                    )
+                    raw_text = str(selected["text"])
+                    pdf_method = str(selected["method"])
+                    pdf_flags = list(selected.get("structure_flags") or ())
+                    fmt = "pdf"
+                    metadata = {"pdf_method": pdf_method}
+                    if pdf_flags:
+                        metadata["pdf_structure_flags"] = pdf_flags
+                    metadata["abstract_pdf_quality_ok"] = selected.get("quality_ok") is True
+                else:
+                    raw_text, fmt, metadata = parse_extract.extract_text(io_path(staged))
+                if not isinstance(raw_text, str) or not raw_text.strip():
+                    raise ValueError("document extraction produced no readable text")
+                if user_sources._challenge_marker(raw_text):
+                    parsed = {"outcome": "challenge_or_login_page"}
+                elif extension.casefold() in {".txt", ".md", ".markdown"}:
+                    parsed = user_sources.read_user_source(io_path(staged), tier="abstract")
+                else:
+                    abstract, signal = user_sources.extract_abstract_section(raw_text)
+                    parsed = (
+                        {"outcome": "ok", "text": abstract, "signal": signal}
+                        if abstract else {"outcome": "abstract_section_missing"}
+                    )
+                source_identity = parsed.get("identity") if isinstance(parsed.get("identity"), dict) else {}
+                signal = parsed.get("signal") or source_identity.get("section_signal")
+                method = f"{self._extraction_method(fmt, metadata)}:abstract:{signal or 'explicit_section'}"
+
+            outcome = parsed.get("outcome")
+            abstract_text = parsed.get("text")
+            if outcome != "ok" or not isinstance(abstract_text, str) or not abstract_text.strip():
+                reason = {
+                    "abstract_section_missing": "the source has no explicitly headed abstract section",
+                    "challenge_or_login_page": "the source appears to be a login or access-challenge page",
+                    "unreadable": "the abstract source could not be read",
+                }.get(str(outcome), "the source does not contain a readable abstract")
+                code = (
+                    str(outcome)
+                    if outcome in {"abstract_section_missing", "challenge_or_login_page", "unreadable"}
+                    else "abstract_source_unreadable"
+                )
+                raise LibraryImportError(reason, code=code)
+        except LibraryImportError:
+            raise
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            raise LibraryImportError(
+                f"abstract source could not be read ({detail})",
+                code="abstract_source_unreadable",
+                raw_reason=detail,
+            ) from exc
+        if _sha256(staged) != digest:
+            raise LibraryImportError(
+                "staged abstract source changed during validation",
+                code="staged_file_changed",
+            )
+        return staged, abstract_text.strip(), fmt, metadata, content_family, method, source_identity
 
     @staticmethod
     def _extraction_method(fmt: str, metadata: dict[str, Any]) -> str:
@@ -837,14 +1128,9 @@ class LibraryImporter:
         paths: list[str],
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        include_preview: bool = False,
     ) -> list[dict[str, Any]]:
-        def emit(event: dict[str, Any]) -> None:
-            if progress_callback is None:
-                return
-            try:
-                progress_callback(event)
-            except Exception as exc:
-                raise _LibraryImportProgressError("library import progress callback failed") from exc
+        emit = partial(_emit_import_progress, progress_callback)
 
         emit({"stage": "scanning", "completed": 0, "total": 0})
         files = self._files(paths)
@@ -870,6 +1156,11 @@ class LibraryImporter:
             try:
                 emit({**base_event, "stage": "reading"})
                 digest = _sha256(source)
+                if self.capture_source is not None and digest != self.capture_source["sha256"]:
+                    raise LibraryImportError(
+                        "captured source bytes do not match the bound source URL",
+                        code="capture_source_hash_mismatch",
+                    )
                 if digest in seen:
                     if seen[digest].casefold() != extension.casefold():
                         rows.append({
@@ -886,6 +1177,11 @@ class LibraryImporter:
                 seen[digest] = extension
                 existing = payload["files"].get(digest)
                 if existing is not None:
+                    if self.capture_source is not None and existing.get("capture_source") != self.capture_source:
+                        raise LibraryImportError(
+                            "pending import is bound to a different browser source",
+                            code="capture_source_binding_mismatch",
+                        )
                     if str(existing.get("source_extension") or "").casefold() != extension.casefold():
                         rows.append({
                             "file": str(source), "sha256": digest,
@@ -898,7 +1194,10 @@ class LibraryImporter:
                             "score": None, "ref_id": None,
                         })
                     else:
-                        rows.append(_simple_row(existing, self.session_id, digest))
+                        row = _simple_row(existing, self.session_id, digest)
+                        if include_preview:
+                            row["_inspection_preview"] = self._staged_preview(digest, existing)
+                        rows.append(row)
                     continue
                 emit({**base_event, "stage": "staging"})
                 Path(io_path(staged_dir)).mkdir(parents=True, exist_ok=True)
@@ -917,6 +1216,7 @@ class LibraryImporter:
                 reason_code = None
                 reason_params: dict[str, Any] = {}
                 status = "unreadable"
+                preview = {} if include_preview else None
                 try:
                     staged, text, fmt, metadata, content_family, method = self._read_staged_document(
                         self.session_id,
@@ -924,6 +1224,7 @@ class LibraryImporter:
                         {"source_extension": extension},
                         check_initial_format=False,
                         progress=lambda stage: emit({**base_event, "stage": stage}),
+                        inspection_preview=preview,
                     )
                     # PDF citation superscripts may split a terminal identifier
                     # digit from the DOI token. Restore only that adjacent digit
@@ -991,6 +1292,8 @@ class LibraryImporter:
                     "revisions": [],
                     "saved": False,
                 }
+                if self.capture_source is not None:
+                    record["capture_source"] = dict(self.capture_source)
                 ids = _first_identifiers(evidence)
                 for scheme, values in ids.items():
                     if len(values) == 1:
@@ -1004,7 +1307,10 @@ class LibraryImporter:
                         digest=digest,
                     )
                 payload["files"][digest] = record
-                rows.append(_simple_row(record, self.session_id, digest))
+                row = _simple_row(record, self.session_id, digest)
+                if preview is not None:
+                    row["_inspection_preview"] = preview
+                rows.append(row)
             except _LibraryImportProgressError:
                 raise
             except Exception as exc:
@@ -1027,6 +1333,52 @@ class LibraryImporter:
         _json_write(review_path, payload)
         return rows
 
+    def _staged_preview(self, digest: str, record: dict[str, Any]) -> dict[str, Any]:
+        preview: dict[str, Any] = {}
+        try:
+            self._read_staged_document(
+                self.session_id, digest, record,
+                check_initial_format=False, inspection_preview=preview,
+            )
+        except (OSError, ValueError):
+            pass
+        return preview
+
+    def _pending_row(self, session_id: str, digest: str, record: dict[str, Any]) -> dict[str, Any] | None:
+        if record.get("saved"):
+            return None
+        row = _simple_row(record, session_id, digest)
+        try:
+            staged = self._staged_path(session_id, digest, record)
+        except LibraryImportError as exc:
+            raise PendingLibraryReviewError(
+                f"pending library review has an invalid staged-file record: {exc}",
+                code="pending_review_unreadable",
+            ) from exc
+        return row if Path(io_path(staged)).is_file() else None
+
+    def pending_row(self, digest: str, *, include_preview: bool = False) -> dict[str, Any] | None:
+        """Find one known document in the current import session."""
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise LibraryImportError("invalid library import file token", code="invalid_review_record")
+        review_path = self._session_path(self.session_id)
+        review_path_io = Path(io_path(review_path))
+        if not review_path_io.exists() and not review_path_io.is_symlink():
+            return None
+        record = self._load_session(self.session_id)["files"].get(digest)
+        if record is None:
+            return None
+        row = self._pending_row(self.session_id, digest, record)
+        if row is not None:
+            if self.capture_source is not None and record.get("capture_source") not in (None, self.capture_source):
+                raise LibraryImportError(
+                    "pending import is bound to a different browser source",
+                    code="capture_source_binding_mismatch",
+                )
+            if include_preview:
+                row["_inspection_preview"] = self._staged_preview(digest, record)
+        return row
+
     def pending_rows(self) -> list[dict[str, Any]]:
         rows = []
         import_root_io = Path(io_path(self.import_root))
@@ -1043,17 +1395,8 @@ class LibraryImporter:
                     code="pending_review_unreadable",
                 ) from exc
             for digest, record in sorted(payload["files"].items()):
-                if record.get("saved"):
-                    continue
-                row = _simple_row(record, session_id, digest)
-                try:
-                    staged = self._staged_path(session_id, digest, record)
-                except LibraryImportError as exc:
-                    raise PendingLibraryReviewError(
-                        f"pending library review has an invalid staged-file record: {exc}",
-                        code="pending_review_unreadable",
-                    ) from exc
-                if Path(io_path(staged)).is_file():
+                row = self._pending_row(session_id, digest, record)
+                if row is not None:
                     rows.append(row)
         return rows
 
@@ -1142,6 +1485,39 @@ class LibraryImporter:
                 ref["ay_surname"] = surname
         if year is not None:
             ref["year"] = year
+        for field, limit in (("source_kind", 80), ("booktitle", 1000), ("edition", 200)):
+            raw_value = row.get(field)
+            if raw_value in (None, ""):
+                continue
+            if not isinstance(raw_value, str):
+                raise LibraryImportError(f"{field} must be text", code="invalid_identity_metadata")
+            value = " ".join(raw_value.split())
+            if len(value) > limit:
+                raise LibraryImportError(f"{field} is too long", code="invalid_identity_metadata")
+            if value:
+                ref[field] = value
+
+        # Browser source URLs are identity evidence only when the importer
+        # inspection session bound them to these exact file bytes. Never accept
+        # a URL copied from the editable row supplied by the caller.
+        capture_source = record.get("capture_source")
+        if capture_source is not None:
+            if not isinstance(capture_source, dict):
+                raise LibraryImportError(
+                    "capture source binding is invalid", code="invalid_capture_source",
+                )
+            source_url = _validated_capture_source_url(capture_source.get("url"))
+            source_digest = str(capture_source.get("sha256") or "").strip().lower()
+            if (
+                source_url is None
+                or not re.fullmatch(r"[0-9a-f]{64}", source_digest)
+                or source_digest != str(record.get("sha256") or "").lower()
+            ):
+                raise LibraryImportError(
+                    "capture URL is not bound to the inspected file hash",
+                    code="invalid_capture_source",
+                )
+            ref["url"] = source_url
         if not content_store.identity_aliases_for_ref(ref):
             reason_code = (
                 "missing_author_year"
@@ -1153,7 +1529,7 @@ class LibraryImporter:
                 "a DOI, PMID, ISBN, or title with author and year is required",
                 code=reason_code,
             )
-        if not doi and not pmid and not isbn and (
+        if not doi and not pmid and not isbn and not ref.get("url") and (
             not authors or year is None or not ref.get("ay_surname")
         ):
             raise LibraryImportError(
@@ -1169,6 +1545,7 @@ class LibraryImporter:
         identifier: str = "",
         *,
         operator_attested: bool = False,
+        source_tier: str = "fulltext",
     ) -> dict[str, Any]:
         """Review identity against staged evidence or record explicit operator attestation."""
         supplied = dict(row)
@@ -1196,6 +1573,11 @@ class LibraryImporter:
                 "operator identity confirmation must be explicit",
                 code="invalid_operator_attestation",
             ))
+        if source_tier not in {"fulltext", "abstract"}:
+            return failure_result(LibraryImportError(
+                "source tier must be fulltext or abstract",
+                code="invalid_source_tier",
+            ))
         if operator_attested and (
             str(scheme or "").strip() or str(identifier or "").strip()
         ):
@@ -1216,9 +1598,22 @@ class LibraryImporter:
                     "library import item is unavailable or already saved",
                     code="item_unavailable",
                 )
-            staged, text, fmt, _metadata, _content_family, _method = self._read_staged_document(
-                session_id, digest, record,
-            )
+            abstract_extraction = None
+            if source_tier == "abstract":
+                (
+                    staged, text, fmt, _metadata, content_family, method,
+                    source_identity,
+                ) = self._read_abstract_document(session_id, digest, record)
+                abstract_extraction = {
+                    "sha256": digest,
+                    "content_family": content_family,
+                    "format": fmt,
+                    "method": method,
+                }
+            else:
+                staged, text, fmt, _metadata, _content_family, _method = self._read_staged_document(
+                    session_id, digest, record,
+                )
 
             has_lookup = bool(str(scheme or "").strip() or str(identifier or "").strip())
             if has_lookup:
@@ -1242,6 +1637,13 @@ class LibraryImporter:
                 )
 
             ref = self._validated_ref(candidate, record)
+            if source_tier == "abstract" and source_identity:
+                _signal, _score, mismatch = corroborate_user(ref, text, source_identity)
+                if mismatch == "identity_mismatch":
+                    raise LibraryImportError(
+                        "abstract source identity conflicts with the selected Library work",
+                        code="identity_mismatch",
+                    )
             initial_ids = _first_identifiers(record.get("initial_evidence") or {})
             for scheme in ("doi", "pmid", "isbn"):
                 candidate[scheme] = ref.get(scheme)
@@ -1290,6 +1692,11 @@ class LibraryImporter:
                 reason=reason,
                 reason_code=reason_code,
             )
+            identity_review = record.get("identity_review")
+            if isinstance(identity_review, dict):
+                identity_review["source_tier"] = source_tier
+            if abstract_extraction is not None:
+                record["abstract_extraction"] = abstract_extraction
             try:
                 _json_write(self._session_path(session_id), payload)
             except Exception as exc:
@@ -1389,15 +1796,30 @@ class LibraryImporter:
         self,
         rows: list[dict[str, Any]],
         *,
+        source_tier: str = "fulltext",
+        replacement: dict[str, str] | None = None,
+        protect_existing_fulltext: bool = True,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[dict[str, Any]]:
-        def emit(event: dict[str, Any]) -> None:
-            if progress_callback is None:
-                return
-            try:
-                progress_callback(event)
-            except Exception as exc:
-                raise _LibraryImportProgressError("library import progress callback failed") from exc
+        if source_tier not in {"fulltext", "abstract"}:
+            raise ValueError("source tier must be fulltext or abstract")
+        if type(protect_existing_fulltext) is not bool:
+            raise ValueError("full-text replacement protection must be explicit")
+        if replacement is not None and (
+            not protect_existing_fulltext
+            or source_tier != "fulltext"
+            or len(rows) != 1
+            or not isinstance(replacement, dict)
+            or set(replacement) != {"work_id", "revision"}
+            or not isinstance(replacement.get("work_id"), str)
+            or not re.fullmatch(r"work-[0-9a-f]{20}", replacement["work_id"])
+            or not isinstance(replacement.get("revision"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", replacement["revision"])
+        ):
+            raise ValueError("full-text replacement intent is invalid")
+        protect_existing_fulltext = protect_existing_fulltext and source_tier == "fulltext"
+
+        emit = partial(_emit_import_progress, progress_callback)
 
         total = len(rows)
         emit({
@@ -1448,16 +1870,51 @@ class LibraryImporter:
                         f"edited identity must be reviewed against the {file_kind} before saving",
                         code="identity_review_required",
                     )
-                staged, text, fmt, metadata, _content_family, method = self._read_staged_document(
-                    session_id,
-                    digest,
-                    record,
-                    progress=lambda stage: emit({**base_event, "stage": stage}),
-                )
-                ref = self._validated_ref(supplied, record)
-                emit({**base_event, "stage": "checking"})
                 identity_review = record.get("identity_review")
                 identity_review = identity_review if isinstance(identity_review, dict) else {}
+                if source_tier == "abstract":
+                    abstract_receipt = record.get("abstract_extraction")
+                    if (
+                        identity_review.get("source_tier") != "abstract"
+                        or not isinstance(abstract_receipt, dict)
+                        or abstract_receipt.get("sha256") != digest
+                    ):
+                        raise LibraryImportError(
+                            "abstract extraction was not reviewed against this staged source",
+                            code="identity_review_required",
+                        )
+                    (
+                        staged, stored_text, fmt, metadata, content_family,
+                        stored_method, _source_identity,
+                    ) = self._read_abstract_document(session_id, digest, record)
+                    if any(
+                        abstract_receipt.get(key) != value
+                        for key, value in (
+                            ("content_family", content_family),
+                            ("format", fmt), ("method", stored_method),
+                        )
+                    ):
+                        raise LibraryImportError(
+                            "abstract extraction changed after identity review",
+                            code="identity_review_required",
+                        )
+                    text = stored_text
+                else:
+                    if identity_review.get("source_tier", "fulltext") != "fulltext":
+                        raise LibraryImportError(
+                            "source tier changed after identity review",
+                            code="identity_review_required",
+                        )
+                    staged, text, fmt, metadata, _content_family, method = self._read_staged_document(
+                        session_id,
+                        digest,
+                        record,
+                        progress=lambda stage: emit({**base_event, "stage": stage}),
+                    )
+                    stored_text = text
+                    stored_method = method
+                ref = self._validated_ref(supplied, record)
+                emit({**base_event, "stage": "checking"})
                 accepted_source = (
                     accepted.get("source") if isinstance(accepted, dict) else None
                 )
@@ -1467,6 +1924,7 @@ class LibraryImporter:
                     and identity_review.get("accepted") is True
                     and identity_review.get("identity_snapshot") == expected_identity
                     and identity_review.get("staged_sha256") == digest
+                    and identity_review.get("source_tier", "fulltext") == source_tier
                 )
                 operator_attested = accepted_source == "operator_attested"
                 if operator_attested and not (
@@ -1521,6 +1979,7 @@ class LibraryImporter:
                             ),
                         )
                 emit({**base_event, "stage": "storing"})
+                from core.app.library import catalog as library_catalog
                 library_item = content_store.archive_user_original(
                     self.anchor_run,
                     str(staged),
@@ -1528,6 +1987,15 @@ class LibraryImporter:
                     supplied_via="user_library_review",
                     file_format=fmt,
                     move=False,
+                    expected_work_id=(replacement["work_id"] if replacement is not None else None),
+                    protect_existing_fulltext=protect_existing_fulltext,
+                    replacement=replacement,
+                    fulltext_sha256=(
+                        hashlib.sha256(stored_text.encode("utf-8")).hexdigest()
+                        if protect_existing_fulltext else None
+                    ),
+                    fulltext_char_count=(len(stored_text) if protect_existing_fulltext else None),
+                    identity_guard=library_catalog.identity_guard(ref, lambda: LibraryImportError("the document's identifier already names a different Library work", code="work_identity_conflict")),
                     environ=self.environ,
                 )
                 if not library_item:
@@ -1563,12 +2031,14 @@ class LibraryImporter:
                 identity_note += (
                     f"; staged_sha256={digest}; original_path={record.get('source_path')}"
                 )
+                if source_tier == "abstract":
+                    identity_note += f"; selected tier=abstract; extraction={stored_method}"
                 parsed = content_store.record_parsed_text(
                     self.anchor_run,
                     ref,
-                    "fulltext",
+                    source_tier,
                     "user",
-                    text,
+                    stored_text,
                     source_ref=record.get("source_path"),
                     mapping="user_library_review",
                     signal="operator_review",
@@ -1579,15 +2049,41 @@ class LibraryImporter:
                     supplied_via="user_library_review",
                     file_format=fmt,
                     library_item_id=library_item["library_item_id"],
-                    extraction_method=method,
+                    extraction_method=stored_method,
                     extraction_flags=(
                         metadata.get("pdf_structure_flags") if fmt == "pdf" else None
                     ),
+                    _reuse_library_content=True,
+                    replacement=replacement,
+                    protect_existing_fulltext=protect_existing_fulltext,
                     environ=self.environ,
                 )
                 if parsed is None:
                     raise LibraryImportError(
                         "parsed text was not recorded", code="save_failed"
+                    )
+                already_in_library = bool(
+                    library_item.get("already_present")
+                    and parsed.get("already_in_library")
+                )
+                catalog_work = library_catalog.record_work(
+                    self.anchor_run,
+                    ref,
+                    metadata=_catalog_metadata(self.references, ref, record),
+                    provenance=_catalog_provenance(
+                        record,
+                        ref,
+                        digest=digest,
+                        method=stored_method,
+                        parsed_text_id=parsed["parsed_text_id"],
+                        library_item_id=library_item["library_item_id"],
+                    ),
+                    environ=self.environ,
+                )
+                if catalog_work.get("work_id") != library_item.get("work_id"):
+                    raise LibraryImportError(
+                        "catalogue identity changed while saving the document",
+                        code="save_failed",
                     )
                 before = {key: record.get(key) for key in _IDENTITY_FIELDS}
                 after = {key: supplied.get(key) for key in _IDENTITY_FIELDS}
@@ -1596,6 +2092,8 @@ class LibraryImporter:
                     "content_family": record.get("content_family"),
                     "extraction_format": record.get("extraction_format"),
                     "extraction_method": record.get("extraction_method"),
+                    "source_tier": source_tier,
+                    "stored_extraction_method": stored_method,
                     "document_identity": identity,
                     "metadata_lookup": (
                         review.get("metadata_lookup") if isinstance(review, dict) else None
@@ -1618,6 +2116,17 @@ class LibraryImporter:
                 })
                 record.update(after)
                 record["saved"] = True
+                record["saved_source_tier"] = source_tier
+                record["saved_already_in_library"] = already_in_library
+                record["saved_work_id"] = library_item["work_id"]
+                record["saved_library_item_id"] = library_item["library_item_id"]
+                record["saved_parsed_text_id"] = parsed["parsed_text_id"]
+                record["saved_path"] = library_item["stored_path"]
+                record["saved_parsed_text_sha256"] = parsed.get("sha256")
+                record["saved_parsed_text_char_count"] = parsed.get("char_count")
+                record["saved_content_version"] = parsed.get("content_version")
+                record["saved_replacement"] = dict(replacement) if replacement is not None else None
+                record["saved_replaced"] = parsed.get("replaced") is True
                 record["status"] = "identified"
                 record["reason"] = None
                 record["reason_code"] = None
@@ -1630,6 +2139,8 @@ class LibraryImporter:
                     "work_id": library_item["work_id"],
                     "parsed_text_id": (parsed or {}).get("parsed_text_id"),
                     "stored_path": library_item["stored_path"],
+                    "already_in_library": already_in_library,
+                    "replaced": parsed.get("replaced") is True,
                 })
             except _LibraryImportProgressError:
                 raise

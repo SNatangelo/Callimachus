@@ -35,10 +35,31 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
 def test_fresh_current_schema_omits_removed_verification_objects(tmp_path):
     repo = _repo(tmp_path)
     try:
-        assert SCHEMA_VERSION == 118
+        assert SCHEMA_VERSION == 158
+        assert "explanation_fields_json" in {
+            row[1] for row in repo._conn.execute(
+                "PRAGMA table_info(verification_candidates)"
+            )
+        }
+        assert "input_generation" in {
+            row[1] for row in repo._conn.execute(
+                "PRAGMA table_info(verification_candidates)"
+            )
+        }
+        assert "input_generation" in {
+            row[1] for row in repo._conn.execute(
+                "PRAGMA table_info(verification_pair_state)"
+            )
+        }
         assert "arxiv_version_json" in {
             row[1] for row in repo._conn.execute("PRAGMA table_info(source_texts)")
         }
+        for table in ("resolve_results", "source_texts", "source_text_materialization_intents"):
+            columns = {row[1] for row in repo._conn.execute(f"PRAGMA table_info({table})")}
+            assert {"library_reused", "library_checked_at"} <= columns
+        for table in ("source_texts", "source_text_materialization_intents"):
+            columns = {row[1] for row in repo._conn.execute(f"PRAGMA table_info({table})")}
+            assert "library_user_supplied_at" in columns
         assert "arxiv_version_json" in {
             row[1] for row in repo._conn.execute(
                 "PRAGMA table_info(source_text_materialization_intents)"
@@ -53,6 +74,15 @@ def test_fresh_current_schema_omits_removed_verification_objects(tmp_path):
         assert _table_exists(repo._conn, "cited_bibliographic_coordinates")
         assert _table_exists(repo._conn, "cited_bibliographic_coordinate_spans")
         assert _table_exists(repo._conn, "resolve_attempt_metadata_coordinate_comparisons")
+        assert _table_exists(repo._conn, "resolve_bibliographic_integrity")
+        assert _table_exists(repo._conn, "resolve_bibliographic_integrity_fields")
+        assert _table_exists(repo._conn, "resolve_selected_metadata_receipts")
+        assert _table_exists(repo._conn, "resolve_selected_metadata_identifiers")
+        assert _table_exists(repo._conn, "resolve_selected_metadata_authors")
+        assert _table_exists(repo._conn, "resolve_selected_metadata_venue_variants")
+        assert _table_exists(repo._conn, "resolve_venue_notices")
+        assert _table_exists(repo._conn, "resolve_venue_notice_payload_blobs")
+        assert _table_exists(repo._conn, "resolve_venue_notice_payload_links")
         resolve_match_columns = {
             row[1] for row in repo._conn.execute(
                 "PRAGMA table_info(resolve_attempt_metadata_matches)"
@@ -85,6 +115,11 @@ def test_fresh_current_schema_omits_removed_verification_objects(tmp_path):
         assert _table_exists(repo._conn, "resolve_evidence_journal_alias_candidates")
         assert _table_exists(repo._conn, "resolve_evidence_bibliographic_suspicions")
         assert _table_exists(repo._conn, "resolve_evidence_bibliographic_suspicion_providers")
+        assert _table_exists(repo._conn, "resolve_title_discrepancy")
+        assert _table_exists(repo._conn, "resolve_title_discrepancy_records")
+        assert "title_discrepancy_present" in {
+            row[1] for row in repo._conn.execute("PRAGMA table_info(resolve_results)")
+        }
         assert _table_exists(repo._conn, "resolve_attempt_identity_searches")
         assert _table_exists(repo._conn, "source_text_materialization_intents")
         assert _table_exists(repo._conn, "source_text_materialization_intent_flag_states")
@@ -204,3 +239,241 @@ def test_current_schema_rejects_reintroduced_removed_object(tmp_path):
 
     with pytest.raises(RuntimeError, match="contains removed objects"):
         RunRepository.open(str(tmp_path))
+
+
+def test_schema_135_carries_per_passage_jury2_tables_and_append_only_triggers(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        conn = repo._conn
+        assert repo.schema_version == 158
+        columns = lambda table: [
+            row[1] for row in conn.execute(f"PRAGMA table_info({table})")
+        ]
+        assert "passage_id" in columns("llm_jury2_request_passages")
+        assert columns("llm_dispatch_jury2_answers") == [
+            "event_id", "passages_fit_claim", "provider_uncertain",
+        ]
+        assert columns("llm_dispatch_jury2_passage_answers") == [
+            "event_id", "passage_order", "passage_id", "fits_claim",
+            "reason", "provider_confidence",
+        ]
+        assert columns("verification_candidate_jury2_decisions") == [
+            "event_id", "logical_request_id", "jury2_payload_hash",
+        ]
+        assert columns("verification_candidate_jury2_passage_decisions") == [
+            "event_id", "passage_order", "passage_id", "fits_claim",
+            "reason", "provider_confidence",
+        ]
+        triggers = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        )}
+        for table in (
+            "llm_dispatch_jury2_passage_answers",
+            "verification_candidate_jury2_passage_decisions",
+        ):
+            assert {f"{table}_no_update", f"{table}_no_delete"} <= triggers
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys=OFF")  # exercise only the child's own constraints
+        conn.execute(
+            "INSERT INTO verification_candidate_jury2_passage_decisions "
+            "VALUES('e', 0, 'p1', 1, 'fits', NULL)"
+        )
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            conn.execute("UPDATE verification_candidate_jury2_passage_decisions SET fits_claim=0")
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            conn.execute("DELETE FROM verification_candidate_jury2_passage_decisions")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO verification_candidate_jury2_passage_decisions "
+                "VALUES('e', 1, 'p1', 1, 'again', NULL)"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO verification_candidate_jury2_passage_decisions "
+                "VALUES('e', 1, 'passage-2', 1, 'bad id', NULL)"
+            )
+    finally:
+        repo.close()
+
+
+def test_schema_135_binds_each_passage_id_to_its_position(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        conn = repo._conn
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys=OFF")  # exercise only the child's own constraints
+        for table, values in (
+            ("verification_candidate_jury2_passage_decisions", "'e', {order}, '{pid}', 1, 'fits', NULL"),
+            ("llm_dispatch_jury2_passage_answers", "'e', {order}, '{pid}', 1, 'fits', NULL"),
+            ("llm_jury2_request_passages", "'e', {order}, '{pid}', 'text'"),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    f"INSERT INTO {table} VALUES({values.format(order=0, pid='p2')})"
+                )
+            conn.execute(
+                f"INSERT INTO {table} VALUES({values.format(order=1, pid='p2')})"
+            )
+    finally:
+        repo.close()
+
+
+def test_schema_135_run_is_refused_and_left_byte_identical(tmp_path):
+    from core.infra.db.connection import db_path
+
+    repo = _repo(tmp_path)
+    run_dir = str(tmp_path)
+    repo._conn.execute("UPDATE meta SET value='135' WHERE key='schema_version'")
+    repo._conn.commit()
+    repo.close()
+    path = db_path(run_dir)
+    before = open(path, "rb").read()
+
+    for opener in (RunRepository.open, RunRepository.open_readonly):
+        with pytest.raises(RuntimeError, match=r"version 135 is unsupported \(current: 158\)"):
+            opener(run_dir)
+
+    assert open(path, "rb").read() == before
+
+
+def test_schema_carries_both_version_137_changes(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        columns = lambda table: {
+            row[1] for row in repo._conn.execute(f"PRAGMA table_info({table})")
+        }
+        assert "supplied_by" in columns("unreadable_sources")
+        assert {"registry_available", "registry_reinstated"} <= columns(
+            "resolve_trace_retraction_details")
+    finally:
+        repo.close()
+
+
+def test_schema_140_carries_the_closed_world_findings(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        (ddl,) = repo._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='resolve_evidence_bibliographic_suspicions'"
+        ).fetchone()
+        assert "complete_year_inventory_absence_with_completed_identity_misses" in ddl
+        attempt_columns = {
+            row[1] for row in repo._conn.execute("PRAGMA table_info(resolve_attempt_provider_details)")
+        }
+        assert "coordinate_finding" in attempt_columns
+        (coverage_ddl,) = repo._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='resolve_evidence_resolver_coverages'"
+        ).fetchone()
+        assert "suspicion_level" not in coverage_ddl
+    finally:
+        repo.close()
+
+
+def test_schema_145_records_why_the_library_skipped_a_text(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        for table in ("source_texts", "source_text_materialization_intents"):
+            (ddl,) = repo._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (table,)
+            ).fetchone()
+            assert ("library_skip_reason IN ('no_stable_identity','identity_conflict',"
+                    "'identity_warning_accepted')") in ddl
+            assert "CHECK (library_skip_reason IS NULL OR library_reused = 0)" in ddl
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize("version", ["137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155"])
+def test_an_earlier_unreleased_run_is_refused(tmp_path, version):
+    """A 137 run carries only one of the two 137 changes, a 138 run lacks both
+    139 changes, a 139 run carries only one of them, a 140 run lacks both 141
+    changes, a 141 run carries only one of them, and a 142 run either cannot
+    record an identity conflict or lacks the user-supplied date of a reused
+    source text, a 143 run cannot keep the original name of a renamed
+    unresolved user file, a 144 run cannot record the identity warnings a
+    user accepted for a supplied source, a 145 run drops resolver and
+    Parse fields its readers need, a 146 run lacks the column that keeps
+    the LaTeX input files not found, a 147 run rejects the
+    context_window_exceeded cause, a 148 run lacks the multi-source aggregator
+    tables, a 149 run still carries the Jury1 gate tables, a 150 or 151 run lacks
+    the web search records, a 152 run cut its sources by other rules, a 153 run
+    refuses a verdict kept without its pertinence check, a 154 run one kept on an
+    uncertain check, and a 155 run lacks the Jury1 gate tables, so none is ever opened."""
+    repo = _repo(tmp_path)
+    run_dir = str(tmp_path)
+    repo._conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (version,))
+    repo._conn.commit()
+    repo.close()
+
+    for opener in (RunRepository.open, RunRepository.open_readonly):
+        with pytest.raises(RuntimeError, match=rf"version {version} is unsupported \(current: 158\)"):
+            opener(run_dir)
+
+
+def test_schema_145_records_the_identity_warnings_a_user_accepted(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        for table in (
+            "source_texts", "source_text_materialization_intents",
+            "task_fetch_answers", "task_browser_answer_items",
+        ):
+            columns = {row[1] for row in repo._conn.execute(f"PRAGMA table_info({table})")}
+            assert "accepted_identity_warnings" in columns, table
+        for table in ("source_texts", "source_text_materialization_intents"):
+            (ddl,) = repo._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (table,)
+            ).fetchone()
+            assert "identity_status = 'operator_attested'" in ddl.split(
+                "accepted_identity_warnings TEXT", 1)[1], table
+    finally:
+        repo.close()
+
+
+def test_schema_144_keeps_the_original_name_of_a_renamed_user_file(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        columns = {row[1] for row in repo._conn.execute(
+            "PRAGMA table_info(user_source_ingest_item)")}
+        assert "renamed_from" in columns
+    finally:
+        repo.close()
+
+
+def test_schema_143_records_when_a_reused_source_text_was_supplied_by_the_user(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        for table in ("source_texts", "source_text_materialization_intents"):
+            columns = {row[1] for row in repo._conn.execute(f"PRAGMA table_info({table})")}
+            assert "library_user_supplied_at" in columns, table
+            (ddl,) = repo._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (table,)
+            ).fetchone()
+            assert ("CHECK (library_user_supplied_at IS NULL OR (library_reused = 1 "
+                    "AND length(trim(library_user_supplied_at)) > 0))") in ddl, table
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize("writer", ["store_source_text", "prepare_source_text_materialization"])
+@pytest.mark.parametrize("checked_at, supplied_at, message", [
+    (None, "2026-12-01T09:00:00+00:00",
+     "library_user_supplied_at requires a Library-reused source text"),
+    ("2026-12-20T10:00:00+00:00", "2026-12-01T09:00:00", "library_user_supplied_at"),
+    ("2026-12-20T10:00:00+00:00", "   ", "library_user_supplied_at"),
+])
+def test_the_run_database_refuses_an_invalid_user_supply_date(
+        tmp_path, writer, checked_at, supplied_at, message):
+    repo = _repo(tmp_path)
+    try:
+        with pytest.raises(ValueError, match=message):
+            getattr(repo, writer)(
+                source_text_id="src-x", ref_id="ref-1", identity_key="path:x",
+                tier="fulltext", origin="user",
+                stored_path="sources/parsed/1_fulltext_user.txt",
+                sha256="0" * 64, char_count=1,
+                library_checked_at=checked_at, library_user_supplied_at=supplied_at,
+            )
+        assert repo._conn.execute("SELECT COUNT(*) FROM source_texts").fetchone()[0] == 0
+        assert repo._conn.execute(
+            "SELECT COUNT(*) FROM source_text_materialization_intents").fetchone()[0] == 0
+    finally:
+        repo.close()

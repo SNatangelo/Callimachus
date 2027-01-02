@@ -19,10 +19,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from core.shared import http_body_limits as _http_body_limits
+from . import answer_cache as _answer_cache
 from . import transport_telemetry as _transport_telemetry
+from .crossref_pacing import crossref_turn as _crossref_turn
+from .github_quota import seconds_until_reset as _seconds_until_reset
 
 try:
     from core.fetch.transport import host_limiter as _host_limiter
+    from core.fetch.transport import public_http as _public_http
     from core.infra import perf as _perf
     from core.fetch.transport.http_headers import (
         configured_user_agent,
@@ -32,6 +36,7 @@ try:
     )
 except ImportError:  # direct execution
     import host_limiter as _host_limiter
+    import public_http as _public_http
     import perf as _perf
     from http_headers import configured_user_agent, open_request, request_headers, user_agent_with_mailto
 
@@ -40,6 +45,10 @@ BASE_UA = configured_user_agent()
 _UA = BASE_UA          # default: no email => polite pool inactive
 _CONTACT_EMAIL = None
 TIMEOUT = 12
+# Total budget for a full-document body transfer (decode=False requests); mirrors
+# core.fetch.transport.http.TIMEOUT_DOCUMENT_TRANSFER. API/JSON bodies keep TIMEOUT
+# as their total deadline.
+TIMEOUT_DOCUMENT_TRANSFER = 300
 MAX_RETRY_AFTER = 300  # honour a server Retry-After up to the limiter's escalation
                        # ceiling; the host limiter caps and escalates from there
 MAX_ATTEMPTS = 3
@@ -49,11 +58,11 @@ RETRYABLE_SERVER_CODES = {502, 503, 504}
 ENV_HTTP_MEMO = "CITATION_VERIFIER_HTTP_MEMO"
 _response_memo: dict[tuple[str, str, bool], tuple[int, str | bytes]] = {}
 _memo_lock = threading.Lock()
-# The public Crossref REST pool allows only one outstanding request. Hold the
-# permit through response consumption and retries, including with contact data.
-_crossref_rest_lock = threading.Lock()
 _provider_failure_scope: ContextVar[dict | None] = ContextVar(
     "provider_failure_scope", default=None
+)
+_provider_recovery_probe: ContextVar["_ProviderRecoveryProbe | None"] = ContextVar(
+    "provider_recovery_probe", default=None
 )
 
 
@@ -86,19 +95,78 @@ class SemanticScholarCooldownDeferred(ProviderCooldownDeferred):
 
 
 @contextmanager
-def provider_failure_scope():
+def provider_failure_scope(*, module=None):
     """Capture the last HTTP failure swallowed by a provider invocation.
 
     The registry enables this only around provider calls.  ``ContextVar`` keeps
     concurrent provider workers isolated and leaves ordinary resolver HTTP use
     untouched.
     """
-    state: dict = {}
+    state: dict = {"module": module}
     token = _provider_failure_scope.set(state)
     try:
         yield state
     finally:
         _provider_failure_scope.reset(token)
+
+
+class _ProviderRecoveryProbe:
+    """One physical request budget for one resolver module invocation."""
+
+    def __init__(self, module) -> None:
+        self.module = module
+        self._lock = threading.Lock()
+        self._physical_requests = 0
+        self._completed_2xx = False
+
+    @property
+    def physical_requests(self) -> int:
+        with self._lock:
+            return self._physical_requests
+
+    @property
+    def completed_2xx(self) -> bool:
+        with self._lock:
+            return self._completed_2xx
+
+    def claim_request(self) -> bool:
+        with self._lock:
+            if self._physical_requests:
+                return False
+            self._physical_requests = 1
+            return True
+
+    def record_response(self, status: int) -> None:
+        if 200 <= status < 300:
+            with self._lock:
+                self._completed_2xx = True
+
+
+@contextmanager
+def provider_recovery_probe(module):
+    """Limit one target resolver module to one uncached physical request."""
+    state = _ProviderRecoveryProbe(module)
+    token = _provider_recovery_probe.set(state)
+    try:
+        yield state
+    finally:
+        _provider_recovery_probe.reset(token)
+
+
+class _ProviderRecoveryProbeSpent(RuntimeError):
+    """The provider already used this phase's one physical recovery request."""
+
+
+def _recovery_probe_for_active_module():
+    probe = _provider_recovery_probe.get()
+    failure_scope = _provider_failure_scope.get()
+    if (
+        probe is not None
+        and failure_scope is not None
+        and failure_scope.get("module") is probe.module
+    ):
+        return probe
+    return None
 
 
 def _record_provider_failure(exc: BaseException) -> None:
@@ -275,20 +343,61 @@ def _get_bytes_with_final_url(
             )
 
 
+def _cool_answering_host(limiter, err, url, host, wait, admission_token) -> str | None:
+    """Cool the host that answered a 429; return it when it is not the requested one.
+
+    A foreign answering host was never admitted by this request, so it has no
+    admission token: it is cooled without escalating an episode that is already
+    open, which keeps one concurrent wave a single episode. The caller admits
+    that host on the retry so the wait is honoured there too.
+    """
+    answering = (urllib.parse.urlparse(err.geturl() or url).netloc or "").lower() or host
+    if _host_limiter.normalize_host(answering) == _host_limiter.normalize_host(host):
+        limiter.cooldown(host, wait, admission_token=admission_token)
+        return None
+    limiter.cooldown(answering, wait, escalate_open_episode=False)
+    return answering
+
+
+def _report_success(limiter, host, response) -> None:
+    """Credit a clean response to the requested host and the final host reached."""
+    limiter.report_success(host)
+    geturl = getattr(response, "geturl", None)
+    response_url = geturl() if callable(geturl) else None
+    final = (
+        (urllib.parse.urlparse(response_url).netloc or "").lower()
+        if isinstance(response_url, str) else ""
+    )
+    if final and _host_limiter.normalize_host(final) != _host_limiter.normalize_host(host):
+        limiter.report_success(final)
+
+
 def _get_recorded(
     url, accept, headers_extra, preserve_cooldown_after_429=False,
     *, include_final_url=False, decode=True,
 ):
-    permit = (
-        _crossref_rest_lock
-        if urllib.parse.urlsplit(url).hostname == "api.crossref.org"
-        else contextlib.nullcontext()
+    def send():
+        with _crossref_turn(url):
+            return _get_recorded_admitted(
+                url, accept, headers_extra, preserve_cooldown_after_429,
+                include_final_url=include_final_url, decode=decode,
+            )
+
+    return _answered(
+        send, method="GET", url=url, accept=accept, headers_extra=headers_extra,
+        shape=f"text={bool(decode)} final_url={bool(include_final_url)}",
     )
-    with permit:
-        return _get_recorded_admitted(
-            url, accept, headers_extra, preserve_cooldown_after_429,
-            include_final_url=include_final_url, decode=decode,
-        )
+
+
+def _answered(send, **request):
+    """Send a request, unless the answer cache already holds its answer."""
+    if _recovery_probe_for_active_module() is not None:
+        return send()  # a probe asks whether the provider answers now
+    try:
+        return _answer_cache.answer_for(**request, contact=_CONTACT_EMAIL, send=send)
+    except urllib.error.HTTPError as exc:
+        _record_provider_failure(exc)  # a stored "not found" has not recorded it yet
+        raise
 
 
 def _get_recorded_admitted(
@@ -304,13 +413,14 @@ def _get_recorded_admitted(
         headers.update(headers_extra)
     req = urllib.request.Request(url, headers=headers)
     host = (urllib.parse.urlparse(url).netloc or "").lower()
+    probe = _recovery_probe_for_active_module()
 
     memo_key = None
-    if _memo_enabled() and not headers_extra and not include_final_url:
+    if _memo_enabled() and not headers_extra and not include_final_url and not _answer_cache.active():
         memo_key = (url, accept, bool(decode))
         with _memo_lock:
             cached = _response_memo.get(memo_key)
-        if cached is not None:
+        if cached is not None and probe is None:
             return cached
 
     last_exc: Exception | None = None
@@ -318,13 +428,26 @@ def _get_recorded_admitted(
     physical_429_tokens: list[object] = []
     limiter_wait_deadline = time.monotonic() + MAX_LIMITER_WAIT_SECONDS
     limiter = _shared_host_limiter()
+    redirect_host: str | None = None  # host that answered a 429 after a redirect
     for attempt in range(MAX_ATTEMPTS):
+        if probe is not None and probe.physical_requests:
+            if last_exc is not None:
+                break
+            raise _ProviderRecoveryProbeSpent(
+                "provider recovery probe already used its physical request"
+            )
         try:
             with _perf.span("resolve_wait", host):
                 admission_token = limiter.acquire(
                     host,
                     max_wait_seconds=max(0.0, limiter_wait_deadline - time.monotonic()),
                 )
+                if redirect_host:
+                    # A 429 from the redirect target must also gate the retry.
+                    limiter.acquire(
+                        redirect_host,
+                        max_wait_seconds=max(0.0, limiter_wait_deadline - time.monotonic()),
+                    )
         except _host_limiter.HostCooldownExceeded as e:
             failure = (
                 e if preserve_cooldown_after_429 else last_exc
@@ -335,6 +458,12 @@ def _get_recorded_admitted(
             failure.physical_429_tokens = tuple(physical_429_tokens)
             _record_provider_failure(failure)
             raise failure
+        if probe is not None and not probe.claim_request():
+            if last_exc is not None:
+                break
+            raise _ProviderRecoveryProbeSpent(
+                "provider recovery probe already used its physical request"
+            )
         try:
             started = time.monotonic()
             started_at_ms = int(time.time() * 1000)
@@ -351,13 +480,18 @@ def _get_recorded_admitted(
                         force_document=not decode,
                     )
                     raw_body = _http_body_limits.read_limited_body(
-                        r, limit_bytes=body_limit, headers=response_headers
+                        r, limit_bytes=body_limit, headers=response_headers,
+                        deadline=_http_body_limits.total_read_deadline(
+                            started, TIMEOUT, body_limit, TIMEOUT_DOCUMENT_TRANSFER
+                        ),
                     )
                     body = raw_body.decode("utf-8", errors="replace") if decode else raw_body
+                    if probe is not None:
+                        probe.record_response(response_status)
                     if memo_key is not None and 200 <= response_status < 300:
                         with _memo_lock:
                             _response_memo[memo_key] = (response_status, body)
-            limiter.report_success(host)
+            _report_success(limiter, host, r)
             _transport_telemetry.record_attempt(
                 method="GET",
                 url=url,
@@ -372,7 +506,9 @@ def _get_recorded_admitted(
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 wait = _retry_after_seconds(e)
-                limiter.cooldown(host, wait, admission_token=admission_token)
+                redirect_host = _cool_answering_host(
+                    limiter, e, url, host, wait, admission_token
+                ) or redirect_host
                 physical_429_count += 1
                 physical_429_tokens.append(object())
                 last_exc = e
@@ -388,13 +524,27 @@ def _get_recorded_admitted(
                 started_at_ms=started_at_ms,
                 status=e.code,
                 error=e,
-                retry_after_seconds=_retry_after_header_seconds(e) if e.code == 429 else None,
+                retry_after_seconds=(
+                    _retry_after_header_seconds(e) if e.code == 429 else _seconds_until_reset(e)
+                ),
             )
             if e.code == 429:
                 continue
             if e.code in RETRYABLE_SERVER_CODES:
                 time.sleep(1.0 * (attempt + 1))
                 continue
+            raise
+        except _public_http.PublicFetchPolicyError as e:
+            # A policy refusal is decided before any socket opens: never retry it.
+            _transport_telemetry.record_attempt(
+                method="GET",
+                url=url,
+                attempt_number=attempt + 1,
+                started=started,
+                started_at_ms=started_at_ms,
+                error=e,
+            )
+            _record_provider_failure(e)
             raise
         except (TimeoutError, socket.timeout, urllib.error.URLError, OSError) as e:
             last_exc = e
@@ -474,9 +624,10 @@ def _retry_after_header_seconds(err) -> float | None:
     if raw is None:
         return None
     try:
-        return max(0.0, min(float(raw), MAX_RETRY_AFTER))
+        seconds = float(raw)
     except (TypeError, ValueError):
         return None
+    return max(0.0, seconds) if seconds < float("inf") else None
 
 
 def _post_json(
@@ -488,9 +639,13 @@ def _post_json(
     preserve_cooldown_after_429: bool = False,
 ):
     with _transport_telemetry.physical_request(method="POST", url=url):
-        return _post_json_recorded(
-            url, payload, accept=accept, headers_extra=headers_extra,
-            preserve_cooldown_after_429=preserve_cooldown_after_429,
+        return _answered(
+            lambda: _post_json_recorded(
+                url, payload, accept=accept, headers_extra=headers_extra,
+                preserve_cooldown_after_429=preserve_cooldown_after_429,
+            ),
+            method="POST", url=url, accept=accept, headers_extra=headers_extra,
+            shape="text=True", body=json.dumps(payload).encode("utf-8"),
         )
 
 
@@ -504,18 +659,32 @@ def _post_json_recorded(url, payload, *, accept, headers_extra, preserve_cooldow
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
 
     host = (urllib.parse.urlparse(url).netloc or "").lower()
+    probe = _recovery_probe_for_active_module()
     last_exc: Exception | None = None
     physical_429_count = 0
     physical_429_tokens: list[object] = []
     limiter_wait_deadline = time.monotonic() + MAX_LIMITER_WAIT_SECONDS
     limiter = _shared_host_limiter()
+    redirect_host: str | None = None  # host that answered a 429 after a redirect
     for attempt in range(MAX_ATTEMPTS):
+        if probe is not None and probe.physical_requests:
+            if last_exc is not None:
+                break
+            raise _ProviderRecoveryProbeSpent(
+                "provider recovery probe already used its physical request"
+            )
         try:
             with _perf.span("resolve_wait", host):
                 admission_token = limiter.acquire(
                     host,
                     max_wait_seconds=max(0.0, limiter_wait_deadline - time.monotonic()),
                 )
+                if redirect_host:
+                    # A 429 from the redirect target must also gate the retry.
+                    limiter.acquire(
+                        redirect_host,
+                        max_wait_seconds=max(0.0, limiter_wait_deadline - time.monotonic()),
+                    )
         except _host_limiter.HostCooldownExceeded as e:
             failure = (
                 e if preserve_cooldown_after_429 else last_exc
@@ -526,6 +695,12 @@ def _post_json_recorded(url, payload, *, accept, headers_extra, preserve_cooldow
             failure.physical_429_tokens = tuple(physical_429_tokens)
             _record_provider_failure(failure)
             raise failure
+        if probe is not None and not probe.claim_request():
+            if last_exc is not None:
+                break
+            raise _ProviderRecoveryProbeSpent(
+                "provider recovery probe already used its physical request"
+            )
         try:
             started = time.monotonic()
             started_at_ms = int(time.time() * 1000)
@@ -538,9 +713,12 @@ def _post_json_recorded(url, payload, *, accept, headers_extra, preserve_cooldow
                         response_headers, profile="api", accept=accept
                     )
                     body = _http_body_limits.read_limited_body(
-                        r, limit_bytes=body_limit, headers=response_headers
+                        r, limit_bytes=body_limit, headers=response_headers,
+                        deadline=started + TIMEOUT,
                     ).decode("utf-8", errors="replace")
-            limiter.report_success(host)
+            if probe is not None:
+                probe.record_response(response_status)
+            _report_success(limiter, host, r)
             _transport_telemetry.record_attempt(
                 method="POST",
                 url=url,
@@ -553,7 +731,9 @@ def _post_json_recorded(url, payload, *, accept, headers_extra, preserve_cooldow
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 wait = _retry_after_seconds(e)
-                limiter.cooldown(host, wait, admission_token=admission_token)
+                redirect_host = _cool_answering_host(
+                    limiter, e, url, host, wait, admission_token
+                ) or redirect_host
                 physical_429_count += 1
                 physical_429_tokens.append(object())
                 last_exc = e
@@ -576,6 +756,18 @@ def _post_json_recorded(url, payload, *, accept, headers_extra, preserve_cooldow
             if e.code in RETRYABLE_SERVER_CODES:
                 time.sleep(1.0 * (attempt + 1))
                 continue
+            raise
+        except _public_http.PublicFetchPolicyError as e:
+            # A policy refusal is decided before any socket opens: never retry it.
+            _transport_telemetry.record_attempt(
+                method="POST",
+                url=url,
+                attempt_number=attempt + 1,
+                started=started,
+                started_at_ms=started_at_ms,
+                error=e,
+            )
+            _record_provider_failure(e)
             raise
         except (TimeoutError, socket.timeout, urllib.error.URLError, OSError) as e:
             last_exc = e

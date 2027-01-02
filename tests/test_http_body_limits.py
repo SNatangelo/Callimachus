@@ -127,7 +127,6 @@ def test_gzip_supports_concatenated_members_with_bounded_output():
         ("deflate", _raw_deflate(b"bounded expansion")),
         ("br", brotli.compress(b"bounded expansion")),
     ],
-    ids=["gzip", "deflate-zlib", "deflate-raw", "br"],
 )
 def test_supported_compression_codecs_decode_under_the_limit(encoding, compressed):
     assert fetch_http._decode_body(
@@ -143,7 +142,6 @@ def test_supported_compression_codecs_decode_under_the_limit(encoding, compresse
         ("deflate", _raw_deflate(b"x" * 1024)),
         ("br", brotli.compress(b"x" * 1024)),
     ],
-    ids=["gzip", "deflate-zlib", "deflate-raw", "br"],
 )
 def test_compression_expansion_is_rejected_at_the_output_limit(encoding, compressed):
     with pytest.raises(http_body_limits.HTTPBodyLimitError):

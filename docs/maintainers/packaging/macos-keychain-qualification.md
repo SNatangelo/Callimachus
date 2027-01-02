@@ -4,8 +4,7 @@ This procedure tests continuity between two signed application builds using only
 
 ## Synthetic A/B check
 
-
-Use the existing private package self-test described in [Desktop packaging](desktop-build.md#persistent-macos-signing-and-keychain-access), with a **new UUID** for each test namespace. Set `CALLIMACHUS_PACKAGE_KEYCHAIN_ID` to that UUID and `CALLIMACHUS_PACKAGE_KEYCHAIN_PHASE` to `create`, `check`, `recover` or `delete`, then launch the selected app executable with `--package-self-test`. Run from an interactive macOS login session; a controller connected through SSH must attach the test to the logged-in Aqua session for native consent. The controller must never click consent or type a password on the operator's behalf.
+Use the existing private package self-test described in [Desktop packaging](desktop-build.md#persistent-macos-signing-and-keychain-access), with a **new UUID** for each test namespace. Set `CALLIMACHUS_PACKAGE_KEYCHAIN_ID` to that UUID and `CALLIMACHUS_PACKAGE_KEYCHAIN_PHASE` to `create`, `check`, `recover` or `delete`, then launch the selected app executable with `--package-self-test`. macOS releases are distributed as `.dmg` disk images: copy each `Callimachus.app` out of its image to a separate folder and launch the executable inside the copied bundle. Run from an interactive macOS login session; a controller connected through SSH must attach the test to the logged-in Aqua session for native consent. The controller must never click consent or type a password on the operator's behalf.
 
 1. Verify both app signatures, exact revisions and full designated requirements; require distinct executable/CDHash values. Create no fixture if an attribute-only query finds a pre-existing item at the fresh namespace.
 2. Create with A, then cold-check with A. Repeat in a second fresh UUID namespace as a canary. Require one aggregate and no legacy items per namespace.
@@ -15,7 +14,7 @@ Use the existing private package self-test described in [Desktop packaging](desk
 6. Check a separately signed, owned control app quietly, if available; it must remain unauthorized. Do not alter system trust or grant access to all applications.
 7. Delete the primary fixture using an authorized build. Verify the canary still reads, then delete it. Check fresh processes fail on the now-missing items, confirm zero rows with attribute-only queries, and unload only the controller's own test jobs. Preserve evidence on failure and before any retry.
 
-Success phases exit 0 and print `macOS Keychain update probe passed: <phase>`. A denied or missing fixture check exits 1; invalid IDs/phases exit2. Deletion alone is insufficient proof because deleting an already absent fixture may succeed: keep creation, reading, canary and final-count evidence together.
+Success phases exit 0 and print `macOS Keychain update probe passed: <phase>`. A denied or missing fixture check exits 1; invalid IDs/phases exit 2. Deletion alone is insufficient proof because deleting an already absent fixture may succeed: keep creation, reading, canary and final-count evidence together.
 
 
 ## Desktop recovery dialog

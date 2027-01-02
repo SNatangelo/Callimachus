@@ -23,6 +23,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from core.resolve import sources as _native_sources
+from core.resolve.sources import UNKNOWN_VERSION as _NATIVE_UNKNOWN_VERSION
+
 
 _FIXTURE_PATH = (
     Path(__file__).resolve().parent / "fixtures" / "resolve_golden" / "cases.json"
@@ -139,6 +142,11 @@ def _install_sources_stub() -> None:
     stub._title_key = _title_key
     stub._first_author_surname = _first_author_surname
     stub.content_version_for = content_version_for
+    stub.UNKNOWN_VERSION = _NATIVE_UNKNOWN_VERSION
+    # Resolve modules import these readers by name, and they only read text.
+    for name, value in vars(_native_sources).items():
+        if name.startswith("_arxiv_"):
+            setattr(stub, name, value)
     sys.modules["core.resolve.sources"] = stub
     sys.modules["sources"] = stub
     core_pkg = sys.modules.get("core")
@@ -150,6 +158,9 @@ def _install_retraction_stub() -> None:
     stub = types.ModuleType("core.resolve.retraction_watch")
     stub.load = lambda _email=None: None
     stub.is_retracted = lambda _doi=None: False
+    stub.is_retraction_notice = lambda _doi=None: False
+    stub.is_reinstated = lambda _doi=None: False
+    stub.status = lambda: {"available": False, "cache_date": None}
     sys.modules["core.resolve.retraction_watch"] = stub
     sys.modules["retraction_watch"] = stub
     core_pkg = sys.modules.get("core")
@@ -237,6 +248,9 @@ def run_case(case: dict) -> dict:
             if rule["match"] in url:
                 if "http_error" in rule:
                     raise _fixture_http_error(url, int(rule["http_error"]))
+                if "network_error" in rule:
+                    # A provider the fixture declares unreachable.
+                    raise urllib.error.URLError(rule["network_error"])
                 return 200, _fixture_body(rule)
         raise AssertionError(f"Unexpected URL for golden fixture {case['name']}: {url}")
 

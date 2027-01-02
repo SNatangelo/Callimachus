@@ -70,7 +70,7 @@ def _fake_makepri(argv, *, omit_candidate=False, logical_name="Square44x44Logo.p
 
 
 def _load_builder():
-    path = ROOT / "packaging" / "build_msix.py"
+    path = ROOT / "packaging" / "windows" / "build_msix.py"
     spec = importlib.util.spec_from_file_location("msix_build_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -173,6 +173,35 @@ def _build_arguments(framework_appx: Path) -> dict[str, object]:
     }
 
 
+UAP5_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+DESKTOP4_NS = "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+
+
+def _assert_browser_host_alias(manifest):
+    """One visible application, whose console alias starts the browser host."""
+    applications = manifest.findall(f"{{{FOUNDATION_NS}}}Applications/{{{FOUNDATION_NS}}}Application")
+    assert [application.attrib for application in applications] == [{
+        "Id": "Callimachus",
+        "Executable": r"Callimachus\Callimachus.exe",
+        "EntryPoint": "Windows.FullTrustApplication",
+        # MakeAppx refuses a console alias whose application lacks this.
+        f"{{{DESKTOP4_NS}}}SupportsMultipleInstances": "true",
+    }]
+    # Partner Center refuses an application hidden from Start.
+    assert not [item for item in manifest.iter() if "AppListEntry" in item.attrib]
+    extensions = applications[0].findall(f"{{{FOUNDATION_NS}}}Extensions/*")
+    assert [item.tag for item in extensions] == [f"{{{UAP5_NS}}}Extension"]
+    assert extensions[0].attrib == {
+        "Category": "windows.appExecutionAlias",
+        "Executable": r"Callimachus\CallimachusBrowserHost.exe",
+        "EntryPoint": "Windows.FullTrustApplication",
+    }
+    alias = extensions[0].find(f"{{{UAP5_NS}}}AppExecutionAlias")
+    assert alias is not None and alias.attrib == {f"{{{DESKTOP4_NS}}}Subsystem": "console"}
+    assert [item.attrib for item in alias] == [{"Alias": "CallimachusBrowserHost.exe"}]
+    assert alias[0].tag == f"{{{UAP5_NS}}}ExecutionAlias"
+
+
 def test_build_stages_dist_and_store_manifest_then_calls_makeappx(monkeypatch, tmp_path):
     build, framework_appx, _ = _configured_builder(
         monkeypatch, tmp_path, _make_framework(tmp_path / "vclibs-x64.appx"),
@@ -234,11 +263,7 @@ def test_build_stages_dist_and_store_manifest_then_calls_makeappx(monkeypatch, t
         assert resource_languages == ["en-us", "it-it"]
         application = manifest.find(f"{{{FOUNDATION_NS}}}Applications/{{{FOUNDATION_NS}}}Application")
         assert application is not None
-        assert application.attrib == {
-            "Id": "Callimachus",
-            "Executable": r"Callimachus\Callimachus.exe",
-            "EntryPoint": "Windows.FullTrustApplication",
-        }
+        assert application.attrib["Id"] == "Callimachus"
         visual_elements = application.find(f"{{{UAP_NS}}}VisualElements")
         assert visual_elements is not None
         assert visual_elements.attrib["Square44x44Logo"] == r"Assets\Square44x44Logo.png"
@@ -247,7 +272,8 @@ def test_build_stages_dist_and_store_manifest_then_calls_makeappx(monkeypatch, t
         capability = manifest.find(f"{{{FOUNDATION_NS}}}Capabilities/{{{RESCAP_NS}}}Capability")
         assert capability is not None and capability.attrib == {"Name": "runFullTrust"}
         assert list(manifest.find(f"{{{FOUNDATION_NS}}}Capabilities")) == [capability]
-        assert manifest.attrib["IgnorableNamespaces"] == "uap rescap"
+        assert manifest.attrib["IgnorableNamespaces"] == "uap rescap uap5 desktop4"
+        _assert_browser_host_alias(manifest)
         resources = manifest.findall(f"{{{FOUNDATION_NS}}}Resources/{{{FOUNDATION_NS}}}Resource")
         assert sorted(resource.attrib["Language"] for resource in resources) == ["en-us", "it-it"]
         assert (package_root / "resources.pri").read_bytes() == b"synthetic PRI"
@@ -410,6 +436,19 @@ def test_distribution_rejects_installer_and_preflight_leaks(monkeypatch, tmp_pat
     monkeypatch.setattr(build, "DIST", dist)
 
     with pytest.raises(RuntimeError, match="installer or preflight artifacts"):
+        build._validate_distribution()
+
+
+def test_store_package_refuses_a_github_release_distribution(monkeypatch, tmp_path):
+    build = _load_builder()
+    dist = tmp_path / "dist"
+    _make_distribution(dist)
+    monkeypatch.setattr(build, "DIST", dist)
+    build._validate_distribution()
+    resources = dist / "Callimachus" / "_internal"
+    resources.mkdir(exist_ok=True)
+    (resources / "GITHUB-RELEASE").touch()
+    with pytest.raises(RuntimeError, match="not a Store build"):
         build._validate_distribution()
 
 

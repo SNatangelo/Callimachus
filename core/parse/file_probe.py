@@ -13,14 +13,17 @@ modules can implement ``probe_file(path) -> content_family`` and optionally set
 
 from __future__ import annotations
 
+import codecs
 import re
 import zipfile
 from pathlib import Path
 
 try:
     from core.parse import docx_limits
+    from core.parse.extractors import text_decode
 except ImportError:  # standalone extraction
     import docx_limits
+    import text_decode
 
 
 class FileProbeError(ValueError):
@@ -68,13 +71,65 @@ def _read_sample(path: str) -> bytes:
     return sample
 
 
-def _looks_like_html(sample: bytes) -> bool:
+# Content that is text but not decodable as UTF-8 (Latin-1, cp1252, UTF-16 without a
+# BOM).  It is not a different format: the extension's own extractor refuses it with
+# the encoding named, so the probe reports it as a distinct, non-matching family.
+_NON_UTF8_TEXT = "text-not-utf8"
+_BOM_CODECS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+
+
+def _bom_text_codec(sample: bytes) -> str | None:
+    for bom, codec in _BOM_CODECS:
+        if sample.startswith(bom):
+            return codec
+    return None
+
+
+def _decodes_as_text(sample: bytes, codec: str) -> bool:
+    """A BOM-announced UTF-16/32 sample is text if it decodes (a cut tail is fine)."""
+    decoder = codecs.getincrementaldecoder(codec)()
+    try:
+        decoded = decoder.decode(sample)
+    except UnicodeDecodeError:
+        return False
+    controls = sum(ord(c) < 32 and c not in "\t\n\r\f" for c in decoded)
+    return bool(decoded.strip()) and controls <= max(2, len(decoded) // 100)
+
+
+def _looks_like_nonutf8_text(sample: bytes) -> bool:
+    """Latin-1/cp1252 prose, or UTF-16 without a BOM: text, but not UTF-8."""
+    if len(sample) >= 16 and b"\x00" in sample:
+        half = len(sample) // 2
+        even_nuls = sample[0::2].count(0)
+        odd_nuls = sample[1::2].count(0)
+        # ASCII-range UTF-16: every other byte is NUL.
+        return max(even_nuls, odd_nuls) >= half * 0.4 and min(even_nuls, odd_nuls) <= half * 0.05
+    if b"\x00" in sample:
+        return False
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError as exc:
+        if exc.start >= len(sample) - 3:  # a UTF-8 character cut by the sample size
+            return False
+    latin = sample.decode("latin-1")
+    controls = sum(ord(c) < 32 and c not in "\t\n\r\f" or 0x7F <= ord(c) < 0xA0
+                   for c in latin)
+    return bool(latin.strip()) and controls <= max(2, len(latin) // 100)
+
+
+def _looks_like_html(sample: bytes, *, fragment_is_html: bool = True) -> bool:
     head = sample[:8192].lstrip(b"\xef\xbb\xbf \t\r\n")
     lowered = head.lower()
     if (
         _HTML_DOCUMENT_RE.match(head)
         or _XHTML_DOCUMENT_RE.match(head)
-        or _HTML_FRAGMENT_RE.match(head)
+        or (fragment_is_html and _HTML_FRAGMENT_RE.match(head))
     ):
         return True
     return (
@@ -102,8 +157,11 @@ def _looks_like_text(sample: bytes) -> bool:
     return control_count <= max(2, len(decoded) // 100)
 
 
-def _detect_builtin(path: str) -> str:
+def _detect_builtin(path: str, *, markdown: bool = False) -> str:
     sample = _read_sample(path)
+    bom_codec = _bom_text_codec(sample)
+    if bom_codec is not None and _decodes_as_text(sample, bom_codec):
+        return "text"
     if sample[:1024].lstrip().startswith(b"%PDF"):
         return "pdf"
 
@@ -127,8 +185,12 @@ def _detect_builtin(path: str) -> str:
     if zip_magic:
         raise UnreadableFileError("corrupt ZIP container")
 
-    if _looks_like_html(sample):
+    # A Markdown file may open with an HTML block ("<div align=center>"): the
+    # extension says Markdown, so only a whole HTML document is another format.
+    if _looks_like_html(sample, fragment_is_html=not markdown):
         return "html"
+    if _looks_like_nonutf8_text(sample):
+        return _NON_UTF8_TEXT
     if _looks_like_text(sample):
         return "text"
     return "binary"
@@ -158,7 +220,7 @@ def probe_extractor(path: str, module: object) -> dict[str, str]:
                 f"{expected} content probe failed: {exc}"
             ) from exc
     elif name in _BUILTIN_FAMILIES:
-        detected = _detect_builtin(path)
+        detected = _detect_builtin(path, markdown=name == "markdown")
     else:
         raise UnreadableFileError(
             f"extractor {name!r} has no deterministic probe_file contract"
@@ -169,6 +231,9 @@ def probe_extractor(path: str, module: object) -> dict[str, str]:
             f"extractor {name!r} returned an invalid content probe result"
         )
     detected = detected.strip().casefold()
+    if detected == _NON_UTF8_TEXT:
+        # Say what is wrong with the text, not that its "format" differs.
+        raise UnreadableFileError(text_decode.NOT_UTF8_MESSAGE)
     if detected != expected:
         suffix = Path(path).suffix.lower() or "<none>"
         raise FormatMismatchError(

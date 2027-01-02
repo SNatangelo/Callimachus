@@ -18,6 +18,8 @@ import argparse
 import importlib
 import json
 
+from core.style.source_type import style_source_type
+
 try:
     from core.infra.db import RunRepository
 except ImportError:  # direct execution
@@ -26,13 +28,25 @@ except ImportError:  # direct execution
 STYLES = {"vancouver", "apa7", "chicago", "chicago_nb", "mla9", "ama", "ieee"}
 
 
-def run_one(style: str, source_type: str, entry: str) -> dict:
+def style_checker(style: str):
+    """Validate a style name and load its checker."""
     if style not in STYLES:
         raise SystemExit(f"unknown style: {style} (valid: {sorted(STYLES)})")
-    mod = importlib.import_module(f"core.style.{style}")
-    res = mod.check(entry, source_type or "unknown")
+    return importlib.import_module(f"core.style.{style}").check
+
+
+def run_one(style: str, source_type: str, entry: str) -> dict:
+    res = style_checker(style)(entry, source_type or "unknown")
     res["style"] = style
     res["source_type"] = source_type
+    return res
+
+
+def check_reference(style: str, ref: dict) -> dict:
+    """Check one parsed reference under the rules of its kind of source."""
+    res = run_one(style, style_source_type(ref), ref["raw_entry"])
+    res["ref_id"] = ref["id"]
+    res["ref_number"] = ref.get("ref_number")
     return res
 
 
@@ -54,12 +68,7 @@ def main():
 
     if args.run:
         refs = _load_refs(args.run)
-        results = []
-        for r in refs:
-            res = run_one(args.style, r.get("source_type", "unknown"), r["raw_entry"])
-            res["ref_id"] = r["id"]
-            res["ref_number"] = r.get("ref_number")
-            results.append(res)
+        results = [check_reference(args.style, r) for r in refs]
         payload = {"style": args.style, "checks": results}
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return

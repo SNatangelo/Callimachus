@@ -14,14 +14,11 @@ bibliography entry (``<a href="#ref-3">3</a>``).  Both survive here verbatim (th
 (:mod:`core.parse.extractors.superscript`, the numeric scheme) find them exactly
 as they would in a hand-written Markdown or DOCX manuscript.
 
-Deliberately stdlib-only (``html.parser``, ``re``, ``json``, ``pathlib``), matching
-the rest of ``core/``.  No third-party HTML/DOM library, and no JavaScript execution
-— a JS-only single-page app is not silently returned as an empty parse, it is
-reported as the explicit ``empty_body`` outcome.
+Stdlib-only, like the rest of ``core/``: no HTML/DOM library and no JavaScript, so
+a JS-only single-page app is reported as the explicit ``empty_body`` outcome.
 
-The module is importable both as ``core.parse.html_text`` and standalone (the
-``try/except ImportError`` fallbacks below mirror the pattern used across
-``core/parse/extractors``).
+Importable as ``core.parse.html_text`` and standalone (``try/except ImportError``
+fallbacks, as across ``core/parse/extractors``).
 """
 
 from __future__ import annotations
@@ -29,7 +26,6 @@ from __future__ import annotations
 import codecs
 from copy import deepcopy
 import html as html_mod
-from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -45,9 +41,26 @@ except ImportError:  # pragma: no cover - standalone execution
     import boilerplate  # type: ignore
 
 try:
-    from core.parse.parsing_common import NUMBER_RUN
+    from core.parse.html_biblio import (
+        _bibliography_block, _collect_ref_items, _is_ref_container,
+        collect_concealed_ref_items, lists_restart_numbering,
+    )
 except ImportError:  # pragma: no cover - standalone execution
-    from parsing_common import NUMBER_RUN  # type: ignore
+    from html_biblio import (  # type: ignore
+        _bibliography_block, _collect_ref_items, _is_ref_container,
+        collect_concealed_ref_items, lists_restart_numbering,
+    )
+
+try:
+    from core.parse.html_tree import (
+        _CHROME_RE, _TreeBuilder, _clean_text, _hidden, _iter_nonskip, _link_text_len,
+        _local, _plain_text_len, _ser, hidden_paragraph_chars,
+    )
+except ImportError:  # pragma: no cover - standalone execution
+    from html_tree import (  # type: ignore
+        _CHROME_RE, _TreeBuilder, _clean_text, _hidden, _iter_nonskip, _link_text_len,
+        _local, _plain_text_len, _ser, hidden_paragraph_chars,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +169,8 @@ def _decode(raw: bytes | str) -> str:
 
 # Mirrors core.resolve.user_sources._challenge_marker: strong access-gate language
 # that fetch_html's marker tuples do not carry verbatim (they lean on a title check
-# instead).  Checked against the RAW visible text (chrome included, script/style
-# stripped) because a login gate printed in a header must still win.
+# instead). The scan includes page furniture and text hidden by styles, so
+# an isolated sign-in prompt needs to be weighed against the article body.
 _LOGIN_CHALLENGE_RE = re.compile(
     r"\b(?:access\s+denied|please\s+(?:log\s*in|sign\s+in)|"
     r"(?:log|sign)\s+in\s+to\s+(?:continue|access)|captcha|"
@@ -167,25 +180,21 @@ _LOGIN_CHALLENGE_RE = re.compile(
 )
 
 
-def _visible_raw_text(decoded: str) -> str:
+def _visible_raw_text(decoded: str, *, ignore_noscript: bool = False) -> str:
+    payload = "script|style|noscript" if ignore_noscript else "script|style"
     without_payload = re.sub(
-        r"(?is)<\s*(?:script|style)[^>]*>.*?<\s*/\s*(?:script|style)\s*>", " ", decoded)
+        rf"(?is)<\s*(?:{payload})[^>]*>.*?<\s*/\s*(?:{payload})\s*>", " ", decoded)
     return re.sub(r"(?s)<[^>]*>", " ", without_payload)
 
 
-def _is_challenge_or_login(decoded: str) -> bool:
-    # A challenge/login WALL (Cloudflare, a captcha, a "log in to continue"
-    # interstitial) is withheld: there is no article behind it to extract. A
-    # PAYWALL marker is deliberately NOT treated the same way. Full-text pages on
-    # subscription platforms routinely carry "Subscribe" / "Access through your
-    # institution" chrome in a header or footer even when the article body is
-    # present, so is_paywalled_html would reject the very publisher pages this
-    # converter exists to read. Paywall handling for a fetched page stays with the
-    # fetch classifier (classify_html_content), which weighs it against the body.
-    visible = re.sub(r"\s+", " ", html_mod.unescape(_visible_raw_text(decoded))).strip()
-    if _LOGIN_CHALLENGE_RE.search(visible):
-        return True
-    return fetch_html.is_challenge_html(decoded)
+def _login_challenge_phrases(decoded: str, *, ignore_noscript: bool = False) -> set[str]:
+    """Access-gate phrases in the page's raw text.  A manuscript ignores
+    ``<noscript>`` ("Please enable JavaScript"): it is never the article."""
+    visible = re.sub(
+        r"\s+", " ",
+        html_mod.unescape(_visible_raw_text(decoded, ignore_noscript=ignore_noscript)),
+    ).strip()
+    return {phrase.casefold() for phrase in _LOGIN_CHALLENGE_RE.findall(visible)}
 
 
 # ---------------------------------------------------------------------------
@@ -218,183 +227,6 @@ def _jsonld_meta(decoded: str) -> dict:
     return values
 
 
-# ---------------------------------------------------------------------------
-# A minimal DOM: just enough tree to select a container and serialize it
-# ---------------------------------------------------------------------------
-
-_VOID_ELEMENTS = {
-    "area", "base", "br", "col", "embed", "hr", "img", "input",
-    "link", "meta", "param", "source", "track", "wbr",
-}
-# Same chrome vocabulary as core.resolve.user_sources._HTML: page furniture that is
-# never article prose.  MathML is dropped for a different reason (see _ser): its
-# rendering leaves spurious digits behind that look like citation markers.
-_SKIP_TAGS = {"script", "style", "nav", "footer", "form", "aside", "header"}
-# A "with-sidebar" layout wraps article prose; only the sidebar itself is chrome.
-_CHROME_RE = re.compile(
-    r"(?:cookie|consent|paywall|login|toolbar|(?<!with[-_])sidebar|chrome|banner)",
-    re.I,
-)
-
-_BLOCK_TAGS = {"p", "div", "section", "article", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
-_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-
-
-def _local(tag: str) -> str:
-    """Strip an XML namespace prefix (``mml:math`` -> ``math``)."""
-    return tag.rsplit(":", 1)[-1].lower()
-
-
-class _TreeBuilder(HTMLParser):
-    """Builds a minimal node tree: {tag, attrs, children, skip}.
-
-    Not a spec-compliant DOM (no implied tags, no void-element auto-closing rules
-    beyond the fixed list) — just enough structure to find a container by
-    id/class/tag and serialize it back to text.  Mismatched or missing close tags
-    are tolerated: an end tag closes the nearest matching open ancestor, or is
-    ignored if none is open, so a somewhat malformed real-world page still parses
-    instead of raising.
-    """
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.root: dict = {"tag": "#root", "attrs": {}, "children": [], "skip": False}
-        self._stack: list[dict] = [self.root]
-
-    def handle_starttag(self, tag, attrs):
-        tag = tag.lower()
-        attrs_d = {str(k).lower(): (str(v) if v is not None else "") for k, v in attrs}
-        chrome = (attrs_d.get("class", "") + " " + attrs_d.get("id", "")).lower()
-        skip = tag in _SKIP_TAGS or _local(tag) == "math" or bool(_CHROME_RE.search(chrome))
-        node = {"tag": tag, "attrs": attrs_d, "children": [], "skip": skip}
-        self._stack[-1]["children"].append(node)
-        if tag not in _VOID_ELEMENTS:
-            self._stack.append(node)
-
-    def handle_endtag(self, tag):
-        tag = tag.lower()
-        for i in range(len(self._stack) - 1, 0, -1):
-            if self._stack[i]["tag"] == tag:
-                del self._stack[i:]
-                return
-        # unmatched close tag: ignore rather than corrupt the open stack
-
-    def handle_data(self, data):
-        if data:
-            self._stack[-1]["children"].append(data)
-
-
-def _iter_nonskip(node: dict):
-    """Yield every element descendant in document order, never descending into
-    a chrome/script/style/math subtree (those are excluded, root and all)."""
-    for child in node.get("children", []):
-        if isinstance(child, dict) and not child.get("skip"):
-            yield child
-            yield from _iter_nonskip(child)
-
-
-def _plain_text_len(node) -> int:
-    """Cheap richness score: total non-whitespace text under *node*, chrome
-    and math excluded.  Used only to RANK candidates; the winner is re-rendered
-    properly by :func:`_ser`."""
-    total = 0
-    stack = [node]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, str):
-            total += len(item.strip())
-            continue
-        if item.get("skip") or _local(item["tag"]) == "math":
-            continue
-        stack.extend(item.get("children", []))
-    return total
-
-
-def _link_text_len(node) -> int:
-    total = 0
-    stack = [node]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, str):
-            continue
-        if item.get("skip"):
-            continue
-        if _local(item["tag"]) == "a":
-            total += _plain_text_len(item)
-            continue
-        stack.extend(item.get("children", []))
-    return total
-
-
-# ---------------------------------------------------------------------------
-# Serialization: node tree -> canonical text
-# ---------------------------------------------------------------------------
-
-_REF_HREF_RE = re.compile(r"#(?:ref|bib|b|cr|cite|r|reference|core-collateral)[-_]?\d", re.I)
-_NUMBER_RUN_FULL_RE = re.compile(NUMBER_RUN)
-
-
-def _ser_children(children: list, in_sup: bool, preserve_markers: bool = True) -> str:
-    return "".join(_ser(c, in_sup, preserve_markers) for c in children)
-
-
-def _ser(node, in_sup: bool = False, preserve_markers: bool = True) -> str:
-    """Render a node (or a text leaf) back to text.
-
-    Two rules exist only to keep a citation marker alive across the HTML->text
-    boundary: a ``<sup>`` is re-emitted literally (so
-    ``core.parse.extractors.superscript.convert`` still finds it downstream), and a
-    numeric link to a bibliography anchor is re-bracketed as ``[n]`` (so the numeric
-    scheme still finds it).  Neither applies to a link already INSIDE a ``<sup>``:
-    ``<sup><a href="#B3">3</a></sup>`` must come out as ``<sup>3</sup>``, not
-    ``<sup>[3]</sup>`` — the bracket is not a digit, and the sup regex feeding
-    ``superscript.convert`` would then simply not match it.
-
-    When *preserve_markers* is False (source mode: the text is a fetched source's
-    body, read by the verifier and string-matched by the passage guard, not a
-    manuscript to be re-parsed for citation markers) both rules are suppressed: a
-    ``<sup>`` renders as its inner text with no tags, and a bibliography anchor
-    renders as its visible text with no ``[n]`` rebracketing.
-    """
-    if isinstance(node, str):
-        return node
-    tag = _local(node["tag"])
-    if node.get("skip") or tag == "math":
-        return ""
-    if tag == "br":
-        return "\n"
-    if tag == "sup":
-        inner = _ser_children(node.get("children", []), True, preserve_markers)
-        if not preserve_markers:
-            return inner
-        stripped = re.sub(r"\s+", " ", inner).strip()
-        if stripped and len(stripped) <= 40 and "\n" not in inner:
-            return f"<sup>{stripped}</sup>"
-        return inner
-    if tag == "a":
-        text = _ser_children(node.get("children", []), in_sup, preserve_markers).strip()
-        if in_sup:
-            return text
-        href = node.get("attrs", {}).get("href", "")
-        if preserve_markers and text and _REF_HREF_RE.search(href) and _NUMBER_RUN_FULL_RE.fullmatch(text):
-            return f"[{text}]"
-        return text
-    body = _ser_children(node.get("children", []), in_sup, preserve_markers)
-    if tag in ("td", "th"):
-        return body + " "
-    if tag in _BLOCK_TAGS:
-        prefix = "\n" if tag in _HEADING_TAGS else ""
-        return prefix + body + "\n"
-    return body
-
-
-def _clean_text(text: str) -> str:
-    text = text.replace("\xa0", " ").replace("\u00ad", "")
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
 
 # ---------------------------------------------------------------------------
 # Container selection: fallback chain, richest wins at each level
@@ -414,17 +246,20 @@ def _selector_matches(node: dict, kind: str, token: str) -> bool:
         return False
     attrs = node.get("attrs", {})
     id_ = attrs.get("id", "").lower()
-    cls = attrs.get("class", "").lower()
+    classes = attrs.get("class", "").lower().split()
     if kind == "id":
-        return token in id_
+        return id_ == token
     if kind == "class":
-        return token in cls
+        return token in classes
     # A publisher family is a SPECIFIC id/class signal, never a bare tag name.
     # Matching a generic tag ("article") here let a family short-circuit the
     # whole level on any page built from <article> teaser cards, hiding the real
     # <main> content behind a 30-char card. Selecting a bare <main>/<article> is
     # the job of the main_or_article fallback level, which ranks them globally.
-    return token in id_ or token in cls
+    # Match the configured token as a whole ID or class; substring matches can
+    # mistake unrelated hyphenated names (such as Drupal's ``field-body``) for
+    # publisher-specific containers.
+    return id_ == token or token in classes
 
 
 def _select_by_family(root: dict, families: list[dict]) -> tuple[str | None, dict | None]:
@@ -491,7 +326,28 @@ def _select_body(root: dict) -> dict:
     return root
 
 
-def _select_container(root: dict, families: list[dict]) -> tuple[str, dict]:
+def _holds_all_prose(root: dict, node: dict) -> bool:
+    """True when no paragraph of the page lies outside *node*.
+
+    Reference-list containers are not prose: they are emitted on their own."""
+    inside = {id(n) for n in _iter_nonskip(node)}
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        for child in current.get("children", []):
+            if not isinstance(child, dict) or child.get("skip") or id(child) in inside:
+                continue
+            if _is_ref_container(child):
+                continue
+            if _local(child["tag"]) == "p" and _plain_text_len(child) >= 40:
+                return False
+            pending.append(child)
+    return True
+
+
+def _select_container(
+    root: dict, families: list[dict], *, whole_article: bool = False,
+) -> tuple[str, dict]:
     name, node = _select_by_family(root, families)
     if node is not None:
         return f"family:{name}", node
@@ -499,76 +355,66 @@ def _select_container(root: dict, families: list[dict]) -> tuple[str, dict]:
     if node is not None:
         return "main_or_article", node
     node = _select_text_density(root)
-    if node is not None:
+    # A manuscript without <main>/<article> is often a run of sibling
+    # <section>s: the densest one is only part of the paper, and the claims of
+    # the others were silently lost.  The densest block stands for the page only
+    # when it holds every paragraph; otherwise the whole body is read.
+    if node is not None and (not whole_article or _holds_all_prose(root, node)):
         return "text_density", node
     return "body_boilerplate_trim", _select_body(root)
 
 
-# ---------------------------------------------------------------------------
-# Structured bibliography
-# ---------------------------------------------------------------------------
-
-_REF_CONTAINER_TOKEN_RE = re.compile(r"(?:^|[\s_-])(?:ref-list|references|reference-list)(?:$|[\s_-])", re.I)
-_REF_ITEM_ID_RE = re.compile(r"^(?:b|cr)\d", re.I)
-_REF_ITEM_CLASS_RE = re.compile(r"c-article-references__item", re.I)
-_LEADING_NUMBER_RE = re.compile(r"^(?:\[\d{1,4}\]|\d{1,4}[.)])\s*")
+# Letters of hidden paragraph text that make an empty visible body "hidden", not "empty".
+_HIDDEN_BODY_MIN_ALPHA = 500
 
 
-def _is_ref_container(node: dict) -> bool:
-    if _local(node["tag"]) not in ("ol", "ul", "div", "section"):
-        return False
-    attrs = node.get("attrs", {})
-    id_ = attrs.get("id", "").lower()
-    cls = attrs.get("class", "").lower()
-    if id_ == "references":
-        return True
-    return bool(_REF_CONTAINER_TOKEN_RE.search(f" {cls} ") or _REF_CONTAINER_TOKEN_RE.search(f" {id_} "))
+def _shows_article_text(root: dict) -> bool:
+    """True when the container the page would be read from already carries the
+    article: enough visible text, not a challenge or login stub.  Measured before
+    the reference list is detached, so it only has to rule a stub out."""
+    _label, node = _select_container(root, load_selector_families(), whole_article=True)
+    return fetch_html.html_fulltext_ok(_clean_text(_ser(node, False, False)))
 
 
-def _collect_ref_items(root: dict) -> list[str]:
-    """Find a marked-up reference list (``ol.references``, ``.ref-list``,
-    ``li[id^=B]``/``li[id^=CR]``, ``.c-article-references__item``, ``#references
-    li``) and return each entry's text in document order.
-
-    Each collected ``<li>`` node is also marked ``skip`` so it is NOT rendered a
-    second time in the inline body: the entries are emitted once, as the
-    structured ``References`` block appended by :func:`to_canonical_text`.
-    Without this the natural rendering of the list would remain in the body and
-    its volume/issue numbers (``2018;12(3)``) would be misread as citation
-    markers, producing spurious claims.
-    """
-    items: list[str] = []
-    seen: set[int] = set()
-
-    def walk(node: dict, in_container: bool) -> None:
+def _article_beside_sign_in(root: dict) -> dict | None:
+    """Find explicit article prose when a page-wide form also holds sign-in UI."""
+    candidates = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        attrs = node["attrs"]
+        css_class = attrs.get("class", "").casefold()
         tag = _local(node["tag"])
-        nested = in_container or _is_ref_container(node)
-        if tag == "li" and id(node) not in seen:
-            attrs = node.get("attrs", {})
-            if nested or _REF_ITEM_ID_RE.match(attrs.get("id", "")) or _REF_ITEM_CLASS_RE.search(attrs.get("class", "")):
-                text = re.sub(r"\s+", " ", _ser(node)).strip()
-                if text:
-                    seen.add(id(node))
-                    items.append(text)
-                    node["skip"] = True
-                    return
-        for child in node.get("children", []):
-            if isinstance(child, dict) and not child.get("skip"):
-                walk(child, nested)
+        if node["skip"] and (tag != "form" or _CHROME_RE.search(
+            css_class + " " + attrs.get("id", ""),
+        )):
+            continue
+        if _hidden(attrs):
+            node["skip"] = True
+            continue
+        pending.extend(child for child in node["children"] if isinstance(child, dict))
+        if (
+            tag == "article"
+            or attrs.get("itemprop", "").casefold() == "articlebody"
+            or {"article-body", "article__body"}.intersection(css_class.split())
+        ):
+            candidates.append(node)
 
-    walk(root, False)
-    return items
+    best, best_size = None, 0
+    for node in candidates:
+        text = _clean_text(_ser(node, False, False))
+        if (
+            len(text) > best_size
+            and fetch_html.html_fulltext_ok(text)
+            and not _LOGIN_CHALLENGE_RE.search(text)
+            and sum(
+                _plain_text_len(child) >= 120
+                for child in _iter_nonskip(node) if child["tag"] == "p"
+            ) >= 2
+        ):
+            best, best_size = node, len(text)
+    return best
 
-
-def _bibliography_block(items: list[str]) -> str | None:
-    if not items:
-        return None
-    lines = ["References"]
-    for i, raw_item in enumerate(items, start=1):
-        cleaned = _LEADING_NUMBER_RE.sub("", raw_item).strip()
-        if cleaned:
-            lines.append(f"{i}. {cleaned}")
-    return "\n".join(lines) if len(lines) > 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +428,9 @@ def to_canonical_text(
 
     Returns ``{"text", "meta", "outcome", "container"}``.  ``outcome`` is one of
     ``"ok"``, ``"challenge_or_login_page"``, ``"empty_body"``, ``"abstract_only"`` —
-    always explicit, never a silently empty parse.  ``container`` records which
+    always explicit, never a silently empty parse — and, for a manuscript only,
+    ``"hidden_body"`` (the article text is inside an element the page hides) and
+    ``"two_reference_lists"`` (two reference lists whose numbers restart).  ``container`` records which
     level of the fallback chain produced the text (``"family:<name>"``,
     ``"main_or_article"``, ``"text_density"``, or ``"body_boilerplate_trim"``), or
     ``None`` when the page was rejected at the entry gate.
@@ -611,7 +459,10 @@ def to_canonical_text(
         meta = dict(meta)
         meta["jsonld"] = jsonld
 
-    if _is_challenge_or_login(decoded):
+    login_phrases = _login_challenge_phrases(decoded, ignore_noscript=preserve_markers)
+    walled = fetch_html.is_challenge_html(decoded) or bool(
+        login_phrases and (login_phrases != {"sign in to access"} or not meta.get("citation_title")))
+    if walled and not preserve_markers:
         return {"text": "", "meta": meta, "outcome": "challenge_or_login_page", "container": None}
 
     builder = _TreeBuilder()
@@ -621,12 +472,32 @@ def to_canonical_text(
     except Exception:
         pass  # HTMLParser is lenient; keep whatever was built from a truncated page
 
-    families = load_selector_families()
-    container_label, container_node = _select_container(builder.root, families)
+    if preserve_markers and (walled or login_phrases) and _shows_article_text(builder.root):
+        # The word "CAPTCHA" or a sign-in prompt inside a page that carries its
+        # article is the article's own prose or page furniture, not a wall.
+        walled, login_phrases = False, set()
+    if walled:
+        return {"text": "", "meta": meta, "outcome": "challenge_or_login_page", "container": None}
+
+    reference_root = builder.root
+    if login_phrases:
+        # A generic PDF sign-in prompt can sit alongside a fully rendered article.
+        article = _article_beside_sign_in(builder.root)
+        if article is None:
+            return {"text": "", "meta": meta, "outcome": "challenge_or_login_page", "container": None}
+        container_label, container_node = "main_or_article", article
+        reference_root = article
+    else:
+        container_label, container_node = _select_container(
+            builder.root, load_selector_families(), whole_article=preserve_markers)
     # Detach a marked-up reference list from the inline flow BEFORE serializing,
     # so it is emitted exactly once (as the structured block below) rather than
     # also being rendered here as prose the citation parser would misread.
-    ref_items = _collect_ref_items(builder.root)
+    ref_items = _collect_ref_items(reference_root, by_heading=preserve_markers)
+    if preserve_markers and not ref_items:
+        # A references accordion the page keeps closed, or a bibliography set in
+        # a footer: the list is still the document's; its prose is not read.
+        ref_items = collect_concealed_ref_items(reference_root)
     text = _ser(container_node, False, preserve_markers) if container_node is not None else ""
     if container_label == "body_boilerplate_trim":
         watermark_lines = boilerplate.boilerplate_lines(text)
@@ -640,13 +511,17 @@ def to_canonical_text(
         or meta.get("dcterms.abstract") or jsonld.get("abstract")
     )
     if alpha_len < 200:
-        outcome = "empty_body"
+        # A body the page hides (a closed tab) is not a body the page lacks.
+        hidden_body = preserve_markers and hidden_paragraph_chars(builder.root) >= _HIDDEN_BODY_MIN_ALPHA
+        outcome = "hidden_body" if hidden_body else "empty_body"
     elif not fetch_html.html_fulltext_ok(text) and (
         has_abstract_signal or re.search(r"(?im)^\s*abstract\s*[:\-]?\s*$", text)
     ):
         outcome = "abstract_only"
     else:
         outcome = "ok"
+    if preserve_markers and lists_restart_numbering(ref_items):
+        outcome = "two_reference_lists"
 
     biblio = _bibliography_block(ref_items) if preserve_markers else None
     if biblio:

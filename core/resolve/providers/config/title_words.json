@@ -1,0 +1,121 @@
+{
+  "_comment": "Words of titles, or of the notes around them.",
+  "_comment_small_words_in_book_titles": "Not counted among the distinctive words of a book's title.",
+  "small_words_in_book_titles": ["a", "an", "the", "of", "and", "or", "in", "on", "to", "for", "from", "with", "at", "by"],
+  "_comment_generic_words": "Too common in titles to tell two works apart.",
+  "generic_words": [
+    "after", "versus", "vs", "against", "with", "without", "between", "among", "during", "placebo",
+    "trial", "trials", "study", "studies", "patients", "patient", "treatment", "treatments", "therapy",
+    "therapies", "effect", "effects", "efficacy", "safety", "outcome", "outcomes", "analysis", "review",
+    "risk", "randomized", "randomised", "controlled", "clinical", "phase", "evaluation", "comparison",
+    "combination", "cancer", "cancers", "carcinoma", "tumor", "tumors", "tumour", "tumours", "neoplasm",
+    "lung", "breast", "colorectal", "prostate", "small", "cell", "non", "advanced", "metastatic",
+    "early", "first", "line", "treated", "survival", "disease", "diseases", "disorder", "disorders",
+    "adults", "children", "women", "men"
+  ],
+  "_comment_words_of_volume_and_pages": "A 'title' made only of these is no title.",
+  "words_of_volume_and_pages": [
+    "no", "nos", "vol", "vols", "iss", "issue", "art", "arts", "p", "pp", "pg", "pgs", "sec", "secs",
+    "suppl"
+  ],
+  "_comment_words_between_fields": "Words left between the fields of an entry already read.",
+  "words_between_fields": ["et", "al", "and", "vol", "no", "pp", "p", "doi"],
+  "_comment_common_words_in_searches": "Left out of the words that must agree in a search result.",
+  "common_words_in_searches": [
+    "with", "from", "that", "this", "their", "they", "have", "been", "into", "over", "some", "such",
+    "each", "more", "what", "when", "which", "than", "then", "also", "very", "just", "only", "other",
+    "about", "these", "those", "using", "based", "through", "between"
+  ],
+  "_comment_common_words_in_documents": "Left out when a downloaded document is compared with the citation.",
+  "common_words_in_documents": [
+    "the", "and", "for", "with", "from", "that", "this", "study", "journal", "vol", "volume", "pp",
+    "page", "pages", "doi", "http", "https", "www", "org", "com", "pubmed", "pmid", "abstract", "et",
+    "al", "eds", "editor", "edition", "press", "springer", "elsevier", "wiley", "nature", "science",
+    "lancet", "bmj", "jama", "cell", "proc", "natl", "acad", "sci", "new", "york", "london", "received",
+    "accepted", "published", "available", "online", "article", "review"
+  ],
+  "_comment_small_words_in_document_titles": "The same, for the title alone.",
+  "small_words_in_document_titles": ["the", "and", "for", "with", "from", "that", "this", "into", "over", "under", "about"],
+  "_comment_small_words_in_report_titles": "A citation may leave them out of a report's title.",
+  "small_words_in_report_titles": [
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to",
+    "with"
+  ],
+  "_comment_trial_design_words": "Too common in the titles of trials to tell two apart.",
+  "trial_design_words": [
+    "trial", "trials", "study", "studies", "patients", "patient", "subjects", "subject", "participants",
+    "participant", "people", "adults", "adult", "treatment", "treatments", "therapy", "therapies",
+    "efficacy", "safety", "tolerability", "effectiveness", "effect", "effects", "outcome", "outcomes",
+    "placebo", "control", "controlled", "randomized", "randomised", "double", "single", "blind",
+    "blinded", "masked", "open", "label", "arm", "phase", "multicenter", "multicentre", "international",
+    "prospective", "parallel", "group", "pilot", "compared", "comparing", "comparison", "versus", "vs",
+    "evaluate", "evaluating", "evaluated", "evaluation", "investigate", "investigating", "assess",
+    "assessing", "assessment", "protocol", "registered", "registration", "identifier", "clinical",
+    "after", "against", "with", "without", "between", "among", "during", "using", "i", "ii", "iii", "iv",
+    "1", "2", "3", "4"
+  ],
+  "_comment_edition_words": "They tell one edition of a book from another.",
+  "edition_words": [
+    "rev", "revised", "new", "enl", "enlarged", "expanded", "updated", "international", "student",
+    "abridged"
+  ],
+  "_comment_response_lead_ins": "Openings of an item about the cited work (a reply, a correction, a notice, a review), not the work.",
+  "response_lead_ins": [
+    "reply to", "commentary", "addendum", "retraction notice to", "retraction notice", "retraction",
+    "expression of concern", "comment on", "response to", "re", "letter to the editor regarding",
+    "letter to the editor", "editorial", "author response", "decision letter", "review for", "review of",
+    "supplementary material to", "supplementary material for", "graphical abstract"
+  ],
+  "_comment_related_item_endings": "Endings of a summary or a preprint posting of the cited work.",
+  "related_item_endings": ["a plain language summary", "plain language summary", "preprint"],
+  "_comment_title_cannot_open_with": "Lowercase, at the start: the title was cut in the middle of a phrase.",
+  "title_cannot_open_with": [
+    "on", "of", "in", "for", "and", "the", "a", "an", "to", "with", "at", "by", "from", "as", "or",
+    "but", "into", "over", "under", "about"
+  ],
+  "_comment_english_only_words": "A title holding one of these is in English.",
+  "english_only_words": ["the", "and", "with", "from", "by", "of", "for"],
+  "_comment_mentions_of_another_work": "On a first page, a DOI after one of these belongs to another work.",
+  "mentions_of_another_work": [
+    "comment on", "commenting on", "related article", "correction to", "original article", "erratum",
+    "corrigendum", "retraction", "in response to", "reply to", "see also", "linked article",
+    "now published", "published as", "refer to", "refers to", "preprint of", "version of record"
+  ],
+  "_comment_labels_run_on_after_a_doi": "Printed right after a DOI without a blank: they are not its end.",
+  "labels_run_on_after_a_doi": [
+    "Published", "Received", "Accepted", "Revised", "Available", "Online", "Copyright", "Keywords",
+    "Abstract", "Summary", "Background", "Citation", "Correspondence", "Editor", "Epub", "License",
+    "Licence", "Funding", "Introduction"
+  ],
+  "_comment_languages_in_notes": "'[In French]' after a title: the language of the original.",
+  "languages_in_notes": [
+    "english", "french", "german", "italian", "spanish", "portuguese", "dutch", "russian", "polish",
+    "chinese", "japanese", "korean", "arabic", "turkish", "greek", "latin", "swedish", "danish",
+    "norwegian", "finnish", "czech", "hungarian", "hebrew", "persian"
+  ],
+  "_comment_kinds_in_notes": "'[Editorial]' after a title: the kind of item.",
+  "kinds_in_notes": ["review", "editorial", "letter", "erratum", "comment", "abstract", "commentary"],
+  "_comment_sign_spellings": "Other ways to write one sign in a title. A word counts only when it stands alone, with the hyphen before it.",
+  "sign_spellings": [
+    {"sign": "±", "written": ["+/-", "+/−", "+/–", "+ / -", "+ / −"]},
+    {"sign": "→", "written": ["-->", "->", "−>", "⟶", "⇒"]},
+    {"sign": "≥", "written": [">=", "⩾", "≧"]},
+    {"sign": "≤", "written": ["<=", "⩽", "≦"]},
+    {"sign": "+", "written": ["(+)", "⁺", "＋", "plus", "positive"]},
+    {"sign": "−", "written": ["(-)", "(−)", "(–)", "⁻", "minus", "negative"]},
+    {"sign": "%", "written": ["percent", "per cent"]},
+    {"sign": "°", "written": ["º", "˚"]},
+    {"sign": "~", "written": ["∼", "˜"]}
+  ],
+  "_comment_tex_signs": "TeX commands for a sign, besides those of titles_tex.py.",
+  "tex_signs": [
+    {"sign": "→", "commands": ["longrightarrow", "Rightarrow"]},
+    {"sign": "≥", "commands": ["ge", "geqslant"]},
+    {"sign": "≤", "commands": ["le", "leqslant"]},
+    {"sign": "~", "commands": ["sim"]}
+  ],
+  "_comment_tex_commands_without_a_sign": "TeX commands that change the look or the spacing only.",
+  "tex_commands_without_a_sign": ["rm", "it", "bf", "sf", "mathit", "mathsf", "mbox", "hbox", "left", "right", "quad", "displaystyle"],
+  "_comment_marks_outside_the_title": "Printed next to a product's name, in one record and not in another.",
+  "marks_outside_the_title": ["®", "™", "℠", "(TM)"]
+}

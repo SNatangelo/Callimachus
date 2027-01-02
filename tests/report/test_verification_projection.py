@@ -131,7 +131,7 @@ class TestVerificationProjection(unittest.TestCase):
                 ),
                 self._candidate("winner", "supports", grounded=("E1",)),
                 self._terminal("jury2_rejected_nonbinding", "contested"),
-                ("contested", False, False, "supports", "positive"),
+                ("contested", False, True, "supports", "positive"),
             ),
             (
                 "majority_fallback",
@@ -169,17 +169,27 @@ class TestVerificationProjection(unittest.TestCase):
                 self._terminal("jury1_technical", "non_crediting"),
                 ("non_crediting", None, False, None, "unresolved"),
             ),
-            (
-                "jury2_technical",
-                self._state(
-                    status="exhausted",
-                    terminal_outcome=None,
-                    terminal_cause="jury2_technical",
-                    winner_call_id=None,
-                ),
-                None,
-                self._terminal("jury2_technical", "non_crediting"),
-                ("non_crediting", None, False, None, "unresolved"),
+            *(
+                (
+                    f"{cause}_{outcome}",
+                    self._state(
+                        status="uncertain",
+                        terminal_outcome=outcome,
+                        terminal_cause=cause,
+                        winner_call_id="winner",
+                    ),
+                    self._candidate("winner", outcome, grounded=("E1",)),
+                    self._terminal(cause, assurance),
+                    (assurance, None, False, outcome, result_class),
+                )
+                for cause, assurance in (
+                    ("jury2_technical", "pertinence_unchecked"),
+                    ("jury2_provider_uncertain", "pertinence_uncertain"),
+                )
+                for outcome, result_class in (
+                    ("supports", "positive"), ("partial", "incomplete"),
+                    ("contradicts", "negative"),
+                )
             ),
             (
                 "no_consensus",
@@ -204,30 +214,6 @@ class TestVerificationProjection(unittest.TestCase):
                 None,
                 self._terminal("jury2_rejected", "non_crediting"),
                 ("non_crediting", False, False, None, "unresolved"),
-            ),
-            (
-                "jury1_provider_uncertain",
-                self._state(
-                    status="uncertain",
-                    terminal_outcome=None,
-                    terminal_cause="jury1_provider_uncertain",
-                    winner_call_id=None,
-                ),
-                None,
-                self._terminal("jury1_provider_uncertain", "non_crediting"),
-                ("non_crediting", None, False, None, "unresolved"),
-            ),
-            (
-                "jury2_provider_uncertain",
-                self._state(
-                    status="uncertain",
-                    terminal_outcome=None,
-                    terminal_cause="jury2_provider_uncertain",
-                    winner_call_id=None,
-                ),
-                self._candidate("winner", "supports", grounded=("E1",)),
-                self._terminal("jury2_provider_uncertain", "non_crediting"),
-                ("non_crediting", None, False, None, "unresolved"),
             ),
             (
                 "cancelled",
@@ -357,6 +343,63 @@ class TestVerificationProjection(unittest.TestCase):
             with self.subTest(label=label):
                 with self.assertRaises(ValueError, msg=message):
                     project_verification_pairs([state], candidates, events)
+
+    def test_a_verdict_kept_without_its_check_needs_its_winner_and_passages(self):
+        for cause, assurance in (("jury2_technical", "pertinence_unchecked"),
+                                 ("jury2_provider_uncertain", "pertinence_uncertain")):
+            self._refused_without_winner_or_passages(cause, assurance)
+
+    def _refused_without_winner_or_passages(self, cause, assurance):
+        kept = {"status": "uncertain", "terminal_outcome": "supports",
+                "terminal_cause": cause, "winner_call_id": "winner"}
+        winner = self._candidate("winner", "supports", grounded=("E1",))
+        unchecked = self._terminal(cause, assurance)
+        bad_cases = [
+            ("the earlier ending without a verdict",
+             {"status": "exhausted", "terminal_outcome": None, "winner_call_id": None},
+             None, None, "terminal status contradicts its resolution"),
+            ("the earlier assurance", {}, winner,
+             self._terminal(cause, "non_crediting"),
+             "terminal assurance contradicts pair state"),
+            ("no verdict", {"terminal_outcome": None}, winner, unchecked,
+             "terminal semantic outcome is invalid"),
+            ("no winner", {"winner_call_id": None}, winner, unchecked,
+             "semantic terminal lacks its winner candidate"),
+            ("no terminal event", {}, winner, None,
+             "semantic terminal lacks its winner candidate"),
+            ("no passage", {}, self._candidate("winner", "supports"), unchecked,
+             "evidence outcome lacks representative evidence"),
+            ("an outcome Jury2 never reads", {"terminal_outcome": "related"},
+             self._candidate("winner", "related"), unchecked,
+             "terminal has a non-evidence outcome"),
+        ]
+        for label, changes, candidate, terminal, message in bad_cases:
+            with self.subTest(cause=cause, label=label), self.assertRaisesRegex(ValueError, message):
+                self._project(self._state(**{**kept, **changes}), candidate, terminal)
+
+    def test_a_preview_verdict_that_is_only_a_proposal_is_inconclusive(self):
+        from core.report.verification_projection import _is_inconclusive_for_preview
+
+        row = {"semantic_outcome": "supports", "result_class": "positive"}
+        for assurance in ("jury2_passed", "contested"):
+            self.assertFalse(_is_inconclusive_for_preview({**row, "assurance": assurance}))
+        refused = {"semantic_outcome": "contradicts", "result_class": "negative", "assurance": "contested"}
+        self.assertTrue(_is_inconclusive_for_preview(refused))
+        for assurance in ("pertinence_unchecked", "pertinence_uncertain"):
+            self.assertTrue(_is_inconclusive_for_preview({**row, "assurance": assurance}))
+
+    def test_a_refusal_leaves_only_a_contradiction_unconfirmed(self):
+        from core.report.verification_projection import accepted_despite_refusal, is_unconfirmed
+
+        for outcome, accepted in (("supports", True), ("partial", True), ("contradicts", False)):
+            self.assertIs(accepted_despite_refusal(outcome, "contested"), accepted)
+            self.assertIs(is_unconfirmed(outcome, "contested"), not accepted)
+            for assurance in ("jury2_passed", "not_evaluated"):
+                self.assertFalse(accepted_despite_refusal(outcome, assurance))
+                self.assertFalse(is_unconfirmed(outcome, assurance))
+            for assurance in ("pertinence_unchecked", "pertinence_uncertain"):
+                self.assertFalse(accepted_despite_refusal(outcome, assurance))
+                self.assertTrue(is_unconfirmed(outcome, assurance))
 
     def test_related_is_negative_and_never_requires_evidence(self):
         from core.report.verification_projection import project_verification_pairs

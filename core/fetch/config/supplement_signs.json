@@ -1,0 +1,33 @@
+{
+  "_comment": "Words that tell an article from its supplement (core/fetch/extraction/ancillary_documents.py). Add a word to cover a new publisher or language without touching code. Capitals do not count. Every list is required and must not be empty.",
+
+  "_comment_front_matter_headings": "The first of these headings ends the front matter of a paper.",
+  "front_matter_headings": ["abstract", "summary", "background", "introduction", "methods", "results", "discussion", "materials and methods", "patients and methods", "subjects and methods", "results and discussion"],
+
+  "_comment_history_labels": "A label that may stand before a history date on its line.",
+  "history_labels": ["article history", "article info", "article information"],
+
+  "_comment_history_words": "The words of a history date line: 'Received: 4 March 2021'.",
+  "history_words": ["received in revised form", "received", "accepted", "revised", "published online", "published", "available online"],
+
+  "_comment_month_names": "Month names and their abbreviations in a history date.",
+  "month_names": ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"],
+
+  "_comment_keyword_labels": "The words that open a keywords line.",
+  "keyword_labels": ["keywords", "keyword", "key words", "key-words", "index terms"],
+
+  "_comment_journal_name_lowercase_words": "Words a journal's name may write in lower case. Any other lower-case word before the volume makes the line a sentence.",
+  "journal_name_lowercase_words": ["of", "and", "the", "for", "in", "on", "de", "des", "der", "und", "la", "le", "et", "del", "di", "npj"],
+
+  "_comment_supplement_headings": "A line holding only one of these belongs to a supplement, wherever it stands.",
+  "supplement_headings": ["supplementary note", "supplementary notes", "supplementary method", "supplementary methods", "supplementary results", "supplementary text", "supplementary discussion", "supplemental note", "supplemental notes", "supplemental method", "supplemental methods", "supplemental results", "supplemental text", "supplemental discussion", "si appendix"],
+
+  "_comment_supplement_caption_labels": "Followed by a number at the start of a line, a caption of a supplement: 'Supplementary Movie 1.'.",
+  "supplement_caption_labels": ["online resource", "supplementary movie", "supplementary video", "supplementary data", "supplementary audio", "supplementary file", "supplemental movie", "supplemental video", "supplemental data", "supplemental audio", "supplemental file", "extended data figure", "extended data fig.", "extended data fig", "extended data table"],
+
+  "_comment_numbered_item_words": "After a number such as S1, a caption of a supporting file: 'S1 Table.', or 'S1 Table' alone on its line.",
+  "numbered_item_words": ["table", "fig", "figure", "file", "text", "appendix", "movie", "video", "data"],
+
+  "_comment_supplement_phrases": "A document that opens with one of these phrases accompanies an article.",
+  "supplement_phrases": ["belonging to the article"]
+}

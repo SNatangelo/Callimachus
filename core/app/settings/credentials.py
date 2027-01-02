@@ -111,7 +111,7 @@ def recover_macos_credentials() -> dict[str, int]:
             session.blocked.discard(name)
             recovered += int(value is not None)
         if recovered:
-            from .macos_vault import import_authorized
+            from .platforms.macos.vault import import_authorized
             authorized_bundle = getattr(backend, "_callimachus_bundle_cache", {}).get((_SERVICE_NAME, session.profile_scope))
             legacy_values = {name: value for name, value in session.values.items()
                              if value is not None and name not in (authorized_bundle or {})}
@@ -172,19 +172,17 @@ def secret_names_in_file(path: str | os.PathLike[str]) -> set[str]:
 def _backend_for_system(system: str):
     """Instantiate only the built-in backend for this operating system."""
     backends = {
-        "Windows": ("keyring.backends.Windows", "WinVaultKeyring"),
-        "Darwin": ("keyring.backends.macOS", "Keyring"),
-        "Linux": ("keyring.backends.SecretService", "Keyring"),
+        "Windows": "core.infra.platforms.credentials.windows",
+        "Darwin": "core.infra.platforms.credentials.macos.backend",
+        "Linux": "core.infra.platforms.credentials.linux",
     }
-    selected = backends.get(system)
-    if selected is None:
+    module_name = backends.get(system)
+    if module_name is None:
         raise CredentialStoreError(
             "The operating system credential store is unavailable on this platform."
         )
-    module_name, class_name = selected
     try:
-        backend_type = getattr(importlib.import_module(module_name), class_name)
-        backend = backend_type()
+        backend = importlib.import_module(module_name).create_backend()
         if not all(callable(getattr(backend, name, None)) for name in (
             "get_password", "set_password", "delete_password",
         )):
@@ -264,7 +262,7 @@ def _username(name: str, *, profile_scope: str | None = None) -> str:
 def _backend_operation(backend, method: str, *args):
     # Do not allow a concurrent quiet read to suppress an explicit consent/write dialog.
     if platform.system() == "Darwin":
-        from .macos_keychain import interaction_lock
+        from core.infra.platforms.credentials.macos.keychain import interaction_lock
         with interaction_lock:
             return getattr(backend, method)(*args)
     return getattr(backend, method)(*args)
@@ -275,7 +273,7 @@ def _read_value(
 ) -> str | None:
     try:
         if platform.system() == "Darwin":
-            from .macos_vault import read_secret
+            from .platforms.macos.vault import read_secret
             value = read_secret(backend, name, service=_SERVICE_NAME,
                                 profile=_profile_scope() if profile_scope is None else profile_scope,
                                 interactive=interactive)
@@ -389,7 +387,7 @@ def _update_secret_values(updates: Mapping[str, str]) -> Iterator[None]:
     _invalidate_startup_secret_snapshot(normalized)
     backend = _trusted_backend()
     if platform.system() == "Darwin":
-        from .macos_vault import update
+        from .platforms.macos.vault import update
         try:
             with update(backend, normalized, service=_SERVICE_NAME, profile=_profile_scope()):
                 yield

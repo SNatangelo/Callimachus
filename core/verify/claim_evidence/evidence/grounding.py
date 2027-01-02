@@ -172,12 +172,28 @@ def _normal(text: str) -> str:
     return _normal_with_map(text)[0]
 
 
+def _repaired(text: str) -> str:
+    """The text with mojibake, quotation marks and invisible characters made plain."""
+    for old, new in _MATCHING_SEQUENCE_REPLACEMENTS:
+        text = text.replace(old, new)
+    return text.translate(_MATCHING_CHAR_REPLACEMENTS)
+
+
 def normalize_for_matching(text: str) -> str:
     """Return the deterministic compatibility form used by report matching."""
-    normalized = text or ""
-    for old, new in _MATCHING_SEQUENCE_REPLACEMENTS:
-        normalized = normalized.replace(old, new)
-    return _normal(normalized.translate(_MATCHING_CHAR_REPLACEMENTS))
+    return _normal(_repaired(text or ""))
+
+
+def normalize_with_positions(text: str) -> tuple[str, Callable[[int, int | None], str]]:
+    """The matching form, and the reading of one of its spans with case and signs kept."""
+    plain = _repaired(text or "")
+    normalized, starts, ends = _normal_with_map(plain)
+
+    def read(start: int, end: int | None) -> str:
+        last = len(normalized) if end is None else end
+        return plain[starts[start]:ends[last - 1]] if last > start else ""
+
+    return normalized, read
 
 
 def _signature(text: str) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
@@ -398,7 +414,7 @@ def ground_jury1_span_decision(
     catalog = build_catalog(source_text)
     quoted: list[GroundedQuote] = []
     try:
-        visible_spans = catalog.visible_spans(context.text)
+        visible_spans = catalog.visible_spans(context.visible_raw_ranges())
         aliases = catalog.selection_aliases(visible_spans)
         alias_map = dict(zip(aliases, visible_spans))
         for alias, evidence in zip(evidence_aliases, decision.evidence):

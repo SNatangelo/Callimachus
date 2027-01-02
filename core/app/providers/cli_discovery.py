@@ -13,11 +13,15 @@ import queue
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from collections.abc import Mapping
 
+from core.app.runtime_paths import private_work_root
 from core.infra._local_executables import find_cli, cli_environment, cli_argv
+from core.infra.cli_process import live_trees
 
 _TIMEOUT = 8.0
 _MAX_BYTES = 512 * 1024
@@ -66,7 +70,7 @@ class _Session:
         self.diagnostics = ""
         self.closing = threading.Event()
         self.writers = []
-        child_env = cli_environment(Path(argv[0]).stem, environ)
+        child_env = cli_environment(Path(argv[0]).stem, environ, executable=argv[0])
         self.process = subprocess.Popen(
             cli_argv(argv, child_env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, shell=False,
@@ -75,6 +79,7 @@ class _Session:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             start_new_session=os.name != "nt",
         )
+        live_trees.add(self.process.pid)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         self.error_reader = threading.Thread(target=self._read_errors, daemon=True)
@@ -167,6 +172,7 @@ class _Session:
             except PermissionError as exc:
                 if cleanup_error is None:
                     cleanup_error = exc
+        live_trees.discard(self.process.pid)
         # Once the child has exited, drain its last diagnostics before closing
         # the pipe; a fast native-login failure may have no stdout at all.
         self.reader.join(timeout=0.3)
@@ -280,7 +286,7 @@ def _codex(path: str, environ: Mapping[str, str], result: dict):
     # Official app-server stdio protocol. Never create a thread or submit a turn.
     with _Session([path, "app-server"], environ) as session:
         _rpc(session, 0, "initialize", {"clientInfo": {
-            "name": "callimachus", "title": "Callimachus", "version": "1.2.0",
+            "name": "callimachus", "title": "Callimachus", "version": "3.0.0",
         }})
         session.send({"method": "initialized", "params": {}})
         auth = _rpc(session, 1, "account/read", {"refreshToken": False})
@@ -316,8 +322,33 @@ def _codex(path: str, environ: Mapping[str, str], result: dict):
         ))
 
 
+@contextmanager
+def _claude_catalog_workspace():
+    temporary = None
+    try:
+        root = private_work_root() / ".cli-setup"
+        root.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            root.chmod(0o700)
+        temporary = tempfile.TemporaryDirectory(prefix="claude-catalog-", dir=str(root))
+        cwd = Path(temporary.name).resolve()
+    except (OSError, RuntimeError):
+        if temporary is not None:
+            temporary.cleanup()
+        raise _CatalogError("A private Claude catalog workspace could not be created.") from None
+    try:
+        yield cwd
+    finally:
+        temporary.cleanup()
+
+
 def _claude(path: str, environ: Mapping[str, str], result: dict):
-    with _Session([path, "auth", "status"], environ) as session:
+    with _claude_catalog_workspace() as cwd:
+        _claude_in_workspace(path, environ, result, cwd)
+
+
+def _claude_in_workspace(path: str, environ: Mapping[str, str], result: dict, cwd: Path):
+    with _Session([path, "auth", "status"], environ, cwd=cwd) as session:
         auth = session.document()
         if session.process.wait(timeout=max(0.01, session.deadline - time.monotonic())) != 0:
             raise _CatalogError("Sign in to Claude Code before checking its models.")
@@ -326,13 +357,13 @@ def _claude(path: str, environ: Mapping[str, str], result: dict):
     }
     if not result["authenticated"]:
         raise _CatalogError("Sign in to Claude Code before checking its models.")
-    # Same initialize-only control handshake as the official Agent SDK. No user
-    # message, generation, workspace tools, hooks or external MCP servers.
+    # Keep project customizations out of this initialize-only metadata exchange.
+    # No user message, generation, workspace tools, hooks or external MCP servers.
     argv = [path, "--print", "--input-format", "stream-json", "--output-format",
-            "stream-json", "--verbose", "--tools", "", "--strict-mcp-config",
+            "stream-json", "--verbose", "--safe-mode", "--tools", "", "--strict-mcp-config",
             "--mcp-config", '{"mcpServers":{}}', "--settings",
             '{"disableAllHooks":true}', "--no-session-persistence"]
-    with _Session(argv, environ) as session:
+    with _Session(argv, environ, cwd=cwd) as session:
         session.send({"type": "control_request", "request_id": "catalog_init",
                       "request": {"subtype": "initialize", "hooks": None}})
         for _ in range(128):

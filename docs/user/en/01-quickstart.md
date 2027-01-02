@@ -11,7 +11,7 @@ The main sections are **Analysis**, **History**, **Library**, **Settings**, **In
 1. Open **Analysis** and drag a manuscript into the drop area, or click it to browse for a file. The picker accepts PDF (.pdf), Word (.docx), LaTeX (.tex), Markdown (.md), plain text (.txt), and HTML (.html).
 2. Choose a verification mode and, in Settings and Analysis, configure and select at least one model for Jury 1.
 3. Press **Start analysis**.
-4. Respond to any Parse review, Guided Fetch, or OCR pause. The app records your decisions and continues when you resume.
+4. Respond to any Parse review, Guided fetch, or OCR pause. The app records your decisions and continues when you resume.
 5. Read the report when the run finishes. Use **History** to reopen it or continue work later.
 
 If you close a paused run, choose it in History and use **Resume** when available. **Resume latest** continues the latest resumable run from Analysis.

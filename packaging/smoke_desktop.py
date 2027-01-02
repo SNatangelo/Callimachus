@@ -9,6 +9,7 @@ import json
 import plistlib
 import re
 import stat
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -16,16 +17,28 @@ from pathlib import Path
 import importlib.util
 
 _windows_gui_spec = importlib.util.spec_from_file_location(
-    "_callimachus_windows_gui", Path(__file__).with_name("windows_gui.py")
+    "_callimachus_windows_gui",
+    Path(__file__).resolve().parent / "windows" / "gui_binary.py",
 )
 if _windows_gui_spec is None or _windows_gui_spec.loader is None:
     raise RuntimeError("could not load the Windows GUI binary validator")
 _windows_gui = importlib.util.module_from_spec(_windows_gui_spec)
 _windows_gui_spec.loader.exec_module(_windows_gui)
 verify_windows_gui_binary = _windows_gui.verify_windows_gui_binary
+_release_target_spec = importlib.util.spec_from_file_location(
+    "_callimachus_release_target", Path(__file__).resolve().with_name("release_target.py"),
+)
+if _release_target_spec is None or _release_target_spec.loader is None:
+    raise RuntimeError("could not load the release marker check")
+_release_target = importlib.util.module_from_spec(_release_target_spec)
+_release_target_spec.loader.exec_module(_release_target)
 
 
-ROOT = Path(__file__).resolve().parents[1]
+# SOURCE_ROOT locates the source checkout (code and settings template). ROOT is
+# the fixture and output root, which tests and the Store runtime validator
+# redirect to an isolated copy that holds no source tree.
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+ROOT = SOURCE_ROOT
 DIST = ROOT / "build" / "desktop" / "dist"
 LINUX_QT_LIBRARIES = (
     "libxcb-cursor.so.0",
@@ -35,6 +48,7 @@ LINUX_QT_LIBRARIES = (
     "libxcb-render-util.so.0",
     "libxcb-util.so.1",
 )
+_STORE_EXTENSION_ORIGIN = "chrome-extension://ihplplepapoplfahhebbagdinndnpobk/"
 _MACOS_MINIMUM_VERSION = (14, 4)
 _MACHO_MAGICS = frozenset(
     {
@@ -281,49 +295,50 @@ def smoke_frozen_ocr(executable: Path, environment: dict[str, str]) -> None:
     print("frozen smoke test OCR scan: OK")
 
 
-def smoke_browser_driver(environment: dict[str, str]) -> None:
-    """Execute the distributed Playwright JS driver without a browser or network."""
-    bundle = DIST / ("Callimachus.app" if sys.platform == "darwin" else "Callimachus")
-    internal = bundle / ("Contents/Frameworks" if sys.platform == "darwin" else "_internal")
-    driver = internal / "playwright" / "driver"
-    node = driver / ("node.exe" if sys.platform == "win32" else "node")
-    cli = driver / "package" / "cli.js"
-    metadata = driver / "package" / "package.json"
-    for path in (node, cli, metadata):
-        if not path.is_file() or not path.resolve().is_relative_to(bundle.resolve()):
-            raise SystemExit("bundled browser driver is missing or outside the application: " + str(path))
-    try:
-        version = json.loads(metadata.read_text(encoding="utf-8"))["version"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SystemExit("bundled browser driver metadata is invalid") from exc
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", version):
-        raise SystemExit("bundled browser driver version is invalid")
-    driver_environment = environment.copy()
-    # Prevent shell/Node startup hooks inherited from the build machine.
-    for name in ("NODE_OPTIONS", "NODE_PATH"):
-        driver_environment.pop(name, None)
-    result = subprocess.run(
-        [str(node), str(cli), "--version"], cwd=bundle, env=driver_environment,
-        text=True, encoding="utf-8", errors="replace", capture_output=True,
-        timeout=30, check=False,
+
+
+def smoke_browser_host(executable: Path, environment: dict[str, str]) -> None:
+    """Start the Chrome host as Chrome does and require an answer."""
+    host = executable.with_name(
+        "CallimachusBrowserHost.exe" if sys.platform == "win32" else "CallimachusBrowserHost"
     )
-    if result.returncode or result.stdout.strip() != "Version " + version:
-        raise SystemExit(
-            f"frozen browser driver failed ({result.returncode}):\n{result.stdout}\n{result.stderr}"
+    if not host.is_file():
+        raise SystemExit(f"missing frozen native messaging host: {host}")
+    profile = ROOT / "build" / "desktop" / "smoke-browser-host"
+    profile.mkdir(parents=True, exist_ok=True)
+    message = json.dumps({"id": "package-check", "version": 1, "type": "hello"}).encode("utf-8")
+    request = profile / "request.bin"
+    request.write_bytes(struct.pack("=I", len(message)) + message)
+    host_environment = environment.copy()
+    host_environment["CALLIMACHUS_DATA_DIR"] = str(profile)
+    host_environment["CITATION_VERIFIER_STATE_DIR"] = str(profile)
+    # The first start of a new macOS bundle can take minutes on a loaded machine.
+    with request.open("rb") as stream:
+        result = subprocess.run(
+            [str(host), "--profile", str(profile), _STORE_EXTENSION_ORIGIN],
+            cwd=DIST, env=host_environment, stdin=stream,
+            text=True, encoding="utf-8", errors="replace",
+            capture_output=True, timeout=240, check=False,
         )
-    print("frozen smoke test browser driver: OK")
+    answer = "".join(result.stdout.split())
+    if result.returncode or '"id":"package-check"' not in answer or '"ok":true' not in answer:
+        raise SystemExit(
+            f"frozen native messaging host did not answer ({result.returncode}):\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
+    print("frozen smoke test Chrome native messaging host: OK")
 
 
 def _secret_names_for_smoke() -> set[str]:
     """Read the secret-name inventory without loading settings or vault values."""
-    source_root = str(ROOT)
+    source_root = str(SOURCE_ROOT)
     inserted = source_root not in sys.path
     if inserted:
         sys.path.insert(0, source_root)
     try:
         from core.app.settings.credentials import secret_names_from_template
 
-        return secret_names_from_template(ROOT / ".env.example")
+        return secret_names_from_template(SOURCE_ROOT / ".env.example")
     finally:
         if inserted:
             sys.path.remove(source_root)
@@ -342,6 +357,9 @@ def main() -> None:
         check_linux_graphics_bundle()
     elif sys.platform == "darwin":
         check_macos_minimum_version()
+    _release_target.check_release_marker(
+        _release_target.packaged_resources(executable, sys.platform), os.environ,
+    )
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     for name in _secret_names_for_smoke():
@@ -364,6 +382,7 @@ def main() -> None:
                 "Library PDF/DOCX round-trip passed",
                 "Historical report export probe passed",
                 "GUI shell/settings probe passed",
+                "Operating system credential backend initialization passed",
             )
             missing_markers = [
                 marker for marker in required_markers if marker not in result.stdout
@@ -374,6 +393,8 @@ def main() -> None:
                     + ", ".join(missing_markers)
                 )
         print(f"frozen smoke test {arguments}: OK")
+
+    smoke_browser_host(executable, environment)
 
     fixture = ROOT / "tests" / "fixtures" / "parse_golden" / "inputs" / "pdf_author_year_basic.pdf"
     debug = ROOT / "build" / "desktop" / "smoke-parse-debug.md"
@@ -396,7 +417,6 @@ def main() -> None:
         raise SystemExit(f"frozen parser did not produce claims and debug output: {parsed}")
     print("frozen smoke test parse PDF: OK")
     smoke_frozen_ocr(executable, environment)
-    smoke_browser_driver(environment)
 
 
 if __name__ == "__main__":

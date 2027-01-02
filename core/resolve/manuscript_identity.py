@@ -16,6 +16,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from core.resolve.retraction_signals import strip_title_marker, title_marks_retraction
 
 _IDENTIFIER_PRIORITY = ("doi", "pmid", "arxiv_id", "isbn", "url")
 _SUPPORTED_SCHEMES = frozenset(_IDENTIFIER_PRIORITY)
@@ -38,9 +39,11 @@ def _title_key(value: object) -> str:
 
 
 def _identity_comparison_title(value: object) -> str:
-    """Remove a recognised leading editorial status label for identity checks."""
+    """Remove a publisher's retraction marker for identity checks."""
     title = unicodedata.normalize("NFKC", str(value or ""))
-    return _EDITORIAL_STATUS_PREFIX_RE.sub("", title, count=1)
+    # The shared rule also decides retractions, so it leaves out the lower-case
+    # dash forms ("Retracted Article - X"); here they only align two titles.
+    return strip_title_marker(title) or _EDITORIAL_STATUS_PREFIX_RE.sub("", title, count=1)
 
 
 def _select_identifier(identity: Mapping[str, Any]) -> dict[str, str] | None:
@@ -230,13 +233,20 @@ def resolve_manuscript_identity(
         else:
             final_method = "resolved_identifier_local_title"
             final_reason = "identifier-resolved title agrees with independent local title evidence"
+        # The registry may still list a retracted paper under its old title;
+        # the marker printed on the paper itself must not disappear.
+        keeps_printed_marker = (
+            local_agrees
+            and title_marks_retraction(local_title)
+            and not title_marks_retraction(resolved_title)
+        )
         return {
             "selected_identifier": dict(selected),
             "resolution_status": "resolved",
             "resolved_identifier": resolved_identifier,
             "resolved_title": resolved_title,
             "resolved_via": via,
-            "final_title": resolved_title,
+            "final_title": local_title if keeps_printed_marker else resolved_title,
             "final_status": "validated_identifier",
             "final_method": final_method,
             "reason": final_reason or "identifier-resolved title found in manuscript front matter",

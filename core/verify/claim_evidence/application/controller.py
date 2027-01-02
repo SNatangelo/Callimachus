@@ -9,10 +9,9 @@ from ..domain.state_machine import (
     admit_jury1,
     apply_jury2,
     cancel,
+    evidence_exhausted,
     jury1_technical_failure,
     jury2_technical_failure,
-    jury2_provider_uncertain,
-    provider_uncertain,
     make_candidate,
     reject_jury1,
     start,
@@ -101,8 +100,16 @@ class ClaimEvidenceController:
         source_text: str,
         context: object,
     ) -> MachineState:
+        if state.excluded_span_ids and not self._requests.has_selectable_spans(
+            state.excluded_span_ids
+        ):
+            return self._record(
+                evidence_exhausted(state), None, last_rejected_terminal=True,
+            ).state
         result = self._jury1_flow.run(
-            state.candidate_cycles + 1, state.policy.jury1_technical_cap
+            state.candidate_cycles + 1,
+            state.policy.jury1_technical_cap,
+            state.excluded_span_ids,
         )
         if result.cancelled:
             return self._record(cancel(state), result.request).state
@@ -120,14 +127,6 @@ class ClaimEvidenceController:
             ).state
         if result.mapped is None or result.request is None:
             raise ControllerError("Jury1 flow returned no result")
-        if (
-            result.mapped.decision.outcome == "non_decidable"
-            and result.mapped.decision.reason == "provider_uncertain"
-        ):
-            return self._record(
-                provider_uncertain(state, "jury1"), result.request,
-                "provider_uncertain",
-            ).state
         transition, cause = self._admit_or_reject(
             state, result.mapped, claim, source_text, context
         )
@@ -229,6 +228,7 @@ class ClaimEvidenceController:
         request: LogicalRequest | None,
         cause: str | None = None,
         jury2_decision: Jury2Decision | None = None,
+        last_rejected_terminal: bool = False,
     ) -> MachineTransition:
         request_candidate = next(
             (item for item in reversed(transition.state.candidates)
@@ -244,6 +244,11 @@ class ClaimEvidenceController:
             or (
                 transition.state.terminal.representative
                 if request is None and transition.state.terminal
+                else None
+            )
+            or (
+                transition.state.jury2_rejected[-1]
+                if last_rejected_terminal
                 else None
             )
         )
@@ -285,8 +290,12 @@ def resume_controller(
             transition = admit_jury1(state, event.candidate)
         elif event.kind == "jury2_technical":
             transition = jury2_technical_failure(state)
-        elif event.kind == "jury2_provider_uncertain":
-            transition = jury2_provider_uncertain(state)
+        elif event.kind == "exhausted:jury2_technical":
+            # Already recorded as given up: attempts that never reached a
+            # provider left no durable failure, so the count alone could reopen it.
+            transition = jury2_technical_failure(state)
+            while transition.state.next_action != "terminal":
+                transition = jury2_technical_failure(transition.state)
         elif event.kind == "jury2_decision":
             if event.jury2_decision is None:
                 raise ControllerError("resume Jury2 decision is missing")
@@ -299,9 +308,9 @@ def resume_controller(
     return state
 
 
-def validate_dispatch_resume(snapshot: dict[str, object], identity: tuple[str, str, str] | None = None) -> None:
+def validate_dispatch_resume(snapshot: dict[str, object], identity: tuple[str, ...] | None = None) -> None:
     """Reject ambiguous live leases before a resumed provider dispatch."""
-    requests = {row["logical_request_id"]: (row["claim_id"], row["ref_id"], row["scope"])
+    requests = {row["logical_request_id"]: (row["claim_id"], row["ref_id"], row["scope"], row.get("input_generation", ""))
                 for row in snapshot["logical_requests"]}  # type: ignore[index]
     attempts = {
         row["dispatch_attempt_id"]: row["logical_request_id"]
@@ -317,7 +326,7 @@ def validate_dispatch_resume(snapshot: dict[str, object], identity: tuple[str, s
         request_id = attempts.get(attempt)
         if request_id is None or request_id not in requests:
             raise ControllerError("dispatch lease references an unknown attempt")
-        if identity is not None and requests[request_id] != identity:
+        if identity is not None and requests[request_id][:len(identity)] != identity:
             continue
         if lease["status"] == "live" or (
             lease["status"] == "terminal" and attempt not in terminal

@@ -42,7 +42,16 @@ The repository persists typed relational projections for:
 - logical requests, physical dispatches, candidates, rejected candidates, transitions, and terminal results;
 - report inputs, completion summaries, performance snapshots, and integrity checkpoints.
 
-The current schema is validated whenever the repository is opened. A JSON payload is not trusted in place of the typed projection.
+The current schema is validated whenever the repository is opened: every table, index, view and trigger must match the current definition exactly, so a dropped, extra or altered object is rejected. A JSON payload is not trusted in place of the typed projection.
+
+Append-only tables refuse `UPDATE` and `DELETE`. They also refuse an `INSERT OR REPLACE` or `UPDATE OR REPLACE` that would overwrite or remove another stored row, because SQLite's REPLACE deletes the old row without firing delete triggers. A few idempotent inserts are silently skipped instead.
+
+Two append-only audit trails are written but are not part of what the report seal or `verify_run` checks:
+
+- `verification_pair_transitions` records each pair's state transitions;
+- `phase_events` records phase changes. The desktop app reads it only to show whether an audit trail exists.
+
+These tables are protected only as `run.sqlite` itself is: by the append-only triggers and by integrity checkpoints when an authority is bound. A content seal does not cover them.
 
 ## Source-file lifecycle
 
@@ -117,6 +126,8 @@ Manual intervention adds provenance; it does not erase earlier evidence. Example
 
 The report is a deterministic rendering of current typed projections. No LLM writes its prose or chooses which rows to omit.
 
+Unconfirmed source-correction attributions remain visible as unverified citations, including citations without a claim and table-only citations. The report says whether the operator left the occurrence unresolved or the correction recorded no attribution for it. Neither can be attributed later in the same run: there is no task or command that records a later choice for a correction occurrence. When the correction was made on a completed run, the parent run is unchanged: apply the correction again from it into a new child (`--fork-completed-source-correction`) with every occurrence attributed. A correction applied to a live run has no such route. An unresolved author-year citation that the correction reissued as a citation review is answered through that review as usual. Their candidate sources are not treated as verified claim-to-source pairs, and they are not labelled absent from the bibliography. The HTML projection carries the same typed unresolved count and facts used for coverage and attention; public export retains those facts while applying the normal manuscript and evidence redaction.
+
 Read it from summary to evidence:
 
 | Section | What it tells you |
@@ -124,8 +135,8 @@ Read it from summary to evidence:
 | **0. Run Health** | Whether execution, integrity, and completion checks passed, with diagnostic counters. |
 | **1. Triage — problems first** | Which failures, warnings, and unstable outcomes need attention. |
 | **2. Coverage** | Claim and reference counts, unresolved or risky references, missing text, and claim-verification coverage. |
-| **3. Per-claim detail** | Each claim, its linked references, source-existence and style findings, admitted evidence scope, and semantic outcome. |
-| **4. Per-source detail** | Each bibliography entry, resolution, provenance, acquired text or evidence, and style findings. |
+| **3. Per-claim detail** | Each claim, its linked references, source-existence and style findings, admitted evidence scope, semantic outcome, and the reason recorded for it. |
+| **4. Per-source detail** | Each bibliography entry, resolution, provenance, acquired text or evidence, a stored text discarded on resume, a request for the full text that nobody answered, and style findings. |
 | **5. Provenance** | Parser and runtime metadata, immutable dispatch counts, and journal policy. |
 
 Read sections 0–2 first for the overall decision. Use the per-claim and
@@ -134,7 +145,13 @@ audit how it was produced.
 
 ### `report.journal.md`
 
-Each rendered report is appended as a hash-linked snapshot. The completion gate verifies both the current body and the journal chain. Replacing or editing an old entry breaks authenticity.
+Each rendered report is appended as a sealed snapshot. An entry header names the run, its creation time, the SHA-256 of the exact journal text before it and the snapshot length. The entry seal covers all of these and the snapshot: an HMAC when the signing key is present, otherwise a public SHA-256 content seal. The latest keyed entry therefore authenticates every earlier byte of the journal, including older entries written without the key.
+
+The completion gate requires the journal, parses it exactly (entries separated by one blank line, nothing else), and checks every entry's run, chain and content seal. The latest snapshot must equal `report.md` and use the same seal algorithm. With `--require-signature` it also verifies every HMAC entry with the key, so rewriting, deleting or re-dating an earlier snapshot fails. Without the key the journal is a consistency record only: anyone who can write the run directory can rebuild it. Truncation to a genuine earlier prefix is caught by the report binding to the current run state and, for attested runs, by the authority checkpoint. The report writer refuses to append to a journal that does not verify, and with the key it also checks every HMAC entry, so it never extends a journal whose keyed entries were tampered with.
+
+A keyed entry authenticates only what the journal held when it was written. Someone who can write the run directory without the key can still delete the journal, or replace it with entries sealed only with SHA-256, before the next keyed report is written. That keyed entry then authenticates the replaced history. An honest journal written without the key cannot be told apart from such a replacement, so it is not refused. Only an authority checkpoint, which records `report.md` and the journal outside the run directory, detects it.
+
+Journals from releases before 3.0.0 (entry version 1) are not accepted; regenerate the report.
 
 ### `report.html` and `report.preview.html`
 
@@ -228,6 +245,8 @@ This file records the result of report sealing and gate checks. `python run.py v
 | HMAC signature | A holder of the external signing key approved the exact sealed content. | Strong only when the key is isolated from the agent/process being constrained. |
 
 Use `CITATION_VERIFIER_SIGNING_KEY_FILE` in a Stop hook or CI environment that the agent cannot read. `--require-signature` makes absence or invalidity a hard gate failure.
+
+The seal must be the exact final line of `report.md`; any text after it fails the gate. Because the content seal is public, the gate also re-renders the report from the current run database and requires the sealed body to equal it, so an edited body with a recomputed `content=` fails without the key. Agent-attested publications are instead bound by the integrity authority's checkpoint. The rendered body is independent of the run directory path and states the algorithm of the seal it carries. A change to the run state after the report (for example an execution-assurance downgrade) makes the report stale until it is written again. `present` labels a report as signed only when this process verified its HMAC; otherwise it states that the seal is a content seal only, or that the HMAC was not checked.
 
 ## Integrity authority and checkpoints
 

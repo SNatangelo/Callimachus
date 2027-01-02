@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
 
 from core.app.parse_review import ParseReviewController
 from core.app.phases import parse as parse_phase
+from core.app.run import _apply_resume_table_verification, phase_parse
+from core.app.runtime.repository import _runtime_state_from_repo, _save_state
 from core.infra.db.repository import RunRepository
 from core.infra.db.run_setting_storage import normalize_setting
 
@@ -170,7 +173,8 @@ def test_manual_parse_review_without_tasks_continues_to_resolve(tmp_path, monkey
     repo = _repo(tmp_path)
     repo.close()
     parse_payload = {
-        "manuscript": {"format": "txt", "full_text": "Claim [1]."},
+        "manuscript": {"format": "txt", "full_text": "Claim [1].", "sha256": "x",
+                       "citation_mode": "numeric", "parser_version": "test", "ocr": False, "ocr_method": None},
         "claims": [{"claim_id": "claim-1", "sentence": "Claim [1].", "marker_numbers": [1]}],
         "references": [{"ref_id": "ref-1", "ref_number": 1, "raw_entry": "Alpha (2020)"}],
         "citations": [{"claim_id": "claim-1", "ref_id": "ref-1", "ref_number": 1}],
@@ -217,3 +221,68 @@ def test_manual_review_settings_round_trip(tmp_path):
     assert settings["manual_review"] is True
     assert settings["parse_review_paused"] is True
     assert settings["manual_review_ref_numbers"] == [1, 3]
+
+
+def _table_run(tmp_path, *, verify_tables):
+    tmp_path.mkdir(exist_ok=True)
+    paper = tmp_path / "input.md"
+    paper.write_text(
+        "The treatment improved survival in the published study [1].\n\n"
+        "[2] | 28.4 | 3.1\n\n"
+        "## References\n\n"
+        "[1] Smith J. Treatment outcomes. Test Journal. 2020;10:12-17.\n"
+        "[2] Brown A. Benchmark results. Test Journal. 2021;11:13-18.\n",
+        encoding="utf-8",
+    )
+    repo = RunRepository.create(
+        str(tmp_path), run_id="table-review", input_path=str(paper),
+        input_sha256=sha256(paper.read_bytes()).hexdigest(),
+        accuracy="standard", style="vancouver", model_id=None, http_profile=None,
+        challenge_mode=None, fixture_fingerprint="f",
+    )
+    repo.close()
+    return {
+        "run_dir": str(tmp_path), "input": str(paper), "phase": "parse",
+        "style": "vancouver", "verify_table_citations": verify_tables,
+        "manual_review": True, "manual_review_ref_numbers": [1],
+    }
+
+
+def _parse_table_state(state):
+    repo = RunRepository.open(state["run_dir"])
+    try:
+        return (
+            sorted(citation.ref_number for citation in repo.list_citations()),
+            [citation["ref_number"] for citation in repo.parse_table_citations()],
+            repo.get_run_setting("verify_table_citations"),
+        )
+    finally:
+        repo.close()
+
+
+def test_table_opt_in_survives_pre_parse_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv(parse_phase.parse_manuscript.ENV_VERIFY_TABLE_CITATIONS, "0")
+    state = _table_run(tmp_path, verify_tables=True)
+    _save_state(state)
+    resumed = _runtime_state_from_repo(state["run_dir"])
+    assert phase_parse(resumed) == parse_phase.ACTION_REQUIRED
+    assert _parse_table_state(resumed) == ([1, 2], [], True)
+    paused = _runtime_state_from_repo(state["run_dir"])
+    _apply_resume_table_verification(paused, requested=True)
+    assert phase_parse(paused) == parse_phase.ACTION_REQUIRED
+    assert _parse_table_state(paused) == ([1, 2], [], True)
+
+
+def test_table_policies_are_isolated_and_cannot_change_during_review(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setenv(parse_phase.parse_manuscript.ENV_VERIFY_TABLE_CITATIONS, "0")
+    enabled = _table_run(tmp_path / "enabled", verify_tables=True)
+    disabled = _table_run(tmp_path / "disabled", verify_tables=False)
+    assert phase_parse(enabled) == parse_phase.ACTION_REQUIRED
+    assert phase_parse(disabled) == parse_phase.ACTION_REQUIRED
+
+    paused = _runtime_state_from_repo(disabled["run_dir"])
+    with pytest.raises(RuntimeError, match="after parsing"):
+        _apply_resume_table_verification(paused, requested=True)
+    assert _parse_table_state(paused) == ([1], [2], False)

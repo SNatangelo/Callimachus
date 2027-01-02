@@ -1,0 +1,22 @@
+{
+  "_comment": "Word lists of the identity warning on a user-supplied document (core/fetch/admission/opening_identity.py). Add a word to cover a new language or kind of author without touching code. Capitals do not count. Every list is required; it may be empty.",
+
+  "_comment_surname_particles": "Parts of a surname that may stand on either side of it: 'van der Berg' and 'Berg, A. van der'.",
+  "surname_particles": [
+    "af", "al", "bin", "da", "das", "de", "del", "della", "den", "der", "di", "dos",
+    "du", "el", "la", "le", "ten", "ter", "van", "von", "y", "zu"
+  ],
+
+  "_comment_organisation_words": "A first author of two or more words that holds one of these is an organisation, so its absence proves nothing. A final * means the word goes on: 'collaborat*' covers Collaboration and Collaborative.",
+  "organisation_words": [
+    "organisation", "organization", "association", "society", "committee", "group",
+    "consortium", "collaborat*", "institute", "institutes", "ministry", "department",
+    "agency", "university", "foundation", "council", "commission", "center", "centre",
+    "centers", "centres", "network", "investigators", "federation", "academy",
+    "college", "bureau", "office", "board", "panel", "task force", "taskforce",
+    "service", "administration", "union", "authority"
+  ],
+
+  "_comment_reference_headings_not_used": "The reference headings are those of core/parse/config/bibliography_headings.json. These ones also head an ordinary section, so the text after them is still searched for the cited title.",
+  "reference_headings_not_used": ["literature", "literatur", "sources", "fonti", "riferimenti"]
+}

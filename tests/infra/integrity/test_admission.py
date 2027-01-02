@@ -152,13 +152,13 @@ def _request(run_dir, payload):
 def test_peer_identities_are_server_configured_and_strict():
     assert _parse_peer_identities([
         "1001=agent:codex",
-        "1002=operator:stena",
+        "1002=operator:alice",
     ]) == {
         1001: "agent:codex",
-        1002: "operator:stena",
+        1002: "operator:alice",
     }
     with pytest.raises(AuthorityError, match="duplicated"):
-        _parse_peer_identities(["1001=agent:codex", "1001=operator:stena"])
+        _parse_peer_identities(["1001=agent:codex", "1001=operator:alice"])
     with pytest.raises(AuthorityError, match="CLASS:IDENTITY"):
         _parse_peer_identities(["1001=user:codex"])
 

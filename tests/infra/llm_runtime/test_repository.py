@@ -262,3 +262,28 @@ def test_new_connection_sees_quarantine_cooldown_lanes_and_profiles():
     rendered = json.dumps(second.debug_snapshot(), sort_keys=True)
     assert "sk-live-sentinel" not in rendered
     assert "payload_json" not in rendered
+
+
+def test_a_rotated_key_identity_names_its_own_fingerprint():
+    # B11-01: ``provider:N#<fingerprint>`` is the shared identity of a key
+    # rotated into slot N; it must carry that very key's fingerprint.
+    repo = _repository()
+    _register(repo)
+    rotated = "b" * 64
+    repo.register_credential(
+        credential_id=f"provider:1#{rotated}", provider_id="provider",
+        credential_alias=f"provider:1#{rotated}", credential_fingerprint=rotated,
+        created_at="t",
+    )
+    with pytest.raises(ValueError, match="own fingerprint"):
+        repo.register_credential(
+            credential_id=f"provider:1#{rotated}", provider_id="provider",
+            credential_alias=f"provider:1#{rotated}", credential_fingerprint="c" * 64,
+            created_at="t",
+        )
+    with pytest.raises(ValueError, match="configured alias"):
+        repo.register_credential(
+            credential_id="provider:credentialless#" + rotated, provider_id="provider",
+            credential_alias="provider:credentialless#" + rotated, credential_fingerprint=None,
+            created_at="t",
+        )

@@ -1,0 +1,1 @@
+"""Desktop jury panel controllers."""

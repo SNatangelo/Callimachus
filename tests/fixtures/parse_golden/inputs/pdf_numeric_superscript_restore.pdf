@@ -13,14 +13,23 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
 endobj
 5 0 obj
-<< /Length 474 >>
+<< /Length 565 >>
 stream
 BT
 /F1 12 Tf
 72 760 Td
-(PDF superscript claim demonstrates the parser behavior across a longer body of text with enough alphabetic content to pass the quality gate before the citation marker.1) Tj
+(PDF superscript claim demonstrates the parser behavior across a longer body of) Tj
 0 -18 Td
-(Additional prose keeps the extracted text comfortably above the minimum threshold so this case exercises superscript restoration rather than OCR fallback.) Tj
+(text with enough alphabetic content to pass the quality gate before the citation) Tj
+0 -18 Td
+(marker.) Tj
+/F1 8 Tf 5 Ts (1) Tj 0 Ts /F1 12 Tf
+0 -18 Td
+(Additional prose keeps the extracted text comfortably above the minimum) Tj
+0 -18 Td
+(threshold so this case exercises superscript restoration rather than OCR) Tj
+0 -18 Td
+(fallback.) Tj
 0 -18 Td
 () Tj
 0 -18 Td
@@ -41,5 +50,5 @@ xref
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-842
+933
 %%EOF

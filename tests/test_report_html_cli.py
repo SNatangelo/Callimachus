@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import sqlite3
+import unicodedata
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,7 @@ from unittest import mock
 from core.report.human import cli
 from core.report.human.cli import _parser
 from core.report.human.projection import HumanReportProjection
+from core.report.human import public_export
 from core.report.human import public_export
 from core.report.human.public_export import export_public_html
 from core.report.human.render import render_human_report
@@ -33,7 +35,7 @@ from core.report.sealing import seal_payload
 
 def _projection():
     return HumanReportProjection({
-        "schema_version": 1,
+        "schema_version": 2,
         "manuscript": {"title": "Test"},
         "overview": {}, "attention": [], "configuration": {}, "models": {},
         "claims": [], "sources": [], "pairs": [], "diagnostics": {},
@@ -49,7 +51,7 @@ _HISTORICAL_LONG_TEXT = (
 
 def _historical_projection(**overrides):
     value = {
-        "schema_version": 1,
+        "schema_version": 2,
         "execution": {"debug_mode": False, "debug_labels": []},
         "manuscript": {"title": "Historical artifact"},
         "overview": {},
@@ -197,36 +199,161 @@ class TestHumanHtmlCli(unittest.TestCase):
             )
             self.assertFalse(verify_html_report(run)["ok"])
 
-    def test_public_export_requires_completed_semantic_verify_and_valid_html_seal(self):
+    def _build_exportable_run(self, run):
         from core.infra.db.repository import RunRepository
         from tests.test_run_report import TestVerifyRunGate
 
-        def make_html(run):
-            fixture = TestVerifyRunGate()
-            fixture._build_claim_evidence_run(run, [{
-                "claim_id": "c1", "ref_id": "r1",
-                "source_text": "The sky appears blue because of Rayleigh scattering.",
-                "outcome": "supports", "pair_status": "accepted",
-                "terminal_outcome": "supports", "terminal_cause": "jury2_accepted",
-                "terminal_resolution": "jury2_accepted", "terminal_assurance": "passed",
-                "evidence": ["blue because of Rayleigh scattering"],
-                "grounded": [{"span_id": "span-1", "text": "blue because of Rayleigh scattering"}],
-            }])
-            repo = RunRepository.open(run)
-            try:
-                repo.update_run_settings({"references_only": False})
-                repo.update_run_phase("done")
-                repo.update_run_status("completed")
-            finally:
-                repo.close()
-            fixture._write_report(run, sign=True)
-            with mock.patch.object(sys, "argv", ["report-html", "--run", run]), redirect_stdout(StringIO()):
-                self.assertEqual(cli.main(), 0)
+        fixture = TestVerifyRunGate()
+        fixture._build_run(run, with_verdict=True)
+        repo = RunRepository.open(run)
+        try:
+            repo.update_run_settings({"references_only": False})
+            repo.update_run_phase("done")
+            repo.update_run_status("completed")
+        finally:
+            repo.close()
+        fixture._write_report(run, sign=True)
+        with mock.patch.object(sys, "argv", ["report-html", "--run", run]), redirect_stdout(StringIO()):
+            self.assertEqual(cli.main(), 0)
+
+    def test_public_export_leaves_out_a_summary_the_check_now_refuses(self):
+        # A summary sealed before the consistency check existed must not block
+        # publication: the public copy derives from the canonical report anyway.
+        from core.report.ai_summary import consistency
+        from core.report.ai_summary.config import write_run_summary_config
+        from core.report.ai_summary import engine, publish
+        from core.report.human.projection import build_human_report_projection
+        from core.report.io import load_run_projection
+        from core.verify.backends import transport
 
         with tempfile.TemporaryDirectory() as temporary:
             run = os.path.join(temporary, "complete")
             os.mkdir(run)
-            make_html(run)
+            self._build_exportable_run(run)
+            projection = build_human_report_projection(load_run_projection(run)).as_dict()
+            state = projection["overview"]["assessment"]["state"]
+            ref_id = projection["sources"][0]["reference"]["id"]
+            write_run_summary_config(run, {"enabled": True, "backend": "codex_cli", "model": "fixture", "language": "it"})
+            label = ("Rilevati gravi problemi nelle citazioni" if state != "red"
+                     else "Il supporto delle citazioni è accettabile")
+            response = json.dumps({"language": "it", "observations": [{
+                "text": f"{label} nel saggio LEGACY-PROBE.", "evidence": [{"kind": "source", "ref_id": ref_id}],
+            }]})
+            with mock.patch.object(engine, "_provider_secret", return_value=None), \
+                    mock.patch.object(transport, "call_registered_provider", return_value=response), \
+                    mock.patch.object(consistency, "check_summary_consistency", return_value=None):
+                publish.generate_summary(run)
+            checked = verify_html_report(run)
+            # Without a signature the page itself no longer passes its check.
+            self.assertEqual(len(checked["failures"]), 1)
+            self.assertIn("AI summary contradicts the report", checked["failures"][0])
+            self.assertIn("judgement label", checked["ai_summary_refused"])
+            output = str(Path(temporary) / "public.html")
+            export_public_html(run, output)
+            public_html = Path(output).read_text(encoding="utf-8")
+            self.assertNotIn("ai_summary", _report_data(public_html))
+            self.assertNotIn("LEGACY-PROBE", public_html)
+            self.assertIn("AI summary not included.", public_html)
+            self.assertIn("It contradicts the report.", public_html)
+            manifest = json.loads(Path(output + ".redaction.json").read_text(encoding="utf-8"))
+            self.assertIn("judgement label", manifest["ai_summary_omitted"]["refused"])
+            self.assertEqual(manifest["public_html_sha256"], hashlib.sha256(Path(output).read_bytes()).hexdigest())
+
+    def test_public_export_carries_the_summary_and_preserves_canonical_report(self):
+        from core.report.ai_summary.config import write_run_summary_config
+        from core.report.ai_summary import engine, publish
+        from core.report.human.projection import build_human_report_projection
+        from core.report.io import load_run_projection
+        from core.verify.backends import transport
+
+        with tempfile.TemporaryDirectory() as temporary:
+            run = os.path.join(temporary, "complete")
+            os.mkdir(run)
+            self._build_exportable_run(run)
+            projection = build_human_report_projection(load_run_projection(run)).as_dict()
+            ref_id = projection["sources"][0]["reference"]["id"]
+            write_run_summary_config(run, {"enabled": True, "backend": "codex_cli", "model": "fixture", "language": "it"})
+            prose = "Il manoscritto cita questa fonte una volta sola"
+            response = json.dumps({"language": "it", "observations": [{
+                "text": f"{prose}.",
+                "evidence": [{"kind": "source", "ref_id": ref_id}],
+            }]})
+            with mock.patch.object(engine, "_provider_secret", return_value=None), mock.patch.object(transport, "call_registered_provider", return_value=response):
+                summary = publish.generate_summary(run)
+            page = Path(summary["html_path"])
+            original = page.read_bytes()
+            output = str(Path(temporary) / "public.html")
+            export_public_html(run, output)
+            public_html = Path(output).read_text(encoding="utf-8")
+            data = _report_data(public_html)
+            self.assertEqual(data["ai_summary"], summary["summary"])
+            self.assertEqual(data["ai_summary_metadata"], summary["metadata"])
+            self.assertIn(prose, public_html)
+            self.assertNotIn("AI summary not included.", public_html)
+            self.assertNotIn("context_window", data["projection"]["claims"][0]["claim"])
+            for key in ("semantic_outcome", "assurance", "resolution"):
+                self.assertEqual(data["projection"]["pairs"][0]["verification"][key], projection["pairs"][0]["verification"][key])
+            manifest = json.loads(Path(output + ".redaction.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["ai_summary_included"]["summary_sha256"], summary["metadata"]["summary_sha256"])
+            self.assertEqual(manifest["original_html_sha256"], hashlib.sha256(original).hexdigest())
+            self.assertEqual(manifest["public_html_sha256"], hashlib.sha256(Path(output).read_bytes()).hexdigest())
+            self.assertEqual(page.read_bytes(), original)
+            self.assertTrue(verify_html_report(run)["ok"])
+            # A summary that copies text removed from the public copy stays out.
+            copied = str(Path(temporary) / "copied.html")
+            with mock.patch.object(public_export, "_repeats_redacted_text", return_value=True) as check:
+                export_public_html(run, copied)
+            from core.infra.db.repository import RunRepository
+            repo = RunRepository.open_readonly(run)
+            try:
+                self.assertEqual(check.call_args.args[3], repo.get_manuscript_text())
+            finally:
+                repo.close()
+            copied_html = Path(copied).read_text(encoding="utf-8")
+            self.assertNotIn("ai_summary", _report_data(copied_html))
+            self.assertNotIn(prose, copied_html)
+            self.assertIn("AI summary not included.", copied_html)
+            manifest = json.loads(Path(copied + ".redaction.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["ai_summary_omitted"]["summary_sha256"], summary["metadata"]["summary_sha256"])
+            self.assertEqual(manifest["public_html_sha256"], hashlib.sha256(Path(copied).read_bytes()).hexdigest())
+            # An independently modified derivative must never reach publication.
+            page.write_bytes(original.replace(prose.encode(), prose.upper().encode()))
+            before = Path(output).read_bytes()
+            with self.assertRaisesRegex(ValueError, "public export refused"):
+                export_public_html(run, output, overwrite=True)
+            self.assertEqual(Path(output).read_bytes(), before)
+
+    def test_a_summary_repeats_redacted_text_only_with_a_long_copied_run(self):
+        sentence = "Of the 37 patients, 14 relapsed within six months of the end of the treatment"
+        private = {"context": f"Background. {sentence}. More text.", "claim": "A cited claim."}
+        public = {"claim": "A cited claim."}
+        summary = lambda text: {"observations": [{"text": text}]}
+        repeats = public_export._repeats_redacted_text
+        self.assertTrue(repeats(summary(f"It says: {sentence.upper()}!"), private, public))
+        self.assertFalse(repeats(summary("14 relapsed within six months, the paper says"), private, public))
+        self.assertFalse(repeats(summary(sentence), private, {**public, "sentence": sentence}))
+        # The model reads the whole manuscript, more than the private report holds.
+        self.assertFalse(repeats(summary(sentence), {}, public))
+        self.assertTrue(repeats(summary(sentence), {}, public, f"Intro. {sentence}."))
+        # Split over two observations, hyphenated at a line end, decomposed accents.
+        split = {"observations": [{"text": sentence[:39]}, {"text": sentence[39:]}]}
+        self.assertTrue(repeats(split, private, public))
+        printed = sentence.replace("treatment", "treat-\nment")
+        self.assertTrue(repeats(summary(sentence), {}, public, printed))
+        accented = "La città è più vicina di quanto l'età media dei pazienti lasci già pensare"
+        self.assertTrue(repeats(summary(accented), {}, public, unicodedata.normalize("NFD", accented)))
+        # Scripts without spaces.
+        chinese = "本研究纳入了三十七名患者其中十四名在六个月内复发"
+        self.assertTrue(repeats(summary(chinese), {}, public, f"背景。{chinese}。"))
+
+    def test_public_export_requires_completed_semantic_verify_and_valid_html_seal(self):
+        from core.infra.db.repository import RunRepository
+        from tests.test_run_report import TestVerifyRunGate
+
+        with tempfile.TemporaryDirectory() as temporary:
+            run = os.path.join(temporary, "complete")
+            os.mkdir(run)
+            self._build_exportable_run(run)
             original = Path(run, "report.html").read_bytes()
             with self.assertRaisesRegex(ValueError, "outside the run directory"):
                 export_public_html(run, os.path.join(run, "report.public.html"))
@@ -316,7 +443,7 @@ class TestHumanHtmlCli(unittest.TestCase):
 
             large_run = os.path.join(temporary, "large-source")
             os.mkdir(large_run)
-            make_html(large_run)
+            self._build_exportable_run(large_run)
             source_text = "漢" * 400_000
             source_bytes = source_text.encode("utf-8")
             repo = RunRepository.open(large_run)
@@ -409,7 +536,7 @@ class TestHumanHtmlCli(unittest.TestCase):
 
             references_only = os.path.join(temporary, "references-only")
             os.mkdir(references_only)
-            make_html(references_only)
+            self._build_exportable_run(references_only)
             repo = RunRepository.open(references_only)
             try:
                 repo.update_run_settings({"references_only": True})
@@ -420,7 +547,7 @@ class TestHumanHtmlCli(unittest.TestCase):
 
             incomplete = os.path.join(temporary, "incomplete")
             os.mkdir(incomplete)
-            make_html(incomplete)
+            self._build_exportable_run(incomplete)
             repo = RunRepository.open(incomplete)
             try:
                 repo.update_run_phase("verify")
@@ -431,11 +558,92 @@ class TestHumanHtmlCli(unittest.TestCase):
 
             tampered = os.path.join(temporary, "tampered")
             os.mkdir(tampered)
-            make_html(tampered)
+            self._build_exportable_run(tampered)
             report = Path(tampered, "report.html")
             report.write_bytes(report.read_bytes().replace(b"<!doctype html>", b"<!DOCTYPE html>", 1))
             with self.assertRaisesRegex(ValueError, "body|seal|verification"):
                 export_public_html(tampered, os.path.join(temporary, "tampered.html"))
+
+    def test_current_export_refuses_a_publication_switch_and_preserves_previous_pair(self):
+        from core.report.publication import new_revision, stage_manifest, stage_pointer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            run = os.path.join(temporary, "run")
+            os.mkdir(run)
+            self._build_exportable_run(run)
+            original = Path(run, "report.html").read_bytes()
+            invalid = original.replace(b"<!doctype html>", b"<!DOCTYPE html>", 1)
+
+            def stage_revision(html):
+                publication_id, directory = new_revision(run)
+                for name in ("report.md", "report.journal.md"):
+                    Path(directory, name).write_bytes(Path(run, name).read_bytes())
+                html_path = Path(directory, "report.html")
+                html_path.write_bytes(html)
+                return stage_manifest(publication_id, directory), html_path
+
+            second, _ = stage_revision(original)
+            stage_pointer(run, second)
+            output = Path(temporary, "public.html")
+            sidecar = output.with_suffix(".html.redaction.json")
+            export_public_html(run, str(output))
+            previous_html = output.read_bytes()
+            previous_sidecar = sidecar.read_bytes()
+            self.assertEqual(
+                json.loads(previous_sidecar)["original_html_sha256"],
+                hashlib.sha256(original).hexdigest(),
+            )
+
+            read_bytes = Path.read_bytes
+
+            def read_during_publication_switch(path):
+                nonlocal switched
+                data = read_bytes(path)
+                if path == first_html and not switched:
+                    stage_pointer(run, second)
+                    switched = True
+                return data
+
+            for name, html in (("invalid selection", invalid), ("valid selection", original)):
+                with self.subTest(selection=name):
+                    first, first_html = stage_revision(html)
+                    stage_pointer(run, first)
+                    switched = False
+                    with mock.patch.object(Path, "read_bytes", read_during_publication_switch):
+                        with self.assertRaisesRegex(ValueError, "publication changed"):
+                            export_public_html(run, str(output), overwrite=True)
+
+                    self.assertTrue(switched)
+                    self.assertEqual(output.read_bytes(), previous_html)
+                    self.assertEqual(sidecar.read_bytes(), previous_sidecar)
+
+    def test_current_export_refuses_changed_files_without_a_publication_pointer(self):
+        from core.report import publication
+
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary, "run")
+            run.mkdir()
+            self._build_exportable_run(str(run))
+            self.assertIsNone(publication.current(str(run))["publication"])
+            output = Path(temporary, "public.html")
+            sidecar = output.with_suffix(".html.redaction.json")
+            export_public_html(str(run), str(output))
+            previous = (output.read_bytes(), sidecar.read_bytes())
+
+            current = publication.current
+            html = run / "report.html"
+            original = html.read_bytes()
+
+            def change_after_capture(root, *, capture_files=False):
+                selected = current(root, capture_files=capture_files)
+                if capture_files and selected["files"]["report.html"] == original:
+                    html.write_bytes(b"changed after capture")
+                return selected
+
+            with mock.patch.object(publication, "current", change_after_capture):
+                with self.assertRaisesRegex(ValueError, "publication files changed"):
+                    export_public_html(str(run), str(output), overwrite=True)
+            self.assertEqual((output.read_bytes(), sidecar.read_bytes()), previous)
 
     def test_historical_export_is_artifact_only_and_preserves_verdicts(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -529,7 +737,7 @@ class TestHumanHtmlCli(unittest.TestCase):
         with mock.patch.object(human_sealing, "RENDERER_VERSION", "future.renderer.v99"):
             unknown_renderer = _historical_sealed_html()
         unsupported_projection = _historical_sealed_html(
-            projection=_historical_projection(schema_version=2)
+            projection=_historical_projection(schema_version=1)
         )
         preview = _historical_sealed_html(preview=True)
         debug = _historical_sealed_html(projection=_historical_projection(
@@ -679,7 +887,8 @@ class TestHumanHtmlCli(unittest.TestCase):
             ), redirect_stdout(StringIO()) as stdout:
                 self.assertEqual(cli.main(), 1)
             self.assertIn(
-                f"database schema version 59 is unsupported (current: {SCHEMA_VERSION})",
+                f"database schema version 59 is unsupported (current: {SCHEMA_VERSION}): "
+                "this analysis was made by another version of Callimachus, start it again",
                 stdout.getvalue(),
             )
 

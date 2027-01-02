@@ -44,6 +44,17 @@ def _rich_result(text: str = "native extracted text"):
     )
 
 
+def test_nothing_is_saved_in_a_store_signed_by_an_integrity_authority(monkeypatch, tmp_path):
+    run_dir = _run_dir(tmp_path)
+    monkeypatch.setenv("CITATION_VERIFIER_INTEGRITY_SOCKET", "authority")
+    monkeypatch.setattr(source_pdf.parse_extract, "extract_text", lambda path, **_kwargs: _rich_result())
+
+    text, _format, _details = source_pdf.extract_text(str(_pdf(tmp_path / "first.pdf")), run_dir=run_dir)
+
+    assert text == "native extracted text"
+    assert not list(tmp_path.rglob("pdf-extractions"))
+
+
 def test_reuses_complete_result_across_renamed_identical_pdfs(monkeypatch, tmp_path):
     run_dir = _run_dir(tmp_path)
     first = _pdf(tmp_path / "incoming" / "first.pdf")

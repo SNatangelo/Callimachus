@@ -1,0 +1,278 @@
+{
+  "_comment": "Single works, journals, conferences and names registered by hand, each checked before being added.",
+  "_comment_public_copies": "Public copies of single works kept by their authors or institutions. A copy is offered only on an exact title with a compatible first author and year.",
+  "public_copies": [
+    {
+      "title": "Backpropagation applied to handwritten zip code recognition",
+      "first_author": "lecun",
+      "year": 1989,
+      "url": "http://yann.lecun.com/exdb/publis/pdf/lecun-89e.pdf",
+      "copy_kind": "author_copy"
+    },
+    {
+      "title": "Learning multiple layers of features from tiny images",
+      "first_author": "krizhevsky",
+      "year": 2009,
+      "url": "https://www.cs.toronto.edu/~kriz/learning-features-2009-TR.pdf",
+      "copy_kind": "author_institutional_report"
+    },
+    {
+      "title": "ImageNet: A large-scale hierarchical image database",
+      "first_author": "deng",
+      "year": 2009,
+      "doi": "10.1109/CVPR.2009.5206848",
+      "url": "https://www.image-net.org/static_files/papers/imagenet_cvpr09.pdf",
+      "copy_kind": "official_conference_copy",
+      "require_author_year": true
+    },
+    {
+      "title": "Journal Citation Reports Reference Guide, v3",
+      "first_author": "clarivate",
+      "year": 2025,
+      "url": "https://clarivate.com/academia-government/wp-content/uploads/sites/3/dlm_uploads/2025/12/JCR-Reference-Guide-2025-V3.pdf",
+      "content_type": "application/pdf",
+      "copy_kind": "official_institutional_guide",
+      "require_author_year": true,
+      "official": true,
+      "official_identity_fallback": true,
+      "institutional_signals": [
+        "clarivate"
+      ],
+      "_comment": "official_identity_fallback narrowly permits fetch_store's exact official-document fallback when PDF column ordering defeats the ordinary identity probe."
+    },
+    {
+      "title": "Squad: 100,000+ questions for machine comprehension of text",
+      "first_author": "rajpurkar",
+      "year": 2016,
+      "doi": "10.18653/v1/D16-1264",
+      "url": "https://aclanthology.org/D16-1264.pdf",
+      "copy_kind": "official_published_copy",
+      "require_author_year": true,
+      "official": true,
+      "institutional_signals": [
+        "aclanthology"
+      ]
+    },
+    {
+      "title": "The Geography of Principal Internships in North Carolina",
+      "first_author": "drake",
+      "year": 2024,
+      "doi": "10.1177/23328584231219994",
+      "url": "https://files.eric.ed.gov/fulltext/EJ1455224.pdf",
+      "copy_kind": "official_repository_copy",
+      "require_author_year": true,
+      "require_doi": true
+    },
+    {
+      "title": "Commentary: Measuring the success of blinding in RCTs: don't, must, can't or needn't?",
+      "first_author": "sackett",
+      "year": 2007,
+      "doi": "10.1093/ije/dym088",
+      "url": "https://oup.silverchair-cdn.com/article-minimal/656558",
+      "kind": "landing",
+      "content_type": "text/html",
+      "copy_kind": "public_publisher_body",
+      "require_author_year": true,
+      "require_doi": true
+    },
+    {
+      "title": "Spinal manipulation, medication, or home exercise with advice for acute and subacute neck pain: a randomized trial",
+      "first_author": "bronfort",
+      "year": 2012,
+      "doi": "10.7326/0003-4819-156-1-201201030-00002",
+      "url": "https://www.manuellterapi.net/intern/images/stories/spinal_manipulation_medication_exercise_jan2012.pdf",
+      "copy_kind": "professional_public_mirror",
+      "require_author_year": true,
+      "require_doi": true
+    },
+    {
+      "title": "Community Ecology Package",
+      "first_author": "oksanen",
+      "year": 2018,
+      "url": "https://cran.r-project.org/src/contrib/Archive/vegan/vegan_2.5-3.tar.gz",
+      "kind": "cran_archive",
+      "content_type": "application/gzip",
+      "copy_kind": "official_versioned_source_archive",
+      "require_author_year": true,
+      "require_raw_markers": [
+        "vegan",
+        "2.5-3"
+      ],
+      "require_raw_version": "2.5-3"
+    },
+    {
+      "title": "World Investment Report 2020: International Production Beyond the Pandemic",
+      "first_author": "unctad",
+      "year": 2020,
+      "url": "https://unctad.org/system/files/official-document/wir2020_en.pdf",
+      "copy_kind": "official_institutional_report",
+      "require_author_year": true,
+      "official": true
+    }
+  ],
+  "_comment_openai_reports": "Early OpenAI reports, with the address of the official document.",
+  "openai_reports": [
+    {
+      "title": "Improving Language Understanding with Unsupervised Learning",
+      "year": 2018,
+      "first_author": "radford",
+      "url": "https://cdn.openai.com/research-covers/language-unsupervised/language_understanding_paper.pdf",
+      "landing_page_url": "https://openai.com/index/language-unsupervised/",
+      "expected_document_title": "Improving Language Understanding by Generative Pre-Training",
+      "official_document_relation": "official_landing_page_links_exact_document",
+      "_comment": "The landing page uses the citation title but links directly to a PDF whose report-cover title differs. This is an explicit catalogue fact, not an inference from the common official host."
+    },
+    {
+      "title": "Language Models are Unsupervised Multitask Learners",
+      "year": 2019,
+      "first_author": "radford",
+      "url": "https://cdn.openai.com/better-language-models/language-models.pdf"
+    }
+  ],
+  "_comment_aaai_old_papers": "AAAI papers of the old site, which cannot be searched; 'title' is written in lowercase, without punctuation.",
+  "aaai_old_papers": [
+    {
+      "title": "the winograd schema challenge",
+      "paper_id": "2502",
+      "pdf": "https://cdn.aaai.org/ocs/2502/2502-10882-1-PB.pdf",
+      "landing": "https://www.aaai.org/ocs/index.php/SSS/SSS11/paper/view/2502",
+      "authors": [
+        "Hector J. Levesque",
+        "Ernest Davis",
+        "Leora Morgenstern"
+      ],
+      "year": 2011
+    }
+  ],
+  "_comment_idsia_moved_files": "Files of the old IDSIA site and their names on its mirror.",
+  "idsia_moved_files": [
+    {"file": "ch7.ps.gz", "copy": "gradientflow.pdf"},
+    {"file": "fki-207-95.ps.gz", "copy": "lstm.pdf"},
+    {"file": "fki-207-95r.ps.gz", "copy": "lstm.pdf"},
+    {"file": "fki-207-95rev.ps.gz", "copy": "lstm.pdf"},
+    {"file": "lstm.ps.gz", "copy": "lstm.pdf"}
+  ],
+  "_comment_pmlr_conferences": "Conferences printed in the Proceedings of Machine Learning Research.",
+  "pmlr_conferences": [
+    {"conference": "icml", "names": ["international conference on machine learning", "icml"]},
+    {
+      "conference": "aistats",
+      "names": [
+        "international conference on artificial intelligence and statistics",
+        "aistats"
+      ]
+    },
+    {"conference": "colt", "names": ["conference on learning theory", "colt"]},
+    {"conference": "uai", "names": ["conference on uncertainty in artificial intelligence", "uai"]},
+    {"conference": "acml", "names": ["asian conference on machine learning", "acml"]},
+    {"conference": "alt", "names": ["algorithmic learning theory", "alt"]},
+    {"conference": "corl", "names": ["conference on robot learning", "corl"]},
+    {"conference": "l4dc", "names": ["learning for dynamics and control", "l4dc"]}
+  ],
+  "_comment_cvf_conferences": "Conferences of the Computer Vision Foundation. A blank before a short name keeps it from matching inside a word.",
+  "cvf_conferences": [
+    {
+      "name": "CVPR",
+      "doi_prefixes": [
+        "10.1109/cvpr."
+      ],
+      "markers": [
+        "conference on computer vision and pattern recognition",
+        " cvpr"
+      ]
+    },
+    {
+      "name": "ICCV",
+      "doi_prefixes": [
+        "10.1109/iccv."
+      ],
+      "markers": [
+        "international conference on computer vision",
+        " iccv"
+      ]
+    },
+    {
+      "name": "WACV",
+      "doi_prefixes": [
+        "10.1109/wacv."
+      ],
+      "markers": [
+        "winter conference on applications of computer vision",
+        " wacv"
+      ]
+    }
+  ],
+  "_comment_springerlink_journals": "SpringerLink journals whose issues are read. Adding one requires its title, the accepted short names and the registered ISSNs to be reviewed together.",
+  "springerlink_journals": [
+    {
+      "title": "Intensive Care Medicine",
+      "journal_id": "134",
+      "aliases": [
+        "Intensive Care Medicine",
+        "Intensive Care Med",
+        "Intensiv Care Med"
+      ],
+      "issns": [
+        "0342-4642",
+        "1432-1238"
+      ]
+    },
+    {
+      "title": "Journal of Clinical Monitoring and Computing",
+      "journal_id": "10877",
+      "aliases": [
+        "Journal of Clinical Monitoring and Computing",
+        "J Clin Monit Comput"
+      ],
+      "issns": [
+        "1387-1307",
+        "1573-2614"
+      ]
+    }
+  ],
+  "_comment_given_name_short_forms": "The short forms and other spellings of a given name. Only forms of the same name: 'Sasha' is left out on purpose, since it may be Alexander or not.",
+  "given_name_short_forms": [
+    {"name": "william", "short_forms": ["bill", "will", "billy"]},
+    {"name": "robert", "short_forms": ["bob", "rob", "bobby"]},
+    {"name": "richard", "short_forms": ["dick", "rick"]},
+    {"name": "james", "short_forms": ["jim", "jimmy"]},
+    {"name": "thomas", "short_forms": ["tom"]},
+    {"name": "michael", "short_forms": ["mike"]},
+    {"name": "edward", "short_forms": ["ed", "ted"]},
+    {"name": "charles", "short_forms": ["chuck", "charlie"]},
+    {"name": "joseph", "short_forms": ["joe"]},
+    {"name": "daniel", "short_forms": ["dan"]},
+    {"name": "david", "short_forms": ["dave"]},
+    {"name": "steven", "short_forms": ["steve"]},
+    {"name": "stephen", "short_forms": ["steve"]},
+    {"name": "anthony", "short_forms": ["tony"]},
+    {"name": "andrew", "short_forms": ["andy"]},
+    {"name": "benjamin", "short_forms": ["ben"]},
+    {"name": "christopher", "short_forms": ["chris"]},
+    {"name": "matthew", "short_forms": ["matt"]},
+    {"name": "nicholas", "short_forms": ["nick"]},
+    {"name": "samuel", "short_forms": ["sam"]},
+    {"name": "timothy", "short_forms": ["tim"]},
+    {"name": "kenneth", "short_forms": ["ken"]},
+    {"name": "ronald", "short_forms": ["ron"]},
+    {"name": "donald", "short_forms": ["don"]},
+    {"name": "gregory", "short_forms": ["greg"]},
+    {"name": "peter", "short_forms": ["pete"]},
+    {"name": "lawrence", "short_forms": ["larry"]},
+    {"name": "elizabeth", "short_forms": ["liz", "beth"]},
+    {"name": "katherine", "short_forms": ["kate"]},
+    {"name": "catherine", "short_forms": ["kate"]},
+    {"name": "margaret", "short_forms": ["peggy"]},
+    {"name": "jennifer", "short_forms": ["jenny"]},
+    {"name": "susan", "short_forms": ["sue"]},
+    {"name": "patricia", "short_forms": ["pat"]},
+    {"name": "patrick", "short_forms": ["pat"]},
+    {"name": "alexander", "short_forms": ["alex"]},
+    {"name": "jonathan", "short_forms": ["jon"]},
+    {"name": "frederick", "short_forms": ["fred"]},
+    {"name": "albert", "short_forms": ["al"]},
+    {"name": "john", "short_forms": ["jon"]},
+    {"name": "vladimir", "short_forms": ["vlad"]},
+    {"name": "volodymyr", "short_forms": ["vlad"]}
+  ]
+}

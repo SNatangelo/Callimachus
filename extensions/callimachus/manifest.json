@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Callimachus Citation Capture",
+  "version": "1.1.0",
+  "description": "Capture and review sources for Callimachus.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqECuQ81FhbjeDciMCezOLHZyRDknr4iDKCIFtT4PNcNSrC+UxjUsZoPDYFjQR9CC4VukZ82pP/xDrYtt3DMqJ1eoavB8b4R3hHGi6sAXT3RPWbPBzYG1DLJEdTVj5Ekc4VUesoCPZWTVk2mO6kcPCiTFhugoHfw0gjEzDAWGWNnMrxDzF2UsDX6hEbylNNFtBnFDfFuDOgCpPTtEx2lcxYVdUKU/IZwfUnrlQ/RP0sWD6XQBJ9uXwPtGFnR/8dpu4XI8QEQDrqhPAEEULcp/G+AneFULBI4/m/2v1MI+j7jykL1Mhjc4bWw2nQGOPcJmbUB+76VPaOLkGz3gqxC4xwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "downloads",
+    "nativeMessaging",
+    "sidePanel",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "icons": {
+    "512": "assets/app-icon.png"
+  },
+  "action": {
+    "default_title": "Open Callimachus capture",
+    "default_icon": {
+      "512": "assets/app-icon.png"
+    }
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

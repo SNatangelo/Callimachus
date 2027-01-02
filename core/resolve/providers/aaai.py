@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from ..word_lists import record_list
 
 NAME = "aaai"
 RESOLVE_NAME = "aaai_search"
@@ -15,13 +16,9 @@ CANONICAL_COMPANION = True
 MANIFEST = {"canonical_hosts": ["cdn.aaai.org"]}
 
 _LEGACY = {
-    "the winograd schema challenge": {
-        "paper_id": "2502",
-        "pdf": "https://cdn.aaai.org/ocs/2502/2502-10882-1-PB.pdf",
-        "landing": "https://www.aaai.org/ocs/index.php/SSS/SSS11/paper/view/2502",
-        "authors": ["Hector J. Levesque", "Ernest Davis", "Leora Morgenstern"],
-        "year": 2011,
-    }
+    record["title"]: {**record, "authors": list(record["authors"])}
+    for record in record_list(
+        "curated_records", "aaai_old_papers", ("title", "paper_id", "pdf", "landing", "authors", "year"))
 }
 
 

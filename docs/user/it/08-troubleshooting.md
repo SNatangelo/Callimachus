@@ -8,11 +8,11 @@ Una nuova analisi senza un LLM selezionato si ferma dopo la risoluzione della bi
 
 Per un provider remoto, verifica che account, chiave, endpoint e autorizzazioni siano ancora validi, salva le modifiche e usa **Controlla**. Il servizio del provider potrebbe non essere disponibile o richiedere un accesso non incluso nel tuo account.
 
-Per un modello locale, avvia il relativo provider e seleziona **Rileva**. Se Callimachus indica che non hai eseguito l’accesso, l’app non offre un controllo di accesso per quel provider. Completa l’accesso nel client supportato dal provider, poi seleziona di nuovo **Rileva**. Un provider rilevato ma non supportato per le giurie non può essere selezionato in Callimachus.
+Usa la [configurazione guidata delle CLI](03-settings.md#configurazione-guidata-degli-account-cli-nativi) per ChatGPT/Codex, Claude Code o Gemini/Antigravity. Seleziona il provider, attendi il controllo automatico e usa **Installa CLI**, **Accedi alla CLI** o **Configura CLI** quando proposti. Se il percorso di accesso supportato non è disponibile o richiede un terminale, completa l’accesso nel client ufficiale del provider e ripeti il controllo. Per gli altri provider locali, avvia il client o servizio necessario e usa il relativo comando di controllo/rilevamento. Un provider rilevato ma non supportato per le giurie non può essere selezionato in Callimachus.
 
 ## Credenziali mancanti dopo un aggiornamento o vault non disponibile
 
-L’app compilata 2.0 ignora i vecchi `.env` e non ne migra le credenziali.
+L’app compilata ignora i vecchi `.env` e non ne migra le credenziali.
 Reinserisci le chiavi necessarie nel selettore delle giurie o in Impostazioni e
 controlla il provider. Se il vault è bloccato o non disponibile, ripristina
 l’accesso a Gestione credenziali di Windows, Portachiavi di macOS o Secret Service
@@ -25,7 +25,13 @@ salvate: rimuovilo prima di modificare quel valore nell’app. Vedi
 
 Se è aperta la revisione Parse, abbina solo gli elementi che riesci a identificare e lascia gli altri irrisolti o ambigui. Usa **Riprendi analisi** per salvare le decisioni e continuare. **Rivedi più tardi** chiude la finestra e lascia l’analisi in pausa, così puoi tornarci da Analisi o Cronologia.
 
-Se è aperto Fetch guidato, controlla il riferimento selezionato e l’identità della fonte prima di confermare. Se ne hai una copia lecita, fornisci il file esatto. Se un PDF richiede OCR, usa **Esegui OCR**; saltarlo rende il testo integrale non disponibile per la verifica. **Procedi / salta Fetch e OCR** registra i recuperi saltati e le identità irrisolte, senza inventare materiale bibliografico.
+Se è aperto Fetch assistito, controlla il riferimento selezionato e l’identità della fonte prima di confermare. Se ne hai una copia lecita, fornisci il file esatto. Se un PDF richiede OCR, usa **Esegui OCR**; saltarlo rende il testo integrale non disponibile per la verifica. **Procedi / salta Fetch e OCR** registra i recuperi saltati e le identità irrisolte, senza inventare materiale bibliografico.
+
+## Un altro programma elabora l’analisi, o è terminato senza chiuderla
+
+Se un’altra finestra di Callimachus o un terminale sta elaborando l’analisi, **Riprendi** indica quale programma è e chiede se chiuderlo e continuare qui.
+
+Se il programma è già terminato senza chiudere l’analisi (un arresto anomalo, o una chiusura da Gestione attività), **Riprendi** la continua subito. Se l’app non può confermare che il programma è terminato, per esempio perché era su un altro computer, l’analisi resta riservata per due minuti al massimo: poi usa di nuovo **Riprendi**. I risultati salvati restano.
 
 ## Il report è incompleto o l’esito è incerto
 

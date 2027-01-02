@@ -32,7 +32,6 @@ from core.report.io import (  # noqa: F401
     _repo_open,
     _repo_setting,
     _sha256_file,
-    _verification_projection_sha256,
 )
 from core.report.render import (  # noqa: F401
     DEBUG_REPORT_BANNER,
@@ -56,15 +55,15 @@ from core.report.rollup import (  # noqa: F401
     terminal_pair_counts,
 )
 from core.report.sealing import (  # noqa: F401
-    _parse_entry_meta,
-    iter_report_entries,
+    journal_append_text,
     journal_entry,
+    journal_hmac_failure,
     journal_path,
-    journal_separator,
-    latest_report_entry,
-    latest_snapshot_text,
+    parse_report_journal,
     provenance,
     provenance_fields,
+    report_run_id,
+    seal_line,
     seal_payload,
-    strip_seal,
+    split_sealed_report,
 )

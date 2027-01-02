@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import http.client
 import ipaddress
 import socket
@@ -50,6 +52,9 @@ _METADATA_HOSTS = frozenset(
     }
 )
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+_configured_origin: ContextVar[str | None] = ContextVar(
+    "configured_service_origin", default=None
+)
 
 
 def _deny(message: str) -> None:
@@ -136,13 +141,14 @@ def _address_class(
     address: ipaddress.IPv4Address | ipaddress.IPv6Address,
     *,
     via_proxy: bool,
+    configured: bool = False,
 ) -> str:
     """Classify one numeric route as public, consent-gated, or forbidden."""
 
     if isinstance(address, ipaddress.IPv6Address):
         mapped = address.ipv4_mapped
         if mapped is not None:
-            return _address_class(mapped, via_proxy=via_proxy)
+            return _address_class(mapped, via_proxy=via_proxy, configured=configured)
         # Only the well-known NAT64 prefix retains its existing public-v4
         # exception. Embedded private/reserved destinations remain forbidden.
         if address in _NAT64_WELL_KNOWN:
@@ -160,7 +166,8 @@ def _address_class(
     if address.is_loopback:
         # An explicitly selected loopback proxy is a local transport endpoint,
         # not the requested resource. It still requires the user's approval.
-        return "consent" if via_proxy else "deny"
+        # A service address the user configured is that approval.
+        return "consent" if via_proxy or configured else "deny"
     if (
         address.is_link_local
         or address.is_multicast
@@ -181,7 +188,9 @@ def _address_class(
     return "deny"
 
 
-def _resolve_addresses(host: str, port: int, *, via_proxy: bool = False):
+def _resolve_addresses(
+    host: str, port: int, *, via_proxy: bool = False, configured: bool = False
+):
     try:
         answers = socket.getaddrinfo(
             host,
@@ -213,6 +222,14 @@ def _resolve_addresses(host: str, port: int, *, via_proxy: bool = False):
         if not isinstance(sockaddr, tuple) or len(sockaddr) != expected_sockaddr_size:
             _deny("DNS returned an invalid socket address")
         numeric_host = sockaddr[0]
+        if (
+            configured
+            and family == socket.AF_INET6
+            and str(numeric_host).lower().startswith("fe80:")
+        ):
+            # A machine on the local network also answers with its link-local
+            # address: never used, but no reason to refuse the others.
+            continue
         if not isinstance(numeric_host, str) or "%" in numeric_host:
             _deny("DNS returned a scoped or non-numeric address")
         try:
@@ -233,7 +250,9 @@ def _resolve_addresses(host: str, port: int, *, via_proxy: bool = False):
                 or sockaddr[3] != 0
             ):
                 _deny("DNS returned a scoped or non-canonical IPv6 address")
-        address_class = _address_class(address, via_proxy=via_proxy)
+        address_class = _address_class(
+            address, via_proxy=via_proxy, configured=configured
+        )
         if address_class == "deny":
             _deny("DNS resolved to a forbidden or unsupported address")
         if address_class == "consent":
@@ -249,6 +268,8 @@ def _resolve_addresses(host: str, port: int, *, via_proxy: bool = False):
                 (family, socktype or socket.SOCK_STREAM, proto, numeric_sockaddr)
             )
         numeric_addresses.add(address.compressed.lower())
+    if not validated:
+        _deny("DNS returned only link-local addresses")
     return validated, sorted(numeric_addresses), needs_consent
 
 
@@ -323,6 +344,55 @@ def _origin_for_scope(origin_url: str | None, connection_host: str, port: int) -
     return f"{parsed.scheme.lower()}://{host}:{origin_port}"
 
 
+def _localhost_name(host: str) -> bool:
+    return host in ("localhost", "localhost.localdomain") or host.endswith(
+        (".localhost", ".localhost.localdomain")
+    )
+
+
+def _local_by_form(host: str) -> bool:
+    """Whether the host itself says local, whatever DNS answers for it."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return (
+            "." not in host
+            or _localhost_name(host)
+            or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
+        )
+
+
+@contextmanager
+def configured_service_origin(base_url: str):
+    """Accept the local address of one service the user configured, for this call only.
+
+    Only that exact scheme, host and port may be a loopback or local-network address.
+    Every other local address is refused without a question: a redirect from the
+    service must not lead anywhere else on the user's network.
+    A public name gets no exception: DNS, not the user, chooses where it leads, so
+    loopback stays refused and a local-network address is asked about as usual.
+    """
+    origin = _origin_for_scope(base_url, "", 0)
+    # The normalised host: IDNA turns other full stops into dots, as DNS does.
+    local = _local_by_form(urllib.parse.urlsplit(origin).hostname)
+    token = _configured_origin.set(origin if local else None)
+    try:
+        yield
+    finally:
+        _configured_origin.reset(token)
+
+
+def _is_configured_origin(url: str | None, *, via_proxy: bool) -> bool:
+    configured = _configured_origin.get()
+    return (
+        configured is not None
+        and url is not None
+        and not via_proxy
+        and _origin_for_scope(url, "", 0) == configured
+    )
+
+
 def _connect_route(
     host: str,
     port: int,
@@ -332,10 +402,13 @@ def _connect_route(
     timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
     source_address=None,
 ):
+    configured = _is_configured_origin(origin_url, via_proxy=via_proxy)
     answers, numeric_addresses, needs_consent = _resolve_addresses(
-        host, port, via_proxy=via_proxy
+        host, port, via_proxy=via_proxy, configured=configured
     )
-    if needs_consent:
+    if needs_consent and not configured:
+        if _configured_origin.get() is not None and not via_proxy:
+            _deny("a configured service led to another local address")
         scope = {
             "origin": _origin_for_scope(origin_url, host, port),
             "connection_host": host,
@@ -352,16 +425,13 @@ def _connect_route(
     )
 
 
-def _validate_origin_resource(parsed) -> None:
+def _validate_origin_resource(parsed, *, configured: bool = False) -> None:
     host = parsed.hostname
     if not host:
         _deny("the URL must include a host")
     normalized = host.rstrip(".").casefold()
     if (
-        normalized == "localhost"
-        or normalized.endswith(".localhost")
-        or normalized == "localhost.localdomain"
-        or normalized.endswith(".localhost.localdomain")
+        (_localhost_name(normalized) and not configured)
         or normalized in _METADATA_HOSTS
         or normalized.endswith(".metadata.google.internal")
     ):
@@ -370,7 +440,7 @@ def _validate_origin_resource(parsed) -> None:
         address = ipaddress.ip_address(host)
     except ValueError:
         return
-    if _address_class(address, via_proxy=False) == "deny":
+    if _address_class(address, via_proxy=False, configured=configured) == "deny":
         _deny("the requested resource is a forbidden destination")
 
 
@@ -438,8 +508,11 @@ class PublicOnlyURLHandler(urllib.request.BaseHandler):
 class PublicOnlyHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
         parsed = _parse_http_url(req.full_url)
-        _validate_origin_resource(parsed)
         via_proxy = _request_uses_proxy(req, parsed)
+        _validate_origin_resource(
+            parsed,
+            configured=_is_configured_origin(req.full_url, via_proxy=via_proxy),
+        )
 
         def connection_factory(host, **kwargs):
             return _http_connection(
@@ -455,8 +528,11 @@ class PublicOnlyHTTPHandler(urllib.request.HTTPHandler):
 class PublicOnlyHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
         parsed = _parse_http_url(req.full_url)
-        _validate_origin_resource(parsed)
         via_proxy = _request_uses_proxy(req, parsed)
+        _validate_origin_resource(
+            parsed,
+            configured=_is_configured_origin(req.full_url, via_proxy=via_proxy),
+        )
 
         def connection_factory(host, **kwargs):
             return _https_connection(

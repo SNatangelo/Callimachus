@@ -11,6 +11,7 @@ transient network issues, and configuration errors.
 from __future__ import annotations
 
 import json
+import re
 
 
 class BackendError(RuntimeError):
@@ -102,6 +103,38 @@ class ConfigError(BackendError):
         super().__init__(message, backend=backend, retryable=False)
 
 
+class RequestRefusedError(BackendError):
+    """HTTP 400: the provider refuses this very request; repeating it is useless."""
+
+    def __init__(
+        self, message: str = "Request refused by the provider", *, backend: str = ""
+    ) -> None:
+        super().__init__(message, backend=backend, retryable=False)
+
+
+class ContextWindowExceededError(BackendError):
+    """The prompt exceeds the model's context window; raised before sending.
+
+    Deliberately not a :class:`ConfigError`: that maps to ``lane_unavailable``
+    and would disable the lane for the whole run, although only this prompt
+    is too large. The jury transport records it as ``context_window_exceeded``,
+    an ordinary technical attempt (a retry may reach a lane with a larger
+    window).
+    """
+
+    def __init__(
+        self,
+        message: str = "Prompt exceeds the model's context window",
+        *,
+        backend: str = "",
+        required_tokens: int = 0,
+        window_tokens: int = 0,
+    ) -> None:
+        super().__init__(message, backend=backend, retryable=False)
+        self.required_tokens = required_tokens
+        self.window_tokens = window_tokens
+
+
 # ---------------------------------------------------------------------------
 # Subprocess/CLI backends (claude_cli, codex_cli, gemini_cli, host) don't get a
 # structured error like an HTTP status code — just an exit code and stderr text.
@@ -114,8 +147,20 @@ class ConfigError(BackendError):
 _CLI_AUTH_HINTS = (
     "not logged in", "please log in", "please run", "login required",
     "unauthorized", "authentication", "api key", "permission denied",
-    "invalid api key", "401", "403",
+    "invalid api key",
 )
+
+# Rate-limit wording in CLI stderr/stdout text (e.g. "last status: 429 Too
+# Many Requests"); the numeric status is matched separately as a whole number.
+_CLI_RATE_LIMIT_HINTS = (
+    "too many requests", "rate limit", "rate-limit", "rate_limit", "ratelimit",
+)
+
+
+def _has_status(low: str, code: int) -> bool:
+    """True when ``code`` appears as a whole token, never inside a longer
+    number or identifier (``req_8401ab`` is not a 401)."""
+    return re.search(rf"(?<!\w){code}(?!\w)", low) is not None
 
 
 # Known keys carrying an integer status / a human-readable message in the
@@ -169,6 +214,7 @@ def cli_failure_error(
     (permanently disable the backend); everything else is treated as a
     retryable transient error, mirroring how HTTP 5xx is handled.
     """
+    stdout_error_message = ""
     if stdout:
         try:
             obj = json.loads(stdout)
@@ -190,14 +236,26 @@ def cli_failure_error(
             classified = _classify_stdout_status(status, msg, backend)
             if classified is not None:
                 return classified
+            # Keep bounded provider diagnostics when a CLI explicitly marks
+            # its JSON result as an error, without treating ordinary output as
+            # failure text. Prefer stderr below whenever it has content.
+            if obj.get("is_error") is True and msg:
+                stdout_error_message = msg[:300]
 
     snippet = (stderr or "")[:300]
+    if not snippet.strip():
+        snippet = stdout_error_message
     msg = f"`{backend}` CLI failed (rc={returncode}): {snippet}"
     low = (stderr or "").lower()
-    ambiguous_forbidden = "403" in low or "permission denied" in low
-    definitive_auth = any(
-        hint in low
-        for hint in ("invalid api key", "unauthorized", "401", "not logged in")
+    if (
+        _has_status(low, 429) or any(h in low for h in _CLI_RATE_LIMIT_HINTS)
+        or _has_status((stdout or "").lower(), 429)
+        or any(h in (stdout or "").lower() for h in _CLI_RATE_LIMIT_HINTS)
+    ):
+        return RateLimitError(msg, backend=backend, retry_after=None)
+    ambiguous_forbidden = _has_status(low, 403) or "permission denied" in low
+    definitive_auth = _has_status(low, 401) or any(
+        hint in low for hint in ("invalid api key", "unauthorized", "not logged in")
     )
     if (
         ambiguous_forbidden
@@ -205,7 +263,10 @@ def cli_failure_error(
         and _single_physical_attempt_active()
     ):
         return LaneError(msg, backend=backend)
-    if any(hint in low for hint in _CLI_AUTH_HINTS):
+    if (
+        _has_status(low, 401) or _has_status(low, 403)
+        or any(hint in low for hint in _CLI_AUTH_HINTS)
+    ):
         return AuthError(msg, backend=backend)
     return TransientError(msg, backend=backend)
 

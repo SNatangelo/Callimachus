@@ -10,127 +10,85 @@
 
 <p align="center">
   <a href="https://callimachus.science/">Website</a> ·
-  <a href="#native-desktop-releases">Downloads</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#desktop-workspace">Desktop</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#the-report">The report</a> ·
   <a href="examples/report/index.html">Example report</a> ·
-  <a href="#what-it-checks">What it checks</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#desktop-workspace">Desktop app</a> ·
   <a href="docs/README.md">Documentation</a>
 </p>
 
 <p align="center"><strong><a href="https://apps.microsoft.com/detail/9pf67kq4543z">Get Callimachus for Windows from Microsoft Store</a></strong></p>
-<p align="center"><sub>Install and receive updates through Microsoft Store. Linux, macOS and standalone Windows packages are available from <a href="https://github.com/SNatangelo/Callimachus/releases/latest">GitHub Releases</a>.</sub></p>
+<p align="center"><sub>Linux, macOS and standalone Windows packages are on <a href="https://github.com/SNatangelo/Callimachus/releases/latest">GitHub Releases</a>.</sub></p>
 
 A reference can be real and still fail to support the sentence that cites it.
 
-**Callimachus checks a manuscript against its cited sources.** It identifies references, retrieves available text, and assesses whether that text supports the claims. Callimachus 2 brings manuscript review, source retrieval, model selection and reports into one desktop workspace, with the same tools available through the CLI.
+**Callimachus is a free, open-source app that checks the citations of a manuscript.** You give it a paper, a thesis or a review. It finds the works you cite, reads the text it can obtain, and tells you whether each one says what you wrote. The result is a report where a finding that a source supports or contradicts a claim links to the exact passage.
 
-**Manuscript formats:** Word (`.docx`), LaTeX, PDF, Markdown, plain text, and HTML.
-
-## Desktop workspace
-
-Drop a manuscript onto **Analysis**, choose the models for your juries, and start a check. Follow progress, search and filter sources, and open a source to inspect its findings. Light and dark themes, adjustable text size, resizable panels and compact navigation let you keep the material you are reviewing in view.
+It runs on your computer, on Windows, macOS and Linux. It reads Word (`.docx`), LaTeX, PDF, Markdown, plain text and HTML.
 
 <a href="assets/readme/desktop-analysis-light.png">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-analysis-dark.png">
-    <img src="assets/readme/desktop-analysis-light.png" alt="Callimachus 2 new-analysis screen with manuscript selection and Jury controls." width="1280">
+    <img src="assets/readme/desktop-analysis-light.png" alt="Callimachus 3 Analysis page with a synthetic manuscript loaded, several models chosen for each jury and one for the AI summary." width="1280">
   </picture>
 </a>
 
-*Actual application screens with synthetic demonstration data; they illustrate the interface, not verification results. [Light theme](assets/readme/desktop-analysis-light.png) · [Dark theme](assets/readme/desktop-analysis-dark.png). See [published packages](#native-desktop-releases) for available release versions.*
-
-### Review sources and continue work
-
-Source details separate **technical retrieval problems** from **Jury assessments**. Read the explanation and quoted passages, check the available evidence scope, and inspect recorded attempts without treating a missing result as a verdict.
-
-When a run needs input, review citation mappings, supply a document through **Guided Fetch**, or resolve a source-identity question in the app. Eligible scans can be queued for OCR. A paused run retains its progress; **History** lets you resume it, reopen its report, or create a new verification run while keeping the earlier record.
-
-<a href="assets/readme/desktop-verification-light.png">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-verification-dark.png">
-    <img src="assets/readme/desktop-verification-light.png" alt="Callimachus 2 source details with separate technical and jury information and recorded evidence; synthetic demonstration data." width="1280">
-  </picture>
-</a>
-
-*[Light theme](assets/readme/desktop-verification-light.png) · [Dark theme](assets/readme/desktop-verification-dark.png). [Reviews and sources](docs/user/en/04-reviews-and-sources.md) · [Results and History](docs/user/en/05-results-and-history.md).*
-
-<details>
-<summary><strong>Guided Fetch and citation review, in both themes</strong></summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-fetch-dark.png">
-  <img src="assets/readme/desktop-fetch-light.png" alt="Guided Fetch integrated into the desktop, with a source awaiting full text and browser or file actions; synthetic demonstration data." width="1280">
-</picture>
-
-*Guided Fetch — [Light theme](assets/readme/desktop-fetch-light.png) · [Dark theme](assets/readme/desktop-fetch-dark.png).*
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-review-dark.png">
-  <img src="assets/readme/desktop-review-light.png" alt="Citation review comparing a manuscript sentence with possible references before recording a decision; synthetic demonstration data." width="1280">
-</picture>
-
-*Citation review — [Light theme](assets/readme/desktop-review-light.png) · [Dark theme](assets/readme/desktop-review-dark.png).*
-
-</details>
-
-### Build a reusable source library
-
-Import papers from files or a folder, review their identity, and save approved items to **Library**. Import follows the enabled document readers, including PDF, Word, LaTeX, Markdown, plain text and HTML. You can correct metadata or look it up by identifier before saving; the original document bytes are preserved alongside reusable text.
-
-Search and filter the library across stored entries, then export a portable ZIP or import a previous library backup. Library archives include originals, reusable texts and metadata; **they are not encrypted**. Removing reusable cache entries leaves existing runs and their recorded evidence intact.
-
-<a href="assets/readme/desktop-library-light.png">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-library-dark.png">
-    <img src="assets/readme/desktop-library-light.png" alt="Callimachus 2 Library with source search, document import and library archive controls; synthetic demonstration data." width="1280">
-  </picture>
-</a>
-
-*[Light theme](assets/readme/desktop-library-light.png) · [Dark theme](assets/readme/desktop-library-dark.png). [Library and cache](docs/user/en/06-library-and-cache.md).*
-
-### Choose models and keep settings under your control
-
-Configure a provider, use **Check**, then explicitly assign models to **Jury 1** and **Jury 2** for claim verification. Their selections are independent and remain selected across app sessions. Discovering additional models does not select them for you. You can also choose a references-only check without model-based claim verification.
-
-Use supported API providers, compatible endpoints, or separately installed native CLI clients such as Codex CLI and Claude Code. Local Ollama uses its running loopback service without an API key. FreeToken also needs a separately installed, running service and an explicit model; it is currently unavailable in the macOS Jury chooser. CLI clients use their own login and must meet the supported version and isolation requirements. See [Configuration](docs/reference/03-configuration.md#registered-backends) for backend details and limitations.
-
-Compiled desktop apps save credentials in Windows Credential Manager, macOS Keychain or Linux Secret Service. **Settings** keeps service configuration, appearance and report-integrity controls together. Settings export/import is separate from Library backup and offers password encryption; an unencrypted settings export can contain secrets. Source launches retain dotenv storage. See [Settings](docs/user/en/03-settings.md) and [Keys and credentials](docs/reference/10-keys-and-credentials.md).
-
-<details>
-<summary><strong>Model chooser and Settings, in both themes</strong></summary>
-
-<a href="assets/readme/desktop-jury-light.png">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-jury-dark.png">
-    <img src="assets/readme/desktop-jury-light.png" alt="Callimachus 2 Jury model chooser with provider navigation and explicit model selection; synthetic demonstration data." width="1280">
-  </picture>
-</a>
-
-*Model chooser — [Light theme](assets/readme/desktop-jury-light.png) · [Dark theme](assets/readme/desktop-jury-dark.png).*
-
-<a href="assets/readme/desktop-settings-light.png">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-settings-dark.png">
-    <img src="assets/readme/desktop-settings-light.png" alt="Callimachus 2 Settings with category navigation and editable preferences; synthetic demonstration data." width="1280">
-  </picture>
-</a>
-
-*Settings — [Light theme](assets/readme/desktop-settings-light.png) · [Dark theme](assets/readme/desktop-settings-dark.png).*
-
-</details>
-
-The desktop's **Console** also runs CLI tools and retains output for inspection or export. You can use the graphical workflow or the [command-line interface](docs/reference/02-cli-reference.md) with the same pipeline and durable run records.
+*The Analysis page. All app screens here are real captures with synthetic data.*
 
 ## What it checks
 
-| Question | What Callimachus checks |
-|---|---|
-| **Is this the right source?** | Whether the reference can be identified and whether retrieved text belongs to the cited work. |
-| **Does it support the claim?** | The relationship between the cited claim and the available source text, including partial support, contradictions, and uncertainty. |
-| **Are there bibliography issues?** | Common plain-text deviations from the selected style, kept separate from source identity and claim support. |
+Take this invented sentence and its two references:
 
-A formatting error does not make a source irrelevant. A valid DOI does not make a claim supported. These findings stay separate. Bibliography checks are heuristic, not a complete check against a style manual or of in-text citation formatting.
+> Method Blue halves processing time and costs [1, 2].
+
+| Question | What Callimachus might find |
+|---|---|
+| **Does the cited work exist, and is it the one you meant?** | Reference 1 matches a real record. Reference 2 has the right title but names a different first author: *error in a field*. |
+| **Does the source support the sentence?** | Source 1 reports that time fell from 20 to 10 units and says nothing about costs: *partial support*, with that passage quoted. |
+| **Is the bibliography consistent?** | Reference 2 departs from the citation style of the others: a formatting note. |
+
+These answers stay separate. A formatting slip does not make a source irrelevant, and a valid DOI does not make a claim supported. Style checks are heuristic; they do not replace a style manual.
+
+## How it works
+
+```text
+parse → resolve → fetch → verify → report
+```
+
+| Step | What happens | Who does it |
+|---|---|---|
+| **1. Parse** | Reads the manuscript and links each cited sentence to its references. | Code |
+| **2. Resolve** | Looks up each reference in scholarly registries, compares its fields with the record, and checks for retractions. | Code |
+| **3. Fetch** | Gets the text of the source from open repositories, publishers or your own files, then checks that it is the right document. | Code, and you when a source needs help |
+| **4. Verify** | Asks a language model narrow questions about the claim and the source text. | Language models, checked by code |
+| **5. Report** | Writes the findings, the passages and the history of every decision. | Code |
+
+If a citation is ambiguous or a source is missing, the run can pause and ask you. It keeps its progress.
+
+### How a verdict is reached
+
+The model is never asked to grade a citation in one go. **Jury 1** answers short questions, one at a time. Does a passage support the claim? Does the claim go further than the source? Is all of it covered? Code combines the answers into the verdict.
+
+The model points to passages by number, and code copies the words from the stored source. A quotation in the report is therefore the text of the source, not the model's memory of it.
+
+**Jury 2** is optional. It is a second model that checks whether the chosen passages concern the claim, without seeing the first verdict. You choose how strictly a refusal counts.
+
+When a sentence cites several sources and each supports only a part, they can also be read together. This one step uses Claude Haiku through Claude Code. Without Claude Code it is skipped, and the report says so.
+
+**The model assesses the evidence; the driver controls the record.** Code decides which sources are admitted, checks every passage and writes the report.
+
+| Verdict | Meaning |
+|---|---|
+| **Supports** | The source backs the whole claim. |
+| **Partial** | It backs part of the claim. The report names what is missing. If the claim says more than the source does, the finding is named **Overclaim**. |
+| **Contradicts** | It shows the opposite under the same conditions. |
+| **Related** | Same or neighbouring subject, without support for the claim. |
+| **Off topic** | A different subject. |
+| **Not decidable** | The available text does not allow a decision. |
+
+A source that could not be read is shown as such and never counts as support. An abstract is labelled as an abstract. The [pipeline guide](docs/reference/04-pipeline.md) and the [verification contract](docs/reference/06-verification-and-evidence.md) give the full rules.
 
 ## The report
 
@@ -140,22 +98,22 @@ Use **Export** from Analysis or History to create a redacted public copy of an e
 
 <p align="center">
   <a href="assets/readme/report-overview.png">
-    <img src="assets/readme/report-overview.png" alt="Callimachus report overview for Attention Is All You Need, showing citation-support findings, source identities and items needing review." width="1440">
+    <img src="assets/readme/report-overview.png" alt="Callimachus report overview for Attention Is All You Need, with a green overall result, the counts of supported and partly supported citations, and the state of the references." width="1440">
   </a>
 </p>
-<p align="center"><sub>An actual test run on <em>Attention Is All You Need</em>: 44 cited claims, 40 bibliography entries, 58 claim–source associations.</sub></p>
+<p align="center"><sub>An actual test run on <em>Attention Is All You Need</em>: 54 cited claims, 40 bibliography entries, 68 claim–source associations.</sub></p>
 
 **[Explore the self-contained example report](examples/report/index.html)** without installing Callimachus. Download that file and open it in your browser to inspect the bundled version offline. On GitHub, use the file page's download button.
 
-The bundled example is a public derivative of a test report. It retains the claim and verdict excerpts, omits nonessential source text and prompt payloads, and records the transformation in a [redaction manifest](examples/report/index.html.redaction.json). Its Dropout citation year is corrected in the public copy, with the changed fields listed in that manifest. It demonstrates the interface, not measured accuracy or independently attested audit readiness. See the [example notes](examples/report/README.md).
+The bundled example is a public derivative of a test report. It retains the claim and verdict excerpts, omits nonessential source text and prompt payloads, and records the transformation in a [redaction manifest](examples/report/index.html.redaction.json). It demonstrates the interface, not measured accuracy or independently attested audit readiness. See the [example notes](examples/report/README.md).
 
 ### From a claim to its evidence
 
-An expanded assessment shows the claim and source, the verdict, what was supported, what was not, and the source passage used. In the example below, the run returned **partial support** rather than a blanket pass or fail.
+An expanded assessment shows the claim and source, the verdict, what was supported, what was not, and the source passage used. In the example below, the source supports part of the claim. The rest goes further than the source does, so the report marks it as an **overclaim**, a form of partial support.
 
 <p align="center">
   <a href="assets/readme/report-detail.png">
-    <img src="assets/readme/report-detail.png" alt="Expanded partial-support assessment: the cited claim, Britz et al. 2017, the supported and unsupported content, the explanation, and the source excerpt." width="680">
+    <img src="assets/readme/report-detail.png" alt="Assessment of a claim about recurrent sequence-to-sequence models and its source, Grammar as a foreign language: the overclaim verdict, what the source supports, what it does not establish, and the two passages used." width="680">
   </a>
 </p>
 
@@ -172,7 +130,7 @@ Open a source to compare **what was searched**, **what the resolver found**, and
 
 <p align="center">
   <a href="assets/readme/report-source.png">
-    <img src="assets/readme/report-source.png" alt="Britz et al. 2017: parsed search input, resolver result and acquired full text, with source-identity corroboration." width="680">
+    <img src="assets/readme/report-source.png" alt="Source panel for Recurrent neural network grammars, Dyer et al. 2016: matching authors, title, venue and year, then each search step up to the identifier that confirmed the source." width="680">
   </a>
 </p>
 
@@ -195,14 +153,135 @@ Each run retains the underlying record alongside the browser report.
 
 </details>
 
-## Quick start
+## Benchmarks
 
-The commands below run from source and use dotenv. Compiled desktop 2.0 uses
-`settings.conf` for non-secret settings and the native OS vault for saved
-credentials, with bundled `settings.defaults`; old `.env` files are not migrated.
-See [Desktop packages](docs/user/en/09-desktop-packages.md#settings-and-credentials-in-20).
+Finding the source and judging the claim are tested separately, on public collections of citations.
 
-You need **Python 3.9+**, network access to retrieve sources, and **one configured LLM backend** for claim-support assessment. You can run Callimachus directly; an external agent is not required.
+| Step | Benchmark | Question | Main result |
+|---|---|---|---|
+| Finding the source | [HALLMARK](https://callimachus.science/benchmark/source-lookup/) | Are false citations told apart from correct ones? | 1 of 800 correct citations was flagged, and 807 of 1,144 false ones were caught. |
+| Finding the source | [ChatGPT references](https://callimachus.science/benchmark/chatgpt-references/) | Are references invented by ChatGPT caught? | None of the 195 invented works was accepted. They were flagged or left as "not verified". |
+| Finding the source | [References of real papers](https://callimachus.science/benchmark/real-papers/) | What happens with the bibliographies of three real papers? | None of the 71 good references was flagged, and none of the 33 problematic ones was accepted. |
+| Judging the claim | [SciCiteVal](https://callimachus.science/benchmark/passage-support/) | Does a passage support the sentence that cites it? | 95% to 98% of the serious alarms were right, depending on the AI model. |
+| Judging the claim | [SciFact](https://callimachus.science/benchmark/abstract-support/) | Does an abstract support or contradict a biomedical claim? | 98% to 100% of the confirmations were right. Serious alarms on supported claims fell by 43% to 70% compared with the same AI models alone. |
+| Judging the claim | [Citation-Integrity](https://callimachus.science/benchmark/citation-support/) | Does a whole article support the sentence that cites it? | Overall score 0.54 to 0.62 out of 1. The three published systems, which use older models, score 0.38 to 0.52. |
+
+The [benchmark pages](https://callimachus.science/benchmark/) give the methods, the mistakes and the results of other systems.
+
+## Desktop workspace
+
+### Follow a check and read the findings
+
+Drop a manuscript onto **Analysis**, choose the models, and start. Select a source to see its details: retrieval problems are kept apart from the assessment of the juries. **History** keeps earlier runs. You can resume one, reopen its report, or check the claims again in a new run without changing the old one.
+
+<a href="assets/readme/desktop-verification-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-verification-dark.png">
+    <img src="assets/readme/desktop-verification-light.png" alt="Source details in Callimachus 3: a claim, its partial-support verdict, the quoted passage and the jury information; synthetic data." width="1280">
+  </picture>
+</a>
+
+*A partial support with its passage. See [Results and History](docs/user/en/05-results-and-history.md).*
+
+### Step in when a source needs you
+
+**Guided Fetch** (titled *Assisted retrieval* in the app) lists the sources that still need a text or an identity decision. Open one in the browser, attach a file you have, or save a page or PDF with the Chrome extension. When a citation marker could belong to more than one reference, the review page shows the sentence beside the candidates.
+
+<a href="assets/readme/desktop-fetch-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-fetch-dark.png">
+    <img src="assets/readme/desktop-fetch-light.png" alt="Guided Fetch in Callimachus 3 with one source selected and the actions to supply its text; synthetic data." width="1280">
+  </picture>
+</a>
+
+*Guided Fetch. See [Reviews and sources](docs/user/en/04-reviews-and-sources.md).*
+
+<details>
+<summary><strong>The citation review page</strong></summary>
+
+<a href="assets/readme/desktop-review-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-review-dark.png">
+    <img src="assets/readme/desktop-review-light.png" alt="Review page in Callimachus 3 showing the original text and the decision to record; synthetic data." width="1280">
+  </picture>
+</a>
+
+*A decision is recorded in the run and stays visible in the report.*
+
+</details>
+
+### Choose the models
+
+Choose one or more models for **Jury 1** and, if you want, for **Jury 2**. With several, each question goes to one of them; if a model reaches its usage limit, the others continue. The **AI summary** is optional too: one model writes an overview of up to 250 words and leaves the recorded findings unchanged.
+
+Models can be hosted (Anthropic, OpenAI, Gemini, Mistral, OpenRouter and compatible services), local through Ollama or FreeToken, or reached with the account you already use in Claude Code, Codex CLI or Antigravity CLI. The app can install, update and sign in to those three CLI clients.
+
+Without a model, Callimachus still checks the bibliography: it stops after Resolve and produces a references-only report.
+
+<a href="assets/readme/desktop-jury-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-jury-dark.png">
+    <img src="assets/readme/desktop-jury-light.png" alt="Model chooser in Callimachus 3 with three models selected for Jury 1, two for Jury 2 and one for the AI summary; synthetic data." width="1280">
+  </picture>
+</a>
+
+*The model chooser. See [Settings and models](docs/user/en/03-settings.md) and [supported backends](docs/reference/03-configuration.md#registered-backends).*
+
+Four modes set which text counts as evidence:
+
+| Mode | What it reads |
+|---|---|
+| **Standard** | Full text when available, otherwise the abstract, labelled as such. |
+| **Maximus** | Full text only. Without it, the citation stays unverified. |
+| **Abstract** | Title and abstract only. |
+| **Standard web** | Like Standard, with a web search for full texts not found elsewhere. It needs a Tavily or Mojeek key. |
+
+### Keep your sources
+
+Save papers to the **Library** and later runs can reuse them. Import files or a folder, confirm what each document is, and export a ZIP to back it up or move it. The ZIP contains your documents and **is not encrypted**.
+
+<a href="assets/readme/desktop-library-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-library-dark.png">
+    <img src="assets/readme/desktop-library-light.png" alt="Library in Callimachus 3 with a list of saved sources, the text held for each one and the import button; synthetic data." width="1280">
+  </picture>
+</a>
+
+*The Library. See [Library and cache](docs/user/en/06-library-and-cache.md).*
+
+<details>
+<summary><strong>Settings and credentials</strong></summary>
+
+Packaged apps keep saved credentials in Windows Credential Manager, macOS Keychain or Linux Secret Service. A settings export can be protected with a password; without one, it can contain secrets in clear text. When run from source, Callimachus uses a `.env` file. See [Settings](docs/user/en/03-settings.md) and [Keys and credentials](docs/reference/10-keys-and-credentials.md).
+
+<a href="assets/readme/desktop-settings-light.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/desktop-settings-dark.png">
+    <img src="assets/readme/desktop-settings-light.png" alt="Settings in Callimachus 3 with category navigation; synthetic data." width="1280">
+  </picture>
+</a>
+
+*Settings.*
+
+</details>
+
+## Install
+
+| System | Minimum version | Where to get it |
+|---|---|---|
+| **Windows** | Windows 10 1809 | [Microsoft Store](https://apps.microsoft.com/detail/9pf67kq4543z), or the installer or ZIP on [GitHub Releases](https://github.com/SNatangelo/Callimachus/releases/latest) |
+| **macOS** | macOS 14.4 | [GitHub Releases](https://github.com/SNatangelo/Callimachus/releases/latest) |
+| **Linux** | Ubuntu 22.04 or equivalent | [GitHub Releases](https://github.com/SNatangelo/Callimachus/releases/latest) |
+
+Python is included. The Store updates its own version; GitHub packages are updated separately and may be released at a different time. Google Chrome is needed only for the capture extension used in Guided Fetch.
+
+Then open the app, add your manuscript and choose a model. The [first-run guide](docs/user/en/01-quickstart.md) covers each screen, and [Desktop packages](docs/user/en/09-desktop-packages.md) explains runtimes, file locations and how to verify a download.
+
+## Run from source
+
+The app and the command line share the same pipeline and run records.
+
+You need **Python 3.10+**, network access to retrieve sources, and **one configured LLM backend** for claim-support assessment. You can run Callimachus directly; an external agent is not required.
 
 ### 1. Install
 
@@ -285,36 +364,6 @@ To launch the desktop from the same source environment, install its dependencies
 On macOS or Linux, use `python run.py app` after installing the same GUI
 requirements with `python -m pip`.
 
-### Native desktop releases
-
-For Windows, [install Callimachus from Microsoft Store](https://apps.microsoft.com/detail/9pf67kq4543z) to receive updates through the Store. Automatic updates follow your Microsoft Store settings; you can also check for updates in the Store. GitHub packages are updated separately and may be released at a different time.
-
-Check the [public Callimachus Releases page](https://github.com/SNatangelo/Callimachus/releases/latest) for the versions and platform packages currently published.
-For a Windows installer release, run `Callimachus-Setup.exe`;
-it checks for the Microsoft Visual C++ runtime and offers to install or update
-it from Microsoft if missing or too old. Alternatively, extract the entire
-Windows ZIP and run `Callimachus.exe` if that runtime is already installed.
-On macOS and Linux, extract the whole archive and start `Callimachus.app` or
-`Callimachus`.
-Python and the application's Python libraries are included. Google Chrome
-remains an external requirement for Guided Fetch's browser capture. Each
-archive includes the Callimachus license, actual
-third-party notices, and a SHA-256 file; the matching source is published with
-the release. See [Desktop packages](docs/user/en/09-desktop-packages.md) for
-configuration locations, platform caveats, and release verification.
-
-The desktop uses the same pipeline and durable run database as the command-line
-workflow. It opens Guided Fetch in the same application if Fetch pauses for
-operator input. Select a configured LLM model before starting a full run;
-without one, the application runs only Parse and Resolve and produces a
-references-only report.
-Select **Finish without manual review** to waive pending manual Fetch work and
-keep sources needing an identity decision unverified. It also disables
-interactive browser challenges for that run; automatic checks still run. The
-final HTML report opens automatically and remains available from the
-Analysis screen. **Resume latest** is disabled when the latest run is complete;
-use the explicit History action to start a new verification run from it.
-
 <details>
 <summary><strong>When a run needs a source or an operator decision</strong></summary>
 
@@ -335,20 +384,6 @@ python run.py --run runs/<id> --resume
 
 The [complete quick start](docs/reference/01-quickstart.md) covers the first run in more detail.
 
-## How it works
-
-```text
-Your manuscript → Citation mapping → Source retrieval → Claim assessment → Report
-```
-
-Underneath, the Python driver runs five stages: `parse → resolve → fetch → verify → report`.
-
-**The model assesses the evidence; the driver controls the record.** LLMs propose bounded judgments and evidence passages. Deterministic code controls source admission, quote grounding, phase transitions, persistence, and report generation. A model response cannot directly write an accepted result into the final report.
-
-Unresolved references, unavailable text, rejected evidence, and uncertain judgments remain recorded. A completed run means its required records and checks are complete—not that every citation passed.
-
-See the [pipeline guide](docs/reference/04-pipeline.md) and [verification contract](docs/reference/06-verification-and-evidence.md) for the technical details.
-
 ### Running with an agent
 
 Callimachus also works through an LLM harness such as Codex or Claude Code. The harness follows the [skill contract](SKILL.md) and [procedure](PLAYBOOK.md), while the same Python driver controls the run.
@@ -362,13 +397,15 @@ Standalone runs are fully functional but recorded as `standalone_unattested`, no
 
 ## Practical limits
 
-**Source access varies.** Retrieval depends on available text, provider access, and credentials. You can supply a source copy through the documented task workflow. Callimachus does not bypass paywalls or access controls.
+**A finished run is not a certificate.** It means the workflow completed. Quoted passages come from the stored source, but a model can still misread them. Check important or contested claims yourself.
 
-**Extraction and assessment have limits.** PDF/OCR extraction is best effort; ambiguous citation markers may need input. Table-only citations are excluded from semantic verification by default. Grounded quotations do not guarantee a correct semantic judgment.
+**Source access varies.** Callimachus does not bypass paywalls or access controls. It uses open copies, services you have configured, and files you provide.
 
-**Local execution does not mean offline processing.** Source retrieval and remote model backends make external requests. The configured backend determines where model requests go.
+**Extraction has limits.** PDF and OCR extraction is best effort. Citations that appear only in tables are excluded from claim checking by default.
 
-The [capabilities and limits guide](docs/reference/08-capabilities-and-limits.md) documents supported formats, providers, evidence scopes, and operational boundaries.
+**Running locally does not mean offline.** Looking up references and downloading sources contacts online services. A hosted model receives claims and source passages through the provider you chose. With a local model the two juries stay on your computer; the combined reading of several sources still uses Claude Haiku when Claude Code is available. See [Privacy and AI](docs/legal/en/privacy.md).
+
+The [capabilities and limits guide](docs/reference/08-capabilities-and-limits.md) lists formats, providers and evidence scopes.
 
 ## Documentation
 

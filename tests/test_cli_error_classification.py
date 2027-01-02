@@ -170,16 +170,6 @@ class TestCliErrorClassificationJsonStdout(unittest.TestCase):
         exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
         self.assertIn(custom_msg, str(exc))
 
-    def test_alternate_status_key_api_error_status(self):
-        """Status can be in 'api_error_status' key."""
-        stdout = json.dumps({
-            "is_error": True,
-            "api_error_status": 429,
-            "result": "Rate limited"
-        })
-        exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
-        self.assertIsInstance(exc, errors.RateLimitError)
-
     def test_alternate_status_key_status(self):
         """Status can be in 'status' key (fallback key)."""
         stdout = json.dumps({
@@ -240,6 +230,61 @@ class TestCliErrorClassificationJsonStdout(unittest.TestCase):
 
 class TestCliErrorClassificationNonJsonStdout(unittest.TestCase):
     """Test classification when stdout is not JSON or doesn't have recognized status."""
+
+    def test_error_json_without_status_preserves_result_message(self):
+        message = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
+        stdout = json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": True,
+            "result": message,
+        })
+
+        exc = errors.cli_failure_error("claude_cli", 1, "", stdout=stdout)
+
+        self.assertIsInstance(exc, errors.TransientError)
+        self.assertTrue(exc.retryable)
+        self.assertEqual(exc.backend, "claude_cli")
+        self.assertIn(message, str(exc))
+
+    def test_error_json_without_status_bounds_result_message(self):
+        message = "x" * 500
+        stdout = json.dumps({"is_error": True, "result": message})
+
+        exc = errors.cli_failure_error("claude_cli", 1, "", stdout=stdout)
+
+        self.assertIn("x" * 300, str(exc))
+        self.assertNotIn("x" * 301, str(exc))
+
+    def test_stdout_message_is_not_promoted_without_explicit_error_flag(self):
+        success_json = json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": "untrusted successful response prose",
+        })
+        malformed_stdout = "untrusted malformed stdout prose"
+
+        for stdout, untrusted_text in (
+            (success_json, "untrusted successful response prose"),
+            (malformed_stdout, malformed_stdout),
+        ):
+            with self.subTest(stdout=stdout[:20]):
+                exc = errors.cli_failure_error("claude_cli", 1, "", stdout=stdout)
+                self.assertIsInstance(exc, errors.TransientError)
+                self.assertNotIn(untrusted_text, str(exc))
+
+    def test_nonblank_stderr_has_priority_over_error_json_result(self):
+        stderr = "Claude CLI runtime failure"
+        stdout = json.dumps({
+            "is_error": True,
+            "result": "API Error: hidden stdout detail",
+        })
+
+        exc = errors.cli_failure_error("claude_cli", 1, stderr, stdout=stdout)
+
+        self.assertIn(stderr, str(exc))
+        self.assertNotIn("hidden stdout detail", str(exc))
 
     def test_non_json_stdout_with_auth_hint_in_stderr(self):
         """Non-JSON stdout + stderr with 'unauthorized' → AuthError via stderr heuristic."""
@@ -478,40 +523,6 @@ class TestBackendErrorAttributes(unittest.TestCase):
 class TestCliErrorClassificationIntegration(unittest.TestCase):
     """Integration tests matching realistic API error scenarios."""
 
-    def test_claude_api_rate_limit_scenario(self):
-        """Realistic scenario: claude CLI returns 429 in JSON stdout."""
-        stdout = json.dumps({
-            "is_error": True,
-            "api_error_status": 429,
-            "result": "Rate limit exceeded. Please retry after 60 seconds."
-        })
-        exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
-        self.assertIsInstance(exc, errors.RateLimitError)
-        self.assertTrue(exc.retryable)
-        self.assertIn("Rate limit exceeded", str(exc))
-
-    def test_claude_api_auth_failure_scenario(self):
-        """Realistic scenario: claude CLI returns 401 in JSON stdout."""
-        stdout = json.dumps({
-            "is_error": True,
-            "api_error_status": 401,
-            "result": "Invalid API key"
-        })
-        exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
-        self.assertIsInstance(exc, errors.AuthError)
-        self.assertFalse(exc.retryable)
-
-    def test_claude_api_server_error_scenario(self):
-        """Realistic scenario: claude CLI returns 500 in JSON stdout."""
-        stdout = json.dumps({
-            "is_error": True,
-            "api_error_status": 500,
-            "result": "Internal server error"
-        })
-        exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
-        self.assertIsInstance(exc, errors.TransientError)
-        self.assertTrue(exc.retryable)
-
     def test_cli_without_json_support_stderr_based_fallback(self):
         """A stderr-only CLI failure is still classified deterministically."""
         stderr = "Error: not logged in"
@@ -525,6 +536,44 @@ class TestCliErrorClassificationIntegration(unittest.TestCase):
         exc = errors.cli_failure_error("claude", 1, stderr)
         self.assertIsInstance(exc, errors.TransientError)
         self.assertTrue(exc.retryable)
+
+
+class TestCliTextRateLimitAndStatusTokens(unittest.TestCase):
+    """Text-form rate limits and whole-number status matching."""
+
+    def test_text_rate_limit_is_rate_limit_error(self):
+        for stderr in (
+            "last status: 429 Too Many Requests",
+            "stream error: 429 Too Many Requests; request id req_8401ab",
+            "You have hit your rate limit",
+        ):
+            with self.subTest(stderr=stderr):
+                exc = errors.cli_failure_error("codex", 1, stderr)
+                self.assertIsInstance(exc, errors.RateLimitError)
+                self.assertTrue(exc.retryable)
+
+    def test_text_rate_limit_on_stdout_is_rate_limit_error(self):
+        exc = errors.cli_failure_error("claude", 1, "", stdout="429 Too Many Requests")
+        self.assertIsInstance(exc, errors.RateLimitError)
+
+    def test_json_429_is_still_rate_limit_error(self):
+        stdout = json.dumps({"api_error_status": 429, "result": "Rate limited"})
+        exc = errors.cli_failure_error("claude", 1, "", stdout=stdout)
+        self.assertIsInstance(exc, errors.RateLimitError)
+
+    def test_real_401_and_403_remain_auth_errors(self):
+        for stderr in ("HTTP 401 Unauthorized", "error: status 401", "403 Forbidden"):
+            with self.subTest(stderr=stderr):
+                exc = errors.cli_failure_error("codex", 1, stderr)
+                self.assertIsInstance(exc, errors.AuthError)
+
+    def test_ids_containing_status_digits_are_not_statuses(self):
+        for stderr in ("connection reset (request req_8401ab)", "trace id 14290 failed",
+                       "req_8429ab dropped", "request id abc4031"):
+            with self.subTest(stderr=stderr):
+                exc = errors.cli_failure_error("codex", 1, stderr)
+                self.assertIsInstance(exc, errors.TransientError)
+
 
 
 if __name__ == "__main__":

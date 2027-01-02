@@ -1,0 +1,121 @@
+{
+  "_comment": "Words in the names of journals, meetings, publishers and institutions.",
+  "_comment_publisher_filler": "Words of a publisher's name that do not identify it.",
+  "publisher_filler": [
+    "press", "publishing", "publishers", "publisher", "publications", "books", "book", "co", "company",
+    "inc", "ltd", "limited", "llc", "corp", "corporation", "the", "and", "sons"
+  ],
+  "_comment_not_a_venue": "Words left at the end of an entry that name no journal.",
+  "not_a_venue": [
+    "in", "doi", "url", "arxiv", "preprint", "abs", "corr", "pmid", "pmcid", "isbn", "issn", "available",
+    "at", "from", "accessed", "retrieved", "on", "online", "last", "access", "vol", "volume", "no",
+    "issue", "pp", "pages", "and", "et", "al", "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun",
+    "jul", "aug", "sep", "sept", "oct", "nov", "dec"
+  ],
+  "_comment_small_words_in_journal_names": "Not counted when a shortened journal name is compared.",
+  "small_words_in_journal_names": [
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"
+  ],
+  "_comment_series_words": "They name a series of meetings, not a journal.",
+  "series_words": ["conference", "congress", "proceedings", "symposium", "workshop"],
+  "_comment_small_words_in_occupied_journals": "The same, for the article found at the cited volume and pages.",
+  "small_words_in_occupied_journals": [
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"
+  ],
+  "_comment_meeting_words": "A venue holding one of these is a meeting.",
+  "meeting_words": ["proceeding", "conference", "workshop", "symposium", "meeting"],
+  "_comment_small_words_in_registered_venues": "They add nothing to the venue registered with a DOI.",
+  "small_words_in_registered_venues": ["the", "a", "an", "on", "of", "in", "for", "and", "proceedings", "proc"],
+  "_comment_words_before_a_meeting": "'In Proceedings of the', before the name of a meeting.",
+  "words_before_a_meeting": ["in", "proc", "proceedings", "of", "the"],
+  "_comment_archives_and_series": "Archives and book series: they are no meeting.",
+  "archives_and_series": [
+    "arxiv", "corr", "biorxiv", "medrxiv", "openreview", "findings", "pmlr", "lncs", "lnai", "ceur",
+    "springerreference"
+  ],
+  "_comment_archive_and_series_names": "The same, by their whole name.",
+  "archive_and_series_names": [
+    "extended abstract", "extended abstracts", "proceedings of machine learning research",
+    "lecture notes in computer science", "lecture notes in artificial intelligence", "acl anthology"
+  ],
+  "_comment_common_words_in_case_names": "Too common in the names of court cases to tell two apart.",
+  "common_words_in_case_names": [
+    "the", "of", "and", "for", "inc", "llc", "llp", "ltd", "co", "corp", "corporation", "company", "et",
+    "al", "state", "states", "united", "city", "county", "town", "dept", "department", "board",
+    "commission", "commissioner", "secretary", "director", "administrator", "attorney", "general",
+    "america", "american", "national", "federal", "government", "district", "county's", "office",
+    "agency", "association", "committee", "council", "authority", "service", "services"
+  ],
+  "_comment_small_words_in_institution_names": "Not counted in the name of an institution.",
+  "small_words_in_institution_names": [
+    "of", "and", "the", "for", "on", "in", "to", "a", "an", "de", "del", "della", "di", "la", "le",
+    "les", "des", "du", "el", "und", "der", "die", "das"
+  ],
+  "_comment_elided_words_in_journal_names": "Before an apostrophe: 'Annales d'oncologie'.",
+  "elided_words_in_journal_names": ["d", "l", "dell", "nell", "sull"],
+  "_comment_foreign_small_words_in_journal_names": "Left out of an abbreviated journal name, like the English ones: 'Rev Esp Cardiol'.",
+  "foreign_small_words_in_journal_names": [
+    "af", "av", "da", "das", "de", "degli", "dei", "del", "della", "den", "der", "des", "det", "di",
+    "die", "do", "dos", "du", "et", "för", "for", "für", "het", "il", "la", "las", "le", "les", "los",
+    "och", "og", "på", "um", "und", "van", "von", "voor", "zum", "zur"
+  ],
+  "_comment_meeting_words_in_found_works": "A venue holding one of these is a meeting, when a found work is compared.",
+  "meeting_words_in_found_works": ["conference", "congress", "proceedings", "symposium", "workshop"],
+  "_comment_venue_kind_words": "With the small and the series words: they tell the kind of a venue, not which one.",
+  "venue_kind_words": ["journal", "journals", "transaction", "transactions", "international", "annual"],
+  "_comment_words_before_an_issue": "The number after one of these is not a volume.",
+  "words_before_an_issue": [
+    "no", "nos", "nr", "n", "number", "issue", "iss", "pt", "part", "suppl", "supplement", "spec"
+  ],
+  "_comment_words_shared_by_journal_names": "They do not tell whether two journal names, one of them abbreviated, are the same.",
+  "words_shared_by_journal_names": ["journal", "journals", "j", "the", "of", "and", "amp", "in", "for", "on", "a", "an"],
+  "_comment_small_words_in_journal_initials": "Not counted when a journal is written by its initials.",
+  "small_words_in_journal_initials": ["and", "in", "of", "the"],
+  "_comment_container_words": "What follows one of these is a venue.",
+  "container_words": [
+    "in", "proc", "proceedings", "conference", "symposium", "workshop", "meeting", "journal", "j",
+    "trans", "transactions", "annals"
+  ],
+  "_comment_access_words": "'Accessed 3 May 2020', in several languages: the date of a visit.",
+  "access_words": [
+    "accessed", "retrieved", "cited", "consultato", "consultata", "visitato", "ultimo accesso",
+    "consulté", "abgerufen", "consultado"
+  ],
+  "_comment_un_bodies": "The first part of a United Nations document symbol, 'A/HRC/47/25'.",
+  "un_bodies": [
+    "A", "E", "S", "ST", "DP", "TD", "CCPR", "CEDAW", "CRC", "CAT", "CERD", "CMW", "CRPD", "HRI", "FCCC",
+    "UNEP"
+  ],
+  "_comment_emnlp_names": "Other names of EMNLP in short ACL citations.",
+  "emnlp_names": ["empirical methods in natural language processing"],
+  "_comment_names_of_one_journal": "Whole names of one journal each that differ by more than an abbreviation: the registered title, the NLM form, a well-known short or earlier form that keeps the volume numbering. Compared as whole names only, so a series or another edition stays a different journal. Never list a sister title, or a successor with volumes of its own.",
+  "names_of_one_journal": [
+    {"names": ["Tumori", "Tumori Journal"]},
+    {"names": ["Angew Chem Int Ed Engl", "Angew Chem Int Ed", "Angewandte Chemie International Edition", "Angewandte Chemie International Edition in English", "Angewandte Chemie (International ed. in English)"]},
+    {"names": ["Q J Med", "QJM", "QJM: An International Journal of Medicine", "QJM: monthly journal of the Association of Physicians", "Quarterly Journal of Medicine"]},
+    {"names": ["Clin Orthop", "Clin Orthop Relat Res", "Clinical Orthopaedics", "Clinical Orthopaedics and Related Research", "Clinical Orthopedics and Related Research"]},
+    {"names": ["Br J Obstet Gynaecol", "British Journal of Obstetrics and Gynaecology", "BJOG", "BJOG: An International Journal of Obstetrics and Gynaecology"]},
+    {"names": ["Br J Urol", "British Journal of Urology", "BJU Int", "BJU International"]},
+    {"names": ["Br Heart J", "British Heart Journal", "Heart"]},
+    {"names": ["AJNR", "AJNR Am J Neuroradiol", "AJNR American Journal of Neuroradiology", "Am J Neuroradiol", "American Journal of Neuroradiology"]},
+    {"names": ["AJR Am J Roentgenol", "AJR American Journal of Roentgenology", "Am J Roentgenol", "American Journal of Roentgenology"]},
+    {"names": ["Dtsch Med Wochenschr", "Deutsche Medizinische Wochenschrift", "DMW - Deutsche Medizinische Wochenschrift"]},
+    {"names": ["Rofo", "RöFo - Fortschritte auf dem Gebiet der Röntgenstrahlen und der bildgebenden Verfahren"]},
+    {"names": ["Surg Endosc", "Surgical Endoscopy", "Surgical Endoscopy and Other Interventional Techniques"]}
+  ],
+  "_comment_labels_of_an_online_date": "Before the day a work went online: 'Epub 2014 Feb 3'. With their date they say nothing of a title.",
+  "labels_of_an_online_date": [
+    "epub ahead of print", "epub", "available online", "published online ahead of print", "published online",
+    "online ahead of print", "online"
+  ],
+  "_comment_online_notes_without_a_date": "The same said without a date.",
+  "online_notes_without_a_date": ["published online ahead of print", "epub ahead of print", "online ahead of print"],
+  "_comment_words_before_a_study_group": "Between the authors and the group that ran the study.",
+  "words_before_a_study_group": ["on behalf of the", "on behalf of", "for the", "the"],
+  "_comment_last_words_of_a_study_group": "The words that end the name of a group of authors: 'NEOGLU Study Group'.",
+  "last_words_of_a_study_group": [
+    "study group", "trial group", "working group", "collaborative group", "investigators", "consortium",
+    "collaboration"
+  ]
+}

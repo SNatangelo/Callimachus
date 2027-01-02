@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 
 try:
@@ -46,6 +47,25 @@ DEFAULT_FETCH_HOST_MIN_INTERVAL = 0.0
 
 def _shared_host_limiter():
     return _host_limiter.get_shared_limiter()
+
+
+def answered_429_cooldown(requested_url, response) -> tuple[str, float]:
+    """The host an HTTP 429 cooled, and the limiter's deadline for it.
+
+    The transport cools the host that answered, which after a redirect is not
+    the requested one; ``response["url"]`` is the address that answered.
+    """
+    for url in (response.get("url"), requested_url):
+        host = _host_limiter.host_for_url(url)
+        until = _shared_host_limiter().cooldown_until(host) if host else 0.0
+        if (
+            not isinstance(until, bool)
+            and isinstance(until, (int, float))
+            and math.isfinite(until)
+            and until > 0
+        ):
+            return host, until
+    raise RuntimeError("HTTP 429 did not produce a finite host cooldown")
 
 
 def _trusted_host_config() -> dict[str, object]:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 import pytest
 
@@ -35,7 +35,7 @@ DOI_COMMENTARY_TARGET = "10.1016/j.cell.2020.02.052"
 def _epmc_record(
     title: str,
     doi: str,
-    year: str,
+    year: int | str | None,
     *,
     pmcid: str | None = None,
     open_access: str = "N",
@@ -54,7 +54,11 @@ def _epmc_record(
 
 def _epmc_search(monkeypatch, title: str, year: int, records: list[dict], *, doi=None):
     resolve_stub = SimpleNamespace(
-        _rw=SimpleNamespace(is_retracted=lambda _doi: False),
+        _rw=SimpleNamespace(
+            is_retracted=lambda _doi: False,
+            is_retraction_notice=lambda _doi: False,
+            is_reinstated=lambda _doi: False,
+        ),
         _normalize_doi_value=lambda value: str(value or "").strip().casefold(),
         _title_match_score=service._title_match_score,
         _title_key=service._title_key,
@@ -181,6 +185,28 @@ def test_europepmc_exact_title_precedes_a_richer_related_title(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("record_year", "richer_first"),
+    [(2019, True), (2019, False), (None, True)],
+    ids=["conflict-first", "conflict-last", "missing-year-eligible"],
+)
+def test_europepmc_title_lookup_excludes_a_richer_conflicting_year(
+    monkeypatch, record_year, richer_first,
+):
+    conflict = _epmc_record(
+        TITLE_REPLY, "10.1000/different-work", "2020",
+        pmcid="PMC648733", open_access="Y",
+    )
+    cited = _epmc_record(TITLE_REPLY, DOI_REPLY_TARGET, record_year)
+    records = [conflict, cited] if richer_first else [cited, conflict]
+
+    result = _epmc_search(monkeypatch, TITLE_REPLY, 2019, records)
+
+    assert result["status"] == "resolved"
+    assert result["identifiers"]["doi"] == DOI_REPLY_TARGET
+    assert result["matched_year"] == record_year
+
+
+@pytest.mark.parametrize(
     ("title", "year", "related_title", "wrong_doi", "pub_type"),
     [
         (TITLE_REPLY, 2019, REPLY_TITLE, DOI_REPLY, "preprint"),
@@ -247,6 +273,15 @@ def test_citation_that_itself_names_reply_or_commentary_remains_eligible(
             }
         ),
     )
+    def doi_authority_get(url, accept="application/json"):
+        del accept
+        parsed = urlsplit(url)
+        path = unquote(parsed.path)
+        if parsed.hostname == "doi.org" and path == f"/doiRA/{doi}":
+            return 200, json.dumps([{"DOI": doi, "RA": "Crossref"}])
+        raise AssertionError(f"unexpected DOI authority request: {url}")
+
+    monkeypatch.setattr(service, "_get", doi_authority_get)
 
     promoted = decision._promote_validated_identifier(
         {"title": cited_title, "raw_entry": cited_title, "year": year}, result, [],
@@ -285,7 +320,7 @@ def test_crossref_withholds_captured_title_fragment_with_wrong_year_and_no_suppo
     assert "year" in rejected["reason"]
 
 
-def test_crossref_exact_title_year_mismatch_remains_admissible(monkeypatch):
+def test_crossref_exact_title_year_mismatch_withholds_candidate_identity(monkeypatch):
     ref = _crossref_reference()
     candidate = _crossref_lmfit_candidate(
         title=[ref["title"]],
@@ -295,8 +330,10 @@ def test_crossref_exact_title_year_mismatch_remains_admissible(monkeypatch):
 
     result = _crossref_discover(monkeypatch, ref, candidate)
 
-    assert result["status"] == "resolved", result
-    assert service._result_doi(result) == candidate["DOI"]
+    assert result["status"] == "unverified", result
+    assert not service._result_doi(result)
+    assert result["candidate_identifiers"] == {"doi": candidate["DOI"]}
+    assert "year" in result["reason"]
 
 
 @pytest.mark.parametrize("support", ["author", "coordinates"])
@@ -324,7 +361,7 @@ def test_crossref_supported_partial_title_remains_admissible(monkeypatch, suppor
         "DOI": "10.9999/supported-partial",
         "title": ["A careful randomized evaluation of science learning strategies"],
         "type": "journal-article",
-        "issued": {"date-parts": [[2022]]},
+        "issued": {"date-parts": [[2021]]},
         "container-title": ["Journal of Learning Methods"],
     }
     if support == "author":
@@ -334,8 +371,14 @@ def test_crossref_supported_partial_title_remains_admissible(monkeypatch, suppor
 
     result = _crossref_discover(monkeypatch, ref, candidate)
 
-    assert result["status"] == "resolved", result
-    assert service._result_doi(result) == candidate["DOI"]
+    if support == "author":
+        assert result["status"] == "resolved", result
+        assert service._result_doi(result) == candidate["DOI"]
+    else:
+        # Policy 1B: a no-DOI cited title that strictly extends the record title by
+        # >=2 substantive words does not verify, even when coordinates agree.
+        assert result["status"] != "resolved", result
+        assert not service._result_doi(result)
 
 
 def test_crossref_unique_same_work_correction_remains_admissible(monkeypatch):

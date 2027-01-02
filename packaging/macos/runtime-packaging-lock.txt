@@ -1,0 +1,4 @@
+# Hash-locked packaging for validating the Intel macOS cryptography wheel in the
+# application Python. Version and hash agree with packaging/release-lock.txt
+# and packaging/macos/cryptography-build-constraints.txt (tests/test_release_lock.py).
+packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c

@@ -1,0 +1,54 @@
+{
+  "_comment": "Abbreviations whose full stop does not end a title: 'A study of Mt. Etna' goes on after 'Mt.'. Add one to cover a new language or field without touching code. Each list says what must follow the abbreviation, because the same stop can also end a title. Capitals count: write 'No.' and 'no.' if both occur. Every list is required; it may be empty.",
+
+  "_comment_place_names": "Followed by a name: 'Mt. Etna'.",
+  "place_names": ["Mt.", "Mts.", "Ft."],
+
+  "_comment_saint_names": "Followed by a name: 'St. Louis'. These also open an author's surname: 'St. John, A.'.",
+  "saint_names": ["St.", "Ste."],
+
+  "_comment_personal_titles": "Followed by a name: 'Dr. Watson'. After a comma they belong to the author instead: 'Rossi A, MD, Dr.'.",
+  "personal_titles": ["Dr.", "Prof.", "Mr.", "Mrs.", "Ms."],
+
+  "_comment_before_any_word": "Followed by any word: 'drugs vs. placebo'.",
+  "before_any_word": ["vs."],
+
+  "_comment_before_lowercase_word": "Followed by any lowercase word, because no title ends in them: 'Brassica rapa subsp. nipposinica'.",
+  "before_lowercase_word": ["subsp.", "cf."],
+
+  "_comment_before_continuing_word": "Followed by the joining_words or continuing_words below, because a title can end in them: 'Quercus spp. in dry soils' goes on, 'Notes on Quercus spp. springer' does not.",
+  "before_continuing_word": ["sp.", "spp.", "nov.", "U.S.", "U.K."],
+
+  "_comment_name_suffixes": "Like the list above, inside a title only: 'Martin Luther King Jr. and the press'. Before a title they belong to an author.",
+  "name_suffixes": ["Jr.", "Sr."],
+
+  "_comment_joining_words": "Words that go on with a title before any other word, but not before an initial: 'Quercus spp. and Fagus'.",
+  "joining_words": ["and"],
+
+  "_comment_continuing_words": "Words that go on with a title only before a lowercase word: 'spp. in dry soils'. Before a capital, a number or a colon they can open the book or journal: 'spp. in the Rivers of Europe', 'spp. in: Neri'. A journal or publisher must still follow the longer title.",
+  "continuing_words": ["in", "of", "from", "for", "as", "during", "under"],
+
+  "_comment_species": "Names shortened to a letter and a word. Any other single letter ends the title: 'vitamin C', 'Programming in C'.",
+  "species": ["E. coli", "S. cerevisiae", "S. pombe", "S. aureus", "S. pneumoniae", "S. enterica", "S. typhimurium", "C. elegans", "C. albicans", "C. difficile", "C. jejuni", "D. melanogaster", "D. rerio", "D. discoideum", "A. thaliana", "A. fumigatus", "A. niger", "A. baumannii", "A. gambiae", "A. aegypti", "B. subtilis", "B. cereus", "B. anthracis", "P. aeruginosa", "P. falciparum", "P. vivax", "P. putida", "P. pastoris", "M. tuberculosis", "M. smegmatis", "M. musculus", "H. pylori", "H. influenzae", "H. sapiens", "K. pneumoniae", "L. monocytogenes", "L. pneumophila", "N. crassa", "N. gonorrhoeae", "N. meningitidis", "O. sativa", "T. gondii", "T. cruzi", "T. brucei", "V. cholerae", "X. laevis", "Y. pestis", "Z. mays"],
+
+  "_comment_before_number": "Followed by a number: 'Symphony No. 5', 'Egypt ca. 1500 BC'.",
+  "before_number": ["approx.", "ca.", "No.", "no.", "Nos.", "nos.", "Vol.", "vol.", "Vols.", "vols.", "Pt.", "pt.", "Fig.", "fig.", "Figs.", "figs."],
+
+  "_comment_compounds": "Abbreviations of several words that stay together.",
+  "compounds": ["sp. nov.", "gen. nov."],
+
+  "_comment_title_endings": "Abbreviations that can also be the last word of a title: 'Houses of the East St.'. The longer title counts only when a journal or publisher still follows it.",
+  "title_endings": ["St."],
+
+  "_comment_not_title_phrases": "Phrases that open with a continuing word but follow a title, never go on with it.",
+  "not_title_phrases": ["in press", "in prep", "in preparation", "in review", "in revision", "in production", "in print", "in submission", "in proc", "in proceedings", "in the proceedings", "in the journal", "in vol", "in volume", "in arxiv", "in eds", "in ed", "in stampa", "in corso", "in pubblicazione", "in preparazione", "in fase", "in via", "under review", "under revision", "under submission", "under preparation", "under consideration", "under contract", "under embargo", "under peer", "under the direction", "under the supervision", "during review", "during peer", "for publication", "for review", "for the degree", "for the partial", "as part", "as cited", "as working paper", "as technical report", "as preprint", "as a preprint", "of the series", "from the author", "from the publisher", "and others"],
+
+  "_comment_lettered_things": "Words that a capital letter or a roman numeral labels: 'Vitamin C and Hepatitis B.' opens a title, not two authors. Both sides must be in the list: alone, Case or Strain is a surname.",
+  "lettered_things": ["Vitamin", "Vitamins", "Hepatitis", "Influenza", "Type", "Class", "Grade", "Stage", "Phase", "Group", "Groups", "Arm", "Panel", "Part", "Appendix", "Table", "Figure", "Model", "Protein", "Factor", "Cohort", "Case", "Plan", "Section", "Category", "Level", "Study", "Trial", "Site", "Schedule", "Regimen", "Genotype", "Serogroup", "Subtype", "Strain", "Zone", "Area", "Module", "Unit", "Region", "Domain", "Variant", "Form", "Series", "Coenzyme", "Complex", "Streptococcus", "Meningococcus"],
+
+  "_comment_organisation_words": "Words that prove a first sentence such as 'Mt. Sinai Health System' or 'Dr. Foster Intelligence' names a collective author, so the title is the sentence after it.",
+  "organisation_words": ["Hospital", "Hospitals", "Health", "System", "Intelligence", "Institute", "Foundation", "Trust", "Society", "Association", "College", "University", "Centre", "Center", "Clinic", "School", "Group", "Network", "Service", "Services", "Laboratory", "Museum", "Library", "Council", "Committee", "Commission", "Agency", "Authority"],
+
+  "_comment_title_openers": "Words that open a new title after an abbreviation: 'Smith, Dr. The colour of rivers'.",
+  "title_openers": ["The", "A", "An", "On", "In", "How", "What", "Why", "When", "Is", "Are", "Do", "Does"]
+}

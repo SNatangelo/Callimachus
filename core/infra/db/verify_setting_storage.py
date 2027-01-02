@@ -10,8 +10,9 @@ import json
 import math
 from typing import Any, Mapping
 
+from core.shared.claim_evidence_contract import CONTRACT_ID
 
-CONTRACT_ID = "verify-claim-evidence-v10"
+
 SELECTOR_ALGORITHM = "sha256-counter-v1"
 SEED_DERIVATION = "sha256-run-contract-policy-v1"
 CURSOR_SEMANTICS = "provider-credential-cycle-and-model-draw-v1"

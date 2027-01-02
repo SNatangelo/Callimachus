@@ -1,0 +1,5 @@
+# Inputs of bootstrap-lock.txt: the Store native-build bootstrap venv (rebuild-native.ps1,
+# CPython 3.13.15, Windows x64). bootstrap-requirements.txt stays the pin list that
+# prepare_sources.py reads; the lock adds the hashes. Regenerate the lock (from the
+# repository root) with the command in its header.
+-r bootstrap-requirements.txt

@@ -60,7 +60,9 @@ TRACE_DETAIL_KEYS = {
     "weak_aggregation": (
         "status", "reference_status_tag", "fabrication_risk",
     ),
-    "retraction_check": ("checked_via", "retracted"),
+    "retraction_check": (
+        "checked_via", "retracted", "registry_available", "registry_reinstated",
+    ),
     "final_resolution": ("status", "via", "attempt_count"),
 }
 
@@ -144,8 +146,13 @@ def _validate_detail(stage: str, detail: Any) -> None:
     elif stage == "retraction_check":
         if detail["checked_via"] not in {
             "retraction_watch", "authority_metadata", "none",
-        } or type(detail["retracted"]) is not bool:
+        } or any(
+            type(detail[key]) is not bool
+            for key in ("retracted", "registry_available", "registry_reinstated")
+        ):
             raise ValueError("resolution trace retraction detail")
+        if detail["registry_reinstated"] and not detail["retracted"]:
+            raise ValueError("resolution trace reinstatement note needs a retracted work")
     else:
         _text(detail["status"], "final status")
         _text(detail["via"], "final via", nullable=True)
@@ -363,8 +370,10 @@ def replace_resolution_trace(
         elif stage == "retraction_check":
             conn.execute(
                 "INSERT INTO resolve_trace_retraction_details("
-                "ref_id,stage_order,checked_via,retracted) VALUES(?,?,?,?)",
-                (ref_id, order, detail["checked_via"], int(detail["retracted"])),
+                "ref_id,stage_order,checked_via,retracted,registry_available,"
+                "registry_reinstated) VALUES(?,?,?,?,?,?)",
+                (ref_id, order, detail["checked_via"], int(detail["retracted"]),
+                 int(detail["registry_available"]), int(detail["registry_reinstated"])),
             )
         else:
             conn.execute(
@@ -399,7 +408,7 @@ def _detail_for_stage(
         if key == "attempt_count":
             continue
         value = row[key]
-        if key in {"is_strong", "retracted"}:
+        if key in {"is_strong", "retracted", "registry_available", "registry_reinstated"}:
             if type(value) is not int or value not in (0, 1):
                 raise RuntimeError("typed resolution trace boolean is invalid")
             value = bool(value)

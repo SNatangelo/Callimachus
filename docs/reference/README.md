@@ -8,7 +8,7 @@ Callimachus checks three questions independently:
 2. Does the citation follow the selected citation style?
 3. Does the source actually support the claim linked to it?
 
-The abbreviated public flow is `parse → resolve → fetch → verify → report`. The driver also executes `gaps` and `style`; the retained `web_research` state performs no third-party evidence collection.
+The abbreviated public flow is `parse → resolve → fetch → verify → report`. The driver also executes `gaps` and `style`. Under `standard_web` a `web_research` phase follows Verify; in the other regimes a run saved at that checkpoint resumes directly into Report.
 
 ## Reading path
 
@@ -59,7 +59,7 @@ from domain behavior:
 | `core/resolve/` | Source identification. `service.py` owns orchestration, `providers/` owns adapters, and `providers.json` plus `provider_config.py` define the registry and policy. The package root is only the public facade. |
 | `core/search/` | Optional web search: `router.py` selects an ordered backend, `transport.py` performs requests, and `backends/` contains provider adapters. |
 | `core/fetch/` | Full-text acquisition. `service.py` orchestrates and `queue.py` executes frozen candidates; the focused subpackages below own admission, transport, extraction, persistence, fallback, and diagnostic concerns. |
-| `core/verify/` | Claim/evidence verification, deterministic grounding, configured model backends, and optional researchers. |
+| `core/verify/` | Claim/evidence verification, deterministic grounding, and configured model backends. |
 | `core/report/` | Deterministic report projection plus the optional human-readable renderer. |
 | `core/style/` | Citation-style detection and checking. |
 | `core/shared/` | Small deterministic primitives that are genuinely shared across pipeline phases. |
@@ -79,8 +79,9 @@ Inside `core/fetch/`, ownership is intentionally explicit:
 | `fallbacks/` | Deterministic archive/preview fallbacks and opt-in browser retrieval modes. |
 | `diagnostics/` | Fetch-attempt summaries and unresolved-gap reporting. |
 
-`core/storage/` is different from `core/fetch/storage/`: it is generated,
-gitignored local runtime state. It is not an importable source package.
+The repository-root `storage/` is different from `core/fetch/storage/`: it is
+generated, gitignored local runtime state of a source checkout. It is not an
+importable source package.
 
 ## Authoritative sources
 

@@ -10,6 +10,8 @@ import json
 import re
 from typing import Any
 
+from core.infra.db.http_status import beyond_http_range
+
 
 CREDENTIAL_OBSERVATION_DDL = """
 CREATE TABLE IF NOT EXISTS credential_inventory_snapshots (
@@ -216,6 +218,9 @@ def append_observation(conn, payload: Any, *, created_at: str) -> None:
     }:
         raise ValueError("credential observation is invalid")
     status = payload["http_status"]
+    if outcome != "network_error" and beyond_http_range(status):
+        # The table cannot hold the code: count a request with no usable answer.
+        outcome, status = "network_error", None
     if outcome == "network_error":
         if status is not None:
             raise ValueError("credential network observation has status")

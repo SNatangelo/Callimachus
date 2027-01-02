@@ -34,8 +34,10 @@ from core.verify.backends.errors import (
     ConfigError,
     LaneError,
     RateLimitError,
+    RequestRefusedError,
     TransientError,
 )
+from core.verify.backends.retry_hint import stated_wait_seconds
 
 _logger = logging.getLogger(__name__)
 
@@ -62,6 +64,15 @@ _CREDENTIAL_OVERRIDES: ContextVar[dict[str, str | None]] = ContextVar(
 _REASONING_OVERRIDES: ContextVar[dict[str, str]] = ContextVar(
     "reasoning_overrides", default={}
 )
+_STRUCTURED_OUTPUT_SCHEMA: ContextVar[str | None] = ContextVar(
+    "structured_output_schema", default=None
+)
+_PROMPT_CACHE_BREAKS: ContextVar[tuple[int, ...]] = ContextVar(
+    "prompt_cache_breaks", default=()
+)
+_LARGEST_PROMPT_BYTES: ContextVar[int] = ContextVar(
+    "largest_prompt_bytes", default=0
+)
 _RAW_HTTP_ATTEMPT_BUDGET: dict[str, int] | None = None
 _RAW_HTTP_ATTEMPT_BUDGET_TOKEN: object | None = None
 _RAW_HTTP_ATTEMPT_BUDGET_LOCK = threading.Lock()
@@ -85,6 +96,19 @@ def reasoning_effort() -> str:
     return value if value in {"low", "medium", "high", "max", "xhigh"} else "medium"
 
 
+# DeepSeek chat models known to accept JSON mode and the ``thinking`` control.
+# DeepSeek renamed ``deepseek-v4-flash`` to ``deepseek-flash`` (2026-12);
+# unknown ids stay opt-out so other OpenAI-compatible providers are unaffected.
+_DEEPSEEK_JSON_MODEL_IDS = frozenset({"deepseek-flash"})
+_DEEPSEEK_JSON_MODEL_PREFIXES = ("deepseek-v4-",)
+
+
+def deepseek_json_model(model: str | None) -> bool:
+    """Return whether ``model`` is a known JSON-mode-capable DeepSeek id."""
+    name = (model or "").strip().lower()
+    return name in _DEEPSEEK_JSON_MODEL_IDS or name.startswith(_DEEPSEEK_JSON_MODEL_PREFIXES)
+
+
 def openai_reasoning_fields(
     model: str | None = None,
     *,
@@ -92,8 +116,7 @@ def openai_reasoning_fields(
 ) -> dict:
     """Return provider-compatible thinking controls."""
     mode = reasoning_mode()
-    is_deepseek_v4 = (model or "").strip().lower().startswith("deepseek-v4-")
-    if is_deepseek_v4:
+    if deepseek_json_model(model):
         if mode == "off":
             return {"thinking": {"type": "disabled"}}
         if mode == "on":
@@ -163,6 +186,69 @@ def credential_override(env_name: str, secret: str | None):
         yield
     finally:
         _CREDENTIAL_OVERRIDES.reset(token)
+
+
+@contextmanager
+def structured_output_schema(schema: dict | None):
+    """Offer one provider-enforced JSON Schema to the call in this context.
+
+    Backends that can constrain output at the transport level read it with
+    ``structured_output_schema_value``; all others ignore it.  The caller's
+    own fail-closed response validation still applies to whatever returns.
+    """
+    # No key sorting: a schema's declared field order is part of its contract
+    # (a model writes the fields in that order).
+    value = None if schema is None else json.dumps(
+        schema, ensure_ascii=False, separators=(",", ":")
+    )
+    token = _STRUCTURED_OUTPUT_SCHEMA.set(value)
+    try:
+        yield
+    finally:
+        _STRUCTURED_OUTPUT_SCHEMA.reset(token)
+
+
+def structured_output_schema_value() -> str | None:
+    """Return the serialized JSON Schema requested for this call, if any."""
+    return _STRUCTURED_OUTPUT_SCHEMA.get()
+
+
+@contextmanager
+def prompt_cache_breaks(offsets: tuple[int, ...]):
+    """Tell the call in this context where the repeated parts of ``user`` end.
+
+    Only a backend that needs explicit cache marks reads the offsets
+    (characters of the user message); the text itself never changes.
+    """
+    token = _PROMPT_CACHE_BREAKS.set(tuple(offsets))
+    try:
+        yield
+    finally:
+        _PROMPT_CACHE_BREAKS.reset(token)
+
+
+def prompt_cache_breaks_value() -> tuple[int, ...]:
+    """Return the offsets given for this call; empty when nothing is repeated."""
+    return _PROMPT_CACHE_BREAKS.get()
+
+
+@contextmanager
+def largest_prompt_bytes(size: int):
+    """Tell the call in this context how large a later ``user`` message may be.
+
+    Only a backend that knows the model's window reads it, to refuse the first
+    call of a series whose longest message cannot fit; zero means no series.
+    """
+    token = _LARGEST_PROMPT_BYTES.set(size)
+    try:
+        yield
+    finally:
+        _LARGEST_PROMPT_BYTES.reset(token)
+
+
+def largest_prompt_bytes_value() -> int:
+    """Return the size given for this call; zero when only this one counts."""
+    return _LARGEST_PROMPT_BYTES.get()
 
 
 def credential_value(env_name: str) -> str | None:
@@ -250,6 +336,17 @@ def _trace_url(url: str) -> str:
 #  stores endpoint identity and attempt metadata, never credentials/headers.    #
 # --------------------------------------------------------------------------- #
 _HTTP_TRACE_RUN_DIR: str | None = None
+_SUPPRESS_RUN_TRACE: ContextVar[bool] = ContextVar("suppress_run_trace", default=False)
+
+
+@contextmanager
+def without_run_trace():
+    """Keep derived provider calls out of an already sealed run's telemetry."""
+    token = _SUPPRESS_RUN_TRACE.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_RUN_TRACE.reset(token)
 
 
 def configure_debug_trace(run_dir: str | None, enabled: bool) -> None:
@@ -260,6 +357,8 @@ def configure_debug_trace(run_dir: str | None, enabled: bool) -> None:
 
 def _emit_raw_attempt(payload: dict) -> None:
     """Append one raw HTTP attempt to the current run database."""
+    if _SUPPRESS_RUN_TRACE.get():
+        return
     run_dir = _HTTP_TRACE_RUN_DIR
     if not run_dir:
         return
@@ -300,21 +399,33 @@ def llm_tools_timeout() -> int:
     return _read_timeout_env(ENV_LLM_TOOLS_TIMEOUT, _DEFAULT_LLM_TOOLS_TIMEOUT)
 
 
+def _stated_wait(exc: urllib.error.HTTPError) -> int | None:
+    """The wait the provider states; only a rate limit may state it in the body."""
+    code = getattr(exc, "code", None)
+    if code != 429 and not (isinstance(code, int) and 500 <= code < 600):
+        return None
+    return stated_wait_seconds(
+        getattr(exc, "headers", None), exc.read if code == 429 else None,
+    )
+
+
 def _http_error_to_backend_error(
     exc: urllib.error.HTTPError, backend: str = ""
 ) -> BackendError:
     """Convert an :class:`urllib.error.HTTPError` into a typed
     :class:`BackendError` subclass based on the HTTP status code."""
     code = getattr(exc, "code", None)
-    retry_after = None
-    try:
-        retry_after = int((getattr(exc, "headers", {}) or {}).get("Retry-After", "0")) or None
-    except (TypeError, ValueError):
-        retry_after = None
+    retry_after = _stated_wait(exc)
     if retry_after is not None and not _SINGLE_PHYSICAL_ATTEMPT.get():
         retry_after = min(retry_after, _MAX_RETRY_AFTER)
 
     msg = str(exc)
+    if isinstance(code, int) and 300 <= code < 400:
+        # LLM POSTs carry credentials: a redirect is never followed.
+        return BackendError(
+            f"LLM endpoint answered with HTTP {code}; redirects are not followed",
+            backend=backend, retryable=False,
+        )
     if code == 429:
         return RateLimitError(msg, backend=backend, retry_after=retry_after)
     if code == 401:
@@ -323,6 +434,11 @@ def _http_error_to_backend_error(
         if _SINGLE_PHYSICAL_ATTEMPT.get():
             return LaneError(msg, backend=backend)
         return AuthError(msg, backend=backend)
+    if code == 404 and _SINGLE_PHYSICAL_ATTEMPT.get():
+        # The model does not exist for this key: no other prompt can change it.
+        return LaneError(msg, backend=backend)
+    if code == 400:
+        return RequestRefusedError(msg, backend=backend)
     if isinstance(code, int) and 500 <= code < 600:
         return TransientError(msg, backend=backend, retry_after=retry_after)
     return BackendError(msg, backend=backend, retryable=False)
@@ -337,6 +453,21 @@ def _backoff_delay(attempt: int, retry_after: int | None = None) -> float:
     """
     base = retry_after if retry_after else min(60, 5 * (2 ** attempt))
     return base + random.uniform(0, base * 0.25)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect so a credentialed POST is never re-sent."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # the 3xx then surfaces as an HTTPError
+
+
+def _open_url(req, timeout, context=None):
+    """``urlopen`` equivalent that never follows redirects."""
+    handlers = [_NoRedirectHandler()]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
 def _json_post(url: str, body: dict, headers: dict[str, str], timeout: int | None = None) -> dict:
@@ -374,9 +505,9 @@ def _json_post(url: str, body: dict, headers: dict[str, str], timeout: int | Non
         })
         try:
             if context is None:
-                response = urllib.request.urlopen(req, timeout=timeout)
+                response = _open_url(req, timeout=timeout)
             else:
-                response = urllib.request.urlopen(req, timeout=timeout, context=context)
+                response = _open_url(req, timeout=timeout, context=context)
             with response as r:
                 result = json.loads(r.read().decode("utf-8"))
                 _emit_raw_attempt({
@@ -400,13 +531,10 @@ def _json_post(url: str, body: dict, headers: dict[str, str], timeout: int | Non
             # Transient errors — retry unless exhausted
             if code not in (429, 500, 502, 503, 504) or attempt == attempts - 1:
                 raise _http_error_to_backend_error(e)
-            retry_after = 0
-            try:
-                retry_after = int((e.headers or {}).get("Retry-After", "0"))
-            except (TypeError, ValueError):
-                retry_after = 0
-            retry_after = min(retry_after, _MAX_RETRY_AFTER) if retry_after and not _SINGLE_PHYSICAL_ATTEMPT.get() else retry_after
-            delay = _backoff_delay(attempt, retry_after or None)
+            retry_after = _stated_wait(e)
+            delay = _backoff_delay(
+                attempt, min(retry_after, _MAX_RETRY_AFTER) if retry_after else None,
+            )
             _logger.warning(
                 "backend HTTP %s on attempt %d/5, retrying in %.1fs", code, attempt + 1, delay
             )
@@ -453,8 +581,16 @@ def _prompt_cache_usage(result: object) -> dict[str, int]:
     if not isinstance(result, dict) or not isinstance(result.get("usage"), dict):
         return {}
     usage = result["usage"]
-    hit = usage.get("prompt_cache_hit_tokens")
-    miss = usage.get("prompt_cache_miss_tokens")
+    if "cache_read_input_tokens" in usage:
+        # Anthropic: ``input_tokens`` excludes both the read and written tokens.
+        hit = usage["cache_read_input_tokens"]
+        # A null write count means nothing was written to the cache.
+        written = usage.get("cache_creation_input_tokens")
+        fresh = (usage.get("input_tokens"), 0 if written is None else written)
+        miss = sum(fresh) if all(type(n) is int and n >= 0 for n in fresh) else None
+    else:
+        hit = usage.get("prompt_cache_hit_tokens")
+        miss = usage.get("prompt_cache_miss_tokens")
     if type(hit) is not int or hit < 0 or type(miss) is not int or miss < 0:
         return {}
     return {
@@ -495,6 +631,47 @@ def resolve_model(model: str | None, env_model: str | None) -> str:
         f"Model not set: configure {env_model or 'CITATION_VERIFIER_MODEL'}"
         f" or CITATION_VERIFIER_MODEL, or pass --model",
     )
+
+
+# Chat Completions finish reasons that mean the reply was cut or withheld.
+# "insufficient_system_resource" is DeepSeek's mid-generation interruption.
+_CHAT_INCOMPLETE_FINISH = frozenset(
+    {"length", "content_filter", "insufficient_system_resource"}
+)
+
+
+def incomplete_reply_error(backend: str, reason: object) -> BackendError:
+    """Technical failure for a reply the provider reports as cut or filtered."""
+    return BackendError(
+        f"`{backend}` reply is incomplete (stop reason: {str(reason)[:80]})",
+        backend=backend,
+        retryable=False,
+    )
+
+
+def chat_completion_text(data: dict, backend: str) -> str:
+    """Return the first choice's text of a Chat Completions response.
+
+    A ``length`` / ``content_filter`` finish is a technical failure, never an
+    answer.  ``content`` given as a list of parts yields its ``text`` parts.
+    """
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    choice = choices[0] or {}
+    reason = choice.get("finish_reason")
+    if reason in _CHAT_INCOMPLETE_FINISH:
+        raise incomplete_reply_error(backend, reason)
+    content = (choice.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        )
+    return content.strip() if isinstance(content, str) else ""
 
 
 def call_chat_completions(
@@ -542,8 +719,4 @@ def call_chat_completions(
         },
         timeout=llm_timeout(),
     )
-    choices = data.get("choices") or []
-    if choices:
-        msg = choices[0].get("message") or {}
-        return (msg.get("content") or "").strip()
-    return ""
+    return chat_completion_text(data, spec.name)

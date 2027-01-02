@@ -26,6 +26,8 @@ class RenderedHumanReport:
     preview: bool
     projection_sha256: str
     asset_sha256: Mapping[str, str]
+    ai_summary_sha256: str | None = None
+    ai_summary_metadata_sha256: str | None = None
 
 
 def render_human_report(
@@ -36,6 +38,8 @@ def render_human_report(
     theme: str | None = None,
     preview: bool = False,
     preview_failures: tuple[str, ...] = (),
+    ai_summary: Mapping[str, Any] | None = None,
+    ai_summary_metadata: Mapping[str, Any] | None = None,
 ) -> RenderedHumanReport:
     """Render a report without writing files, network access, or hidden defaults."""
     catalog = catalog or load_asset_catalog()
@@ -50,6 +54,8 @@ def render_human_report(
 
     assets = _source_assets()
     asset_sha256 = {name: _sha256(content) for name, content in assets.items()}
+    dark_logo = (default_asset_root() / "logo-dark.png").read_bytes()
+    asset_sha256["logo-dark.png"] = hashlib.sha256(dark_logo).hexdigest()
     brand_logo = base64.b64encode(assets["logo.svg"].encode("utf-8")).decode("ascii")
     source_catalog = _catalog_value(catalog)
     for identifier, value in source_catalog["locales"].items():
@@ -76,14 +82,31 @@ def render_human_report(
             "asset_sha256": asset_sha256,
         },
     }
+    summary_sha256 = metadata_sha256 = None
+    if ai_summary is not None:
+        if preview:
+            raise ValueError("AI summary requires a completed report")
+        if not isinstance(ai_summary, Mapping):
+            raise ValueError("AI summary must be an object")
+        # A summary belongs to the page, never to the Verify projection. The
+        # page's seal covers its text and its metadata.
+        data["ai_summary"] = dict(ai_summary)
+        summary_sha256 = _sha256(_canonical_json(data["ai_summary"]))
+        if ai_summary_metadata is not None:
+            data["ai_summary_metadata"] = dict(ai_summary_metadata)
+            metadata_sha256 = _sha256(_canonical_json(data["ai_summary_metadata"]))
+    elif ai_summary_metadata is not None:
+        raise ValueError("AI summary metadata requires a summary")
     # This is the final boundary for every dynamic value embedded in the HTML,
     # including preview diagnostics supplied by the caller.
     reject_local_paths(data)
+    # The packaged PNG is binary; path validation applies to the report's text.
+    data["brand_logo_dark"] = "data:image/png;base64," + base64.b64encode(dark_logo).decode("ascii")
     template = assets["template.html"]
     replacements = {
         "{{LANG}}": catalog.locales[selected_locale].language_tag,
         "{{DIR}}": catalog.locales[selected_locale].direction,
-        "{{STYLE}}": assets["app.css"],
+        "{{STYLE}}": assets["app.css"] + "\n" + assets["sidebar.css"],
         "{{DATA}}": _script_json(data),
         "{{SCRIPT}}": assets["app.js"],
     }
@@ -100,12 +123,14 @@ def render_human_report(
         preview=preview,
         projection_sha256=projection_sha256,
         asset_sha256=asset_sha256,
+        ai_summary_sha256=summary_sha256,
+        ai_summary_metadata_sha256=metadata_sha256,
     )
 
 
 def _source_assets() -> dict[str, str]:
     root = default_asset_root()
-    names = ("template.html", "app.css", "app.js", "logo.svg", "manifest.json")
+    names = ("template.html", "app.css", "sidebar.css", "app.js", "logo.svg", "manifest.json")
     assets: dict[str, str] = {}
     for name in names:
         try:

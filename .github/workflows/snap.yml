@@ -10,10 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Published Callimachus release (e.g. v2.0.2)
+        description: Published Callimachus release (e.g. v3.0.0)
         type: string
         required: true
-        default: v2.0.2
+        default: v3.0.0
+  # A release published by desktop-release.yml uses the workflow token, which does
+  # not start other workflows: run this one by hand for that release.
   release:
     types: [published]
 
@@ -27,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Pin the exact GitHub release and Linux asset checksum
         env:
-          CALLIMACHUS_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'v2.0.2' }}
+          CALLIMACHUS_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'latest' }}
         run: python packaging/prepare_snap_release.py "$CALLIMACHUS_RELEASE_TAG"
       - name: Build Snap package
         id: build

@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 
+from core.shared.child_window import child_window_flags
 from core.verify.backends._chat_transport import llm_timeout, llm_tools_timeout
 from core.verify.backends._registry import BackendSpec, register
 from core.verify.backends.errors import cli_failure_error, cli_timeout_error
@@ -56,7 +57,10 @@ def _call_host_command(system: str, user: str, model: str | None, max_tokens: in
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="strict",
             timeout=timeout,
+            creationflags=child_window_flags(),
         )
     except subprocess.TimeoutExpired:
         raise cli_timeout_error("host", timeout)

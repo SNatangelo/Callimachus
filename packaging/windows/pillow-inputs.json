@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "python": {
+    "version": "3.13.15",
+    "architecture": "AMD64",
+    "implementation": "CPython"
+  },
+  "windows": {
+    "visual_studio_major": 17,
+    "msvc_toolset_prefix": "14.",
+    "sdk_version": "10.0.26100.0",
+    "minimum_os_build": 17763
+  },
+  "pillow_source": {
+    "filename": "pillow-13.0.0.tar.gz",
+    "url": "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz",
+    "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
+    "size_bytes": 47058631,
+    "root": "pillow-13.0.0",
+    "build_prepare_path": "pillow-13.0.0/winbuild/build_prepare.py",
+    "build_prepare_sha256": "cfb3dd98c881cf2aea051e9d57e751d8d9613d7c9a48dd1b71ae68d2de69e570"
+  },
+  "brotli_source": {
+    "filename": "brotli-1.2.1-github.tar.gz",
+    "build_filename": "brotli-1.2.1.tar.gz",
+    "url": "https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz",
+    "sha256": "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f",
+    "size_bytes": 646598,
+    "root": "brotli-1.2.1"
+  },
+  "dependency_archives": [
+    {
+      "name": "libjpeg",
+      "filename": "libjpeg-turbo-3.2.0.tar.gz",
+      "build_filename": "libjpeg-turbo-3.2.0.tar.gz",
+      "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz",
+      "sha256": "6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e",
+      "size_bytes": 2537858,
+      "root": "libjpeg-turbo-3.2.0"
+    },
+    {
+      "name": "zlib",
+      "filename": "zlib-ng-2.3.3.tar.gz",
+      "build_filename": "zlib-ng-2.3.3.tar.gz",
+      "url": "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz",
+      "sha256": "f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1",
+      "size_bytes": 2447397,
+      "root": "zlib-ng-2.3.3"
+    },
+    {
+      "name": "xz",
+      "filename": "xz-5.8.4.tar.gz",
+      "build_filename": "xz-5.8.4.tar.gz",
+      "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+      "sha256": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9",
+      "size_bytes": 2799797,
+      "root": "xz-5.8.4"
+    },
+    {
+      "name": "libwebp",
+      "filename": "libwebp-1.6.0.tar.gz",
+      "build_filename": "libwebp-1.6.0.tar.gz",
+      "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+      "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+      "size_bytes": 4296070,
+      "root": "libwebp-1.6.0"
+    },
+    {
+      "name": "libtiff",
+      "filename": "tiff-4.7.2.tar.gz",
+      "build_filename": "tiff-4.7.2.tar.gz",
+      "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
+      "sha256": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a",
+      "size_bytes": 4083368,
+      "root": "tiff-4.7.2"
+    },
+    {
+      "name": "libpng",
+      "filename": "libpng-1.6.58.tar.gz",
+      "build_filename": "libpng-1.6.58.tar.gz",
+      "url": "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.58.tar.gz",
+      "sha256": "a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf",
+      "size_bytes": 1592190,
+      "root": "libpng-1.6.58"
+    },
+    {
+      "name": "freetype",
+      "filename": "freetype-2.14.3.tar.gz",
+      "build_filename": "freetype-2.14.3.tar.gz",
+      "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.gz",
+      "sha256": "e61b31ab26358b946e767ed7eb7f4bb2e507da1cfefeb7a8861ace7fd5c899a1",
+      "size_bytes": 4134916,
+      "root": "freetype-2.14.3"
+    },
+    {
+      "name": "lcms2",
+      "filename": "lcms2-2.19.1.tar.gz",
+      "build_filename": "lcms2-2.19.1.tar.gz",
+      "url": "https://github.com/mm2/Little-CMS/releases/download/lcms2.19.1/lcms2-2.19.1.tar.gz",
+      "sha256": "bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8",
+      "size_bytes": 5728743,
+      "root": "lcms2-2.19.1"
+    },
+    {
+      "name": "openjpeg",
+      "filename": "openjpeg-2.5.4.tar.gz",
+      "build_filename": "openjpeg-2.5.4.tar.gz",
+      "url": "https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz",
+      "sha256": "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a",
+      "size_bytes": 2157028,
+      "root": "openjpeg-2.5.4"
+    },
+    {
+      "name": "harfbuzz",
+      "filename": "harfbuzz-14.5.0.tar.xz",
+      "build_filename": "harfbuzz-14.5.0.tar.xz",
+      "url": "https://github.com/harfbuzz/harfbuzz/releases/download/14.5.0/harfbuzz-14.5.0.tar.xz",
+      "sha256": "b7132e148358a45185c9feafd049dbaf243649d3c44414b3534d9c95d18592b9",
+      "size_bytes": 20262956,
+      "root": "harfbuzz-14.5.0"
+    },
+    {
+      "name": "libavif",
+      "filename": "libavif-1.4.2.tar.gz",
+      "build_filename": "libavif-1.4.2.tar.gz",
+      "url": "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz",
+      "sha256": "2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d",
+      "size_bytes": 14665927,
+      "root": "libavif-1.4.2"
+    }
+  ],
+  "avif_nested": [
+    {
+      "name": "aom",
+      "repository": "https://aomedia.googlesource.com/aom.git",
+      "ref": "03087864cf4bea6abb0d28f95cf7843511413d8f",
+      "commit": "03087864cf4bea6abb0d28f95cf7843511413d8f",
+      "filename": "aom-v3.14.1.tar",
+      "sha256": "c35f15a3745cbab54a515948e94ffb57a1bbe595e9ee1604823edcf2fd445eeb",
+      "size_bytes": 38246400,
+      "archive_prefix": "aom-v3.14.1",
+      "source_dir": "aom"
+    },
+    {
+      "name": "libyuv",
+      "repository": "https://chromium.googlesource.com/libyuv/libyuv",
+      "ref": "644251f252a84bf8ce91ff0aca86a9b16b069ab8",
+      "commit": "644251f252a84bf8ce91ff0aca86a9b16b069ab8",
+      "filename": "libyuv-644251f252a84bf8ce91ff0aca86a9b16b069ab8.tar",
+      "sha256": "d397e2927883e160d7510b408effb63a703b51690a112246de39856cd5761e9a",
+      "size_bytes": 5693440,
+      "archive_prefix": "libyuv",
+      "source_dir": "libyuv"
+    },
+    {
+      "name": "libwebp-avif",
+      "repository": "https://chromium.googlesource.com/webm/libwebp",
+      "ref": "4fa21912338357f89e4fd51cf2368325b59e9bd9",
+      "commit": "4fa21912338357f89e4fd51cf2368325b59e9bd9",
+      "filename": "libwebp-v1.6.0.tar",
+      "sha256": "32984eec8e500c89ebd3d46f4decb6d69ce9d90997d94c129007b591dee24853",
+      "size_bytes": 8478720,
+      "archive_prefix": "libwebp-1.6.0",
+      "source_dir": "libwebp"
+    },
+    {
+      "name": "dav1d",
+      "url": "https://code.videolan.org/videolan/dav1d/-/archive/1.5.3/dav1d-1.5.3.tar.gz",
+      "filename": "dav1d-1.5.3.tar.gz",
+      "sha256": "cbe212b02faf8c6eed5b6d55ef8a6e363aaab83f15112e960701a9c3df813686",
+      "size_bytes": 1713950,
+      "archive_prefix": "dav1d-1.5.3",
+      "source_dir": "dav1d",
+      "version": "1.5.3"
+    }
+  ],
+  "python_tool_wheels": [
+    {
+      "name": "pip",
+      "version": "26.3.1",
+      "filename": "pip-26.3.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl",
+      "size_bytes": 1951159,
+      "sha256": "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "filename": "certifi-2026.11.20-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+      "size_bytes": 127913,
+      "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "filename": "setuptools-84.2.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "size_bytes": 876263,
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+    },
+    {
+      "name": "wheel",
+      "version": "0.48.0",
+      "filename": "wheel-0.48.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl",
+      "size_bytes": 33320,
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "filename": "packaging-26.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+      "size_bytes": 129956,
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+    },
+    {
+      "name": "brotli",
+      "version": "1.2.1",
+      "filename": "brotli-1.2.1-cp313-cp313-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/96/c2/0c7abb25013043d4bcf7dd768d343bf7dee6ce99ac8c172f7ee4aef1c772/brotli-1.2.1-cp313-cp313-win_amd64.whl",
+      "size_bytes": 371072,
+      "sha256": "e6c4fa55eab6b5684b33239597876a18a35ce1280b63ab960164032afbb8783f"
+    },
+    {
+      "name": "pybind11",
+      "version": "3.1.0",
+      "filename": "pybind11-3.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl",
+      "size_bytes": 319402,
+      "sha256": "b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
+    },
+    {
+      "name": "meson",
+      "version": "1.12.1",
+      "filename": "meson-1.12.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/57/99/36cd25f9598eef70db97577440a70a360af505f6f01c2338a18d1556079c/meson-1.12.1-py3-none-any.whl",
+      "size_bytes": 1108668,
+      "sha256": "930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02"
+    },
+    {
+      "name": "cmake",
+      "version": "4.4.4",
+      "filename": "cmake-4.4.4-py3-none-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/87/9c/a7918eeeed09b34aa5dc1b767367fb1a2dcbb56171be00be0fd1280fe752/cmake-4.4.4-py3-none-win_amd64.whl",
+      "size_bytes": 42321211,
+      "sha256": "ad8e0a38b5707e27882701146bdfffecacd80e7703fa0fc36c77528518d545af"
+    }
+  ],
+  "host_tools": {
+    "ninja": {
+      "version": "1.13.2",
+      "source": "GitHub Actions Windows 2022 image"
+    },
+    "perl": {
+      "version": "5.32.1",
+      "source": "GitHub Actions Windows 2022 image"
+    },
+    "nasm": {
+      "version": "2.16.01",
+      "filename": "nasm-2.16.01-win64.zip",
+      "url": "https://www.nasm.us/pub/nasm/releasebuilds/2.16.01/win64/nasm-2.16.01-win64.zip",
+      "sha256": "029eed31faf0d2c5f95783294432cbea6c15bf633430f254bb3c1f195c67ca3a",
+      "max_bytes": 2097152,
+      "root": "nasm-2.16.01"
+    }
+  }
+}

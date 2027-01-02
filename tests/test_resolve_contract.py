@@ -22,7 +22,7 @@ CASE_EXPECTATIONS = {
         "identity": {"scheme": "doi", "value": "10.1000/missing", "is_strong": True, "class_": "global"},
     },
     "doi_identifier_mismatch": {
-        "identity_state": "fabricated",
+        "identity_state": "declared_identifier_failed",
         "identity": {"scheme": "doi", "value": "10.1000/wrong", "is_strong": True, "class_": "global"},
     },
     "pmid_pubmed_confirms_after_epmc_empty": {

@@ -14,6 +14,22 @@
     },
     "responses": [
       {
+        "match": "doi.org/api/handles/10.1000/valid",
+        "json": {
+          "responseCode": 1,
+          "handle": "10.1000/valid"
+        }
+      },
+      {
+        "match": "doi.org/doiRA/10.1000/valid",
+        "json": [
+          {
+            "DOI": "10.1000/valid",
+            "RA": "Crossref"
+          }
+        ]
+      },
+      {
         "match": "api.crossref.org/works/10.1000/valid",
         "json": {
           "message": {
@@ -30,6 +46,10 @@
             ]
           }
         }
+      },
+      {
+        "match": "www.ebi.ac.uk/europepmc/webservices/rest/search",
+        "network_error": "offline fixture: Europe PMC unreachable"
       }
     ],
     "expected": {
@@ -76,6 +96,7 @@
         "source_type_evidence": [],
         "indexability": "low",
         "checks_completed": [
+          "doi.org",
           "crossref",
           "europepmc"
         ],
@@ -115,7 +136,7 @@
         },
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "complete",
@@ -135,10 +156,21 @@
       "attempts": [
         {
           "status": "resolved",
+          "via": "doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/valid",
+          "reason": "DOI.org WhichRA registration check: resolved; agency=crossref; request_url=https://doi.org/doiRA/10.1000/valid",
+          "identifiers": {
+            "doi": "10.1000/valid"
+          },
+          "http_status": 200
+        },
+        {
+          "status": "resolved",
           "via": "crossref",
           "matched_title": "Treatment effects",
           "abstract": "An abstract.",
           "retracted": false,
+          "retraction_basis": null,
           "reason": null,
           "metadata_match": {
             "score": 0.0,
@@ -166,10 +198,10 @@
           "via": "europepmc",
           "enrichment_only": true,
           "status": "unresolved",
-          "reason": "network: AssertionError"
+          "reason": "network: URLError"
         }
       ],
-      "checked_at": "2026-09-13T08:25:54.162401+00:00",
+      "checked_at": "2026-12-20T17:16:10.672749+00:00",
       "identity": {
         "scheme": "doi",
         "value": "10.1000/valid",
@@ -207,7 +239,9 @@
           "retracted": false,
           "resolver_via": "crossref",
           "attempt_via": "crossref"
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -252,7 +286,9 @@
           "outcome": "not_retracted",
           "detail": {
             "checked_via": "authority_metadata",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -262,7 +298,7 @@
           "detail": {
             "status": "resolved",
             "via": "crossref",
-            "attempt_count": 2
+            "attempt_count": 3
           },
           "at": "stage_06"
         }
@@ -284,6 +320,15 @@
     },
     "responses": [
       {
+        "match": "doi.org/doiRA/10.1000/missing",
+        "json": [
+          {
+            "DOI": "10.1000/missing",
+            "status": "DOI does not exist"
+          }
+        ]
+      },
+      {
         "match": "api.crossref.org/works/10.1000/missing",
         "http_error": 404
       },
@@ -304,7 +349,7 @@
       "ref_id": "golden-doi-not-found",
       "ref_number": 2,
       "status": "not_found",
-      "via": "crossref+doi.org",
+      "via": "doi.org",
       "matched_title": null,
       "abstract": null,
       "retracted": false,
@@ -316,7 +361,7 @@
       "title_flag": null,
       "resolution_basis": "doi",
       "existence_confidence": "high",
-      "reason": "DOI not found on Crossref or DOI resolver (hard identifier error)",
+      "reason": "DOI.org WhichRA registration check: not_found; status=DOI does not exist; request_url=https://doi.org/doiRA/10.1000/missing",
       "reference_status_tag": "suspected_fabricated",
       "fabrication_risk": "high",
       "tag_reason": "strong identifier failed or points elsewhere, and independent metadata did not corroborate the source identity",
@@ -331,7 +376,6 @@
         "source_type_evidence": [],
         "indexability": "low",
         "checks_completed": [
-          "crossref",
           "doi.org",
           "crossref_metadata"
         ],
@@ -347,7 +391,7 @@
           "reason": "no usable parsed title; raw-citation search found no candidate"
         },
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "refuted",
           "identity_status": "not_identified",
           "check_status": "complete",
@@ -358,8 +402,8 @@
               "field": "doi",
               "cited_value": "10.1000/missing",
               "observed_value": null,
-              "source": "crossref+doi.org",
-              "basis": "DOI not found on Crossref or DOI resolver (hard identifier error)"
+              "source": "doi.org",
+              "basis": "DOI.org WhichRA registration check: not_found; status=DOI does not exist; request_url=https://doi.org/doiRA/10.1000/missing"
             }
           ]
         },
@@ -376,7 +420,7 @@
       },
       "identifier_check": {
         "status": "not_found",
-        "reason": "DOI not found on Crossref or DOI resolver (hard identifier error)",
+        "reason": "DOI.org WhichRA registration check: not_found; status=DOI does not exist; request_url=https://doi.org/doiRA/10.1000/missing",
         "fallback_attempted": true,
         "fallback_status": "unverified",
         "fallback_via": "crossref_metadata",
@@ -387,13 +431,13 @@
       "attempts": [
         {
           "status": "not_found",
-          "via": "crossref",
-          "reason": "DOI not found on Crossref (404; hard identifier error)"
-        },
-        {
-          "status": "not_found",
           "via": "doi.org",
-          "reason": "DOI not found by DOI resolver (HTTP 404)"
+          "record_id": "https://doi.org/doiRA/10.1000/missing",
+          "reason": "DOI.org WhichRA registration check: not_found; status=DOI does not exist; request_url=https://doi.org/doiRA/10.1000/missing",
+          "identifiers": {
+            "doi": "10.1000/missing"
+          },
+          "http_status": 200
         },
         {
           "attempt_kind": "identifier_fallback",
@@ -425,16 +469,18 @@
         "abstract": null,
         "matched_title": null,
         "work_type": null,
-        "via": "crossref+doi.org"
+        "via": "doi.org"
       },
       "retraction": {
         "status": "unknown",
         "checked_via": "none",
         "evidence": {
           "retracted": false,
-          "resolver_via": "crossref+doi.org",
+          "resolver_via": "doi.org",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -461,7 +507,7 @@
           "outcome": "failed",
           "detail": {
             "status": "not_found",
-            "via": "crossref+doi.org"
+            "via": "doi.org"
           },
           "at": "stage_03"
         },
@@ -480,7 +526,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -489,8 +537,8 @@
           "outcome": "fabricated",
           "detail": {
             "status": "not_found",
-            "via": "crossref+doi.org",
-            "attempt_count": 3
+            "via": "doi.org",
+            "attempt_count": 2
           },
           "at": "stage_06"
         }
@@ -512,6 +560,22 @@
     },
     "responses": [
       {
+        "match": "doi.org/api/handles/10.1000/wrong",
+        "json": {
+          "responseCode": 1,
+          "handle": "10.1000/wrong"
+        }
+      },
+      {
+        "match": "doi.org/doiRA/10.1000/wrong",
+        "json": [
+          {
+            "DOI": "10.1000/wrong",
+            "RA": "Crossref"
+          }
+        ]
+      },
+      {
         "match": "api.crossref.org/works/10.1000/wrong",
         "json": {
           "message": {
@@ -529,6 +593,10 @@
             "items": []
           }
         }
+      },
+      {
+        "match": "www.ebi.ac.uk/europepmc/webservices/rest/search",
+        "network_error": "offline fixture: Europe PMC unreachable"
       }
     ],
     "expected": {
@@ -548,9 +616,9 @@
       "resolution_basis": "doi",
       "existence_confidence": "high",
       "reason": null,
-      "reference_status_tag": "suspected_fabricated",
-      "fabrication_risk": "high",
-      "tag_reason": "strong identifier failed or points elsewhere, and independent metadata did not corroborate the source identity",
+      "reference_status_tag": "identifier_error_unresolved",
+      "fabrication_risk": "unknown",
+      "tag_reason": "the declared DOI did not establish the cited work; missing or incompatible search metadata does not establish fabrication",
       "evidence_profile": {
         "has_identifier": true,
         "has_searchable_title": true,
@@ -562,6 +630,7 @@
         "source_type_evidence": [],
         "indexability": "low",
         "checks_completed": [
+          "doi.org",
           "crossref",
           "europepmc",
           "openalex",
@@ -608,21 +677,12 @@
           "reason": "no usable parsed title; raw-citation search found no candidate"
         },
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
-          "outcome": "refuted",
+          "rule_version": "bibliographic-adjudication/v12",
+          "outcome": "checks_incomplete",
           "identity_status": "not_identified",
           "check_status": "complete",
           "correction_status": "not_found",
-          "refutations": [
-            {
-              "kind": "identifier_targets_other_work",
-              "field": "doi",
-              "cited_value": "10.1000/wrong",
-              "observed_value": "Completely different paper about astronomy",
-              "source": "crossref",
-              "basis": "identifier metadata contradicts the cited work"
-            }
-          ]
+          "refutations": []
         },
         "synthetic_reference_risk": {
           "score": 3,
@@ -649,10 +709,21 @@
       "attempts": [
         {
           "status": "resolved",
+          "via": "doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/wrong",
+          "reason": "DOI.org WhichRA registration check: resolved; agency=crossref; request_url=https://doi.org/doiRA/10.1000/wrong",
+          "identifiers": {
+            "doi": "10.1000/wrong"
+          },
+          "http_status": 200
+        },
+        {
+          "status": "resolved",
           "via": "crossref",
           "matched_title": "Completely different paper about astronomy",
           "abstract": null,
           "retracted": false,
+          "retraction_basis": null,
           "reason": null,
           "metadata_match": {
             "score": 0.0,
@@ -674,7 +745,7 @@
           "via": "europepmc",
           "enrichment_only": true,
           "status": "unresolved",
-          "reason": "network: AssertionError"
+          "reason": "network: URLError"
         },
         {
           "via": "openalex",
@@ -702,14 +773,14 @@
           }
         }
       ],
-      "checked_at": "2026-09-13T08:25:55.424314+00:00",
+      "checked_at": "2026-12-20T17:16:12.175677+00:00",
       "identity": {
         "scheme": "doi",
         "value": "10.1000/wrong",
         "is_strong": true,
         "class_": "global"
       },
-      "identity_state": "fabricated",
+      "identity_state": "declared_identifier_failed",
       "evidence_payload": {
         "fulltext_links": [],
         "auxiliary_fulltext_links": [],
@@ -727,7 +798,9 @@
           "retracted": false,
           "resolver_via": "crossref",
           "attempt_via": "crossref"
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -760,11 +833,11 @@
         },
         {
           "stage": "weak_aggregation",
-          "outcome": "fabricated",
+          "outcome": "declared_identifier_failed",
           "detail": {
             "status": "identifier_mismatch",
-            "reference_status_tag": "suspected_fabricated",
-            "fabrication_risk": "high"
+            "reference_status_tag": "identifier_error_unresolved",
+            "fabrication_risk": "unknown"
           },
           "at": "stage_04"
         },
@@ -773,17 +846,19 @@
           "outcome": "not_retracted",
           "detail": {
             "checked_via": "authority_metadata",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
         {
           "stage": "final_resolution",
-          "outcome": "fabricated",
+          "outcome": "declared_identifier_failed",
           "detail": {
             "status": "identifier_mismatch",
             "via": "crossref",
-            "attempt_count": 5
+            "attempt_count": 6
           },
           "at": "stage_06"
         }
@@ -868,7 +943,7 @@
         "metadata_match": null,
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "complete",
@@ -934,7 +1009,9 @@
           "retracted": false,
           "resolver_via": "pubmed",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -979,7 +1056,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -1069,6 +1148,18 @@
             }
           ]
         }
+      },
+      {
+        "match": "https://proceedings.neurips.cc/paper/2017",
+        "text": "<html><body><ul></ul></body></html>"
+      },
+      {
+        "match": "https://proceedings.neurips.cc/paper/2016",
+        "text": "<html><body><ul></ul></body></html>"
+      },
+      {
+        "match": "https://proceedings.neurips.cc/paper/2018",
+        "text": "<html><body><ul></ul></body></html>"
       }
     ],
     "expected": {
@@ -1079,40 +1170,50 @@
       "matched_title": "Attention Is All You Need",
       "abstract": null,
       "retracted": false,
-      "fulltext_exists": true,
+      "fulltext_exists": "unknown",
       "oa_status": "open",
       "work_type": null,
       "fulltext_links": [
         {
           "url": "https://doi.org/10.48550/arXiv.1706.03762",
           "content_type": "doi",
-          "discovered_via": "openalex_search",
           "identity_context": {
             "title": "Attention Is All You Need",
-            "year": 2017,
-            "identifiers": {
-              "doi": "10.48550/arXiv.1706.03762"
-            },
-            "provider": "openalex_search",
-            "source_confidence": 0.85,
-            "canonical_host": false
-          }
-        },
-        {
-          "url": "https://arxiv.org/pdf/1706.03762",
-          "content_type": "pdf",
-          "discovered_via": "openalex_search",
-          "identity_context": {
-            "title": "Attention Is All You Need",
+            "authors": [
+              "Ashish Vaswani"
+            ],
             "year": 2017,
             "identifiers": {
               "doi": "10.48550/arXiv.1706.03762",
-              "arxiv_id": "1706.03762"
+              "openalex_id": "https://openalex.org/W1"
             },
-            "provider": "openalex_search",
+            "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W1",
+            "source_confidence": 0.85,
+            "canonical_host": false
+          },
+          "discovered_via": "openalex_search"
+        },
+        {
+          "url": "https://arxiv.org/pdf/1706.03762",
+          "content_type": "link",
+          "identity_context": {
+            "title": "Attention Is All You Need",
+            "authors": [
+              "Ashish Vaswani"
+            ],
+            "year": 2017,
+            "identifiers": {
+              "doi": "10.48550/arXiv.1706.03762",
+              "arxiv_id": "1706.03762",
+              "openalex_id": "https://openalex.org/W1"
+            },
+            "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W1",
             "source_confidence": 0.85,
             "canonical_host": true
-          }
+          },
+          "discovered_via": "openalex_search"
         }
       ],
       "title_overlap": 1.0,
@@ -1137,7 +1238,8 @@
           "europepmc",
           "crossref_metadata",
           "openalex_search",
-          "identifier_validation:crossref",
+          "identifier_authority:doi.org",
+          "neurips_search",
           "openalex",
           "pubmed"
         ],
@@ -1177,7 +1279,7 @@
         },
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "incomplete",
@@ -1191,10 +1293,10 @@
           "signals": []
         },
         "fulltext_availability": {
-          "status": "available",
+          "status": "unknown",
           "scope": "provider",
           "observed_by": "openalex_search",
-          "reason": "OpenAlex exposed a fetchable full-text location"
+          "reason": "provider returned no known full-text location"
         }
       },
       "identifier_check": null,
@@ -1230,7 +1332,7 @@
           },
           "identity_search": {
             "resolver": "crossref",
-            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Attention+Is+All+You+Need+vaswani&rows=5&filter=from-pub-date%3A2016%2Cuntil-pub-date%3A2018 | https://api.crossref.org/works?query.bibliographic=Attention+Is+All+You+Need+vaswani&rows=5 | https://api.crossref.org/works?query.bibliographic=Attention+Is+All+You+Need&rows=5 | https://api.crossref.org/works?query.bibliographic=Vaswani+A.+Attention+Is+All+You+Need.+NeurIPS.+2017.&rows=5",
+            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Attention+Is+All+You+Need+vaswani&rows=5&filter=from-pub-date%3A2016%2Cuntil-pub-date%3A2018 | https://api.crossref.org/works?query.bibliographic=Vaswani+A.+Attention+Is+All+You+Need.+NeurIPS.+2017.&rows=5",
             "completion": "complete",
             "outcome": "candidate_incompatible"
           }
@@ -1244,22 +1346,38 @@
           "reason": "OpenAlex title search match",
           "resolution_basis": "metadata_search",
           "existence_confidence": "medium",
-          "fulltext_exists": true,
+          "fulltext_exists": "unknown",
           "fulltext_availability": {
-            "status": "available",
+            "status": "unknown",
             "scope": "provider",
             "observed_by": "openalex_search",
-            "reason": "OpenAlex exposed a fetchable full-text location"
+            "reason": "provider returned no known full-text location"
           },
           "oa_status": "open",
           "fulltext_links": [
             {
               "url": "https://doi.org/10.48550/arXiv.1706.03762",
-              "content_type": "doi"
+              "content_type": "doi",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W1",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W1"
+                },
+                "title": "Attention Is All You Need"
+              }
             },
             {
               "url": "https://arxiv.org/pdf/1706.03762",
-              "content_type": "pdf"
+              "content_type": "link",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W1",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W1"
+                },
+                "title": "Attention Is All You Need"
+              }
             }
           ],
           "metadata_match": {
@@ -1272,28 +1390,81 @@
             "matched_year": 2017,
             "venue_overlap": null,
             "matched_venue": null
+          },
+          "matched_authors": [
+            "Ashish Vaswani"
+          ],
+          "matched_year": 2017
+        },
+        {
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
+          },
+          "enrichment_only": true
+        },
+        {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "record_id": "https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
           }
         },
         {
           "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.48550/arXiv.1706.03762"
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
+          },
+          "enrichment_only": true
+        },
+        {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "record_id": "https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
+          }
+        },
+        {
+          "status": "unverified",
+          "via": "neurips_search",
+          "reason": "no official NeurIPS proceedings match",
+          "resolution_basis": "metadata_search",
+          "existence_confidence": "low"
         },
         {
           "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.48550/arXiv.1706.03762"
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
+          },
+          "enrichment_only": true
         },
         {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
           "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.48550/arXiv.1706.03762"
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "record_id": "https://doi.org/api/handles/10.48550/arxiv.1706.03762",
+          "identifiers": {
+            "doi": "10.48550/arXiv.1706.03762"
+          }
         },
         {
           "via": "europepmc",
@@ -1310,11 +1481,27 @@
           "fulltext_links": [
             {
               "url": "https://doi.org/10.48550/arXiv.1706.03762",
-              "content_type": "doi"
+              "content_type": "doi",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W1",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W1"
+                },
+                "title": "Attention Is All You Need"
+              }
             },
             {
               "url": "https://arxiv.org/pdf/1706.03762",
-              "content_type": "pdf"
+              "content_type": "link",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W1",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W1"
+                },
+                "title": "Attention Is All You Need"
+              }
             }
           ],
           "reason": null
@@ -1327,39 +1514,85 @@
         }
       ],
       "checked_at": "2026-09-13T08:25:56.803648+00:00",
+      "selected_metadata_receipt": {
+        "version": 1,
+        "provider": "openalex",
+        "record_identity": {
+          "scheme": "doi",
+          "value": "10.48550/arXiv.1706.03762"
+        },
+        "selected_title": "Attention Is All You Need",
+        "selected_identifiers": [
+          {
+            "scheme": "doi",
+            "value": "10.48550/arXiv.1706.03762"
+          }
+        ],
+        "author_projection": {
+          "source_field": "authorships",
+          "source_array_present": true,
+          "source_item_count": 1,
+          "retained_source_indexes": [
+            0
+          ],
+          "projection_lossless": true,
+          "order_preserved": true,
+          "records": [
+            {
+              "name": "Ashish Vaswani",
+              "literal": "Ashish Vaswani"
+            }
+          ]
+        },
+        "venue_variants": []
+      },
+      "matched_authors": [
+        "Ashish Vaswani"
+      ],
+      "matched_author_records": [
+        {
+          "name": "Ashish Vaswani",
+          "literal": "Ashish Vaswani"
+        }
+      ],
+      "matched_year": 2017,
       "fulltext_availability": {
-        "status": "available",
+        "status": "unknown",
         "scope": "provider",
         "observed_by": "openalex_search",
-        "reason": "OpenAlex exposed a fetchable full-text location"
+        "reason": "provider returned no known full-text location"
       },
       "auxiliary_fulltext_links": [
         {
           "url": "https://doi.org/10.48550/arXiv.1706.03762",
           "content_type": "doi",
-          "discovered_via": "openalex",
-          "identity_context": {
-            "title": "Attention Is All You Need",
-            "identifiers": {
-              "doi": "10.48550/arXiv.1706.03762"
-            },
-            "provider": "openalex",
-            "canonical_host": false
-          }
-        },
-        {
-          "url": "https://arxiv.org/pdf/1706.03762",
-          "content_type": "pdf",
-          "discovered_via": "openalex",
           "identity_context": {
             "title": "Attention Is All You Need",
             "identifiers": {
               "doi": "10.48550/arXiv.1706.03762",
-              "arxiv_id": "1706.03762"
+              "openalex_id": "https://openalex.org/W1"
             },
             "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W1",
+            "canonical_host": false
+          },
+          "discovered_via": "openalex"
+        },
+        {
+          "url": "https://arxiv.org/pdf/1706.03762",
+          "content_type": "link",
+          "identity_context": {
+            "title": "Attention Is All You Need",
+            "identifiers": {
+              "doi": "10.48550/arXiv.1706.03762",
+              "arxiv_id": "1706.03762",
+              "openalex_id": "https://openalex.org/W1"
+            },
+            "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W1",
             "canonical_host": true
-          }
+          },
+          "discovered_via": "openalex"
         }
       ],
       "identity": {
@@ -1374,75 +1607,89 @@
           {
             "url": "https://doi.org/10.48550/arXiv.1706.03762",
             "content_type": "doi",
-            "discovered_via": "openalex_search",
             "identity_context": {
               "title": "Attention Is All You Need",
-              "year": 2017,
-              "identifiers": {
-                "doi": "10.48550/arXiv.1706.03762"
-              },
-              "provider": "openalex_search",
-              "source_confidence": 0.85,
-              "canonical_host": false
-            }
-          },
-          {
-            "url": "https://arxiv.org/pdf/1706.03762",
-            "content_type": "pdf",
-            "discovered_via": "openalex_search",
-            "identity_context": {
-              "title": "Attention Is All You Need",
+              "authors": [
+                "Ashish Vaswani"
+              ],
               "year": 2017,
               "identifiers": {
                 "doi": "10.48550/arXiv.1706.03762",
-                "arxiv_id": "1706.03762"
+                "openalex_id": "https://openalex.org/W1"
               },
-              "provider": "openalex_search",
+              "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W1",
+              "source_confidence": 0.85,
+              "canonical_host": false
+            },
+            "discovered_via": "openalex_search"
+          },
+          {
+            "url": "https://arxiv.org/pdf/1706.03762",
+            "content_type": "link",
+            "identity_context": {
+              "title": "Attention Is All You Need",
+              "authors": [
+                "Ashish Vaswani"
+              ],
+              "year": 2017,
+              "identifiers": {
+                "doi": "10.48550/arXiv.1706.03762",
+                "arxiv_id": "1706.03762",
+                "openalex_id": "https://openalex.org/W1"
+              },
+              "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W1",
               "source_confidence": 0.85,
               "canonical_host": true
-            }
+            },
+            "discovered_via": "openalex_search"
           }
         ],
         "auxiliary_fulltext_links": [
           {
             "url": "https://doi.org/10.48550/arXiv.1706.03762",
             "content_type": "doi",
-            "discovered_via": "openalex",
-            "identity_context": {
-              "title": "Attention Is All You Need",
-              "identifiers": {
-                "doi": "10.48550/arXiv.1706.03762"
-              },
-              "provider": "openalex",
-              "canonical_host": false
-            }
-          },
-          {
-            "url": "https://arxiv.org/pdf/1706.03762",
-            "content_type": "pdf",
-            "discovered_via": "openalex",
             "identity_context": {
               "title": "Attention Is All You Need",
               "identifiers": {
                 "doi": "10.48550/arXiv.1706.03762",
-                "arxiv_id": "1706.03762"
+                "openalex_id": "https://openalex.org/W1"
               },
               "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W1",
+              "canonical_host": false
+            },
+            "discovered_via": "openalex"
+          },
+          {
+            "url": "https://arxiv.org/pdf/1706.03762",
+            "content_type": "link",
+            "identity_context": {
+              "title": "Attention Is All You Need",
+              "identifiers": {
+                "doi": "10.48550/arXiv.1706.03762",
+                "arxiv_id": "1706.03762",
+                "openalex_id": "https://openalex.org/W1"
+              },
+              "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W1",
               "canonical_host": true
-            }
+            },
+            "discovered_via": "openalex"
           }
         ],
         "oa_status": "open",
-        "fulltext_exists": true,
+        "fulltext_exists": "unknown",
         "abstract": null,
         "matched_title": "Attention Is All You Need",
         "work_type": null,
         "via": "openalex_search",
         "fulltext_availability": {
-          "status": "available",
+          "status": "unknown",
           "scope": "provider",
           "observed_by": "openalex_search",
-          "reason": "OpenAlex exposed a fetchable full-text location"
+          "reason": "provider returned no known full-text location"
         }
       },
       "retraction": {
@@ -1452,7 +1699,9 @@
           "retracted": false,
           "resolver_via": "openalex_search",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -1481,7 +1730,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_03"
         },
@@ -1491,7 +1742,7 @@
           "detail": {
             "status": "resolved",
             "via": "openalex_search",
-            "attempt_count": 9
+            "attempt_count": 13
           },
           "at": "stage_04"
         }
@@ -1599,39 +1850,49 @@
       "matched_title": "Neural Attention for Translation Tasks",
       "abstract": null,
       "retracted": false,
-      "fulltext_exists": true,
+      "fulltext_exists": "unknown",
       "oa_status": "open",
       "work_type": null,
       "fulltext_links": [
         {
           "url": "https://doi.org/10.1000/good",
           "content_type": "doi",
-          "discovered_via": "openalex_search",
           "identity_context": {
             "title": "Neural Attention for Translation Tasks",
+            "authors": [
+              "Jane Doe"
+            ],
             "year": 2016,
             "identifiers": {
-              "doi": "10.1000/good"
+              "doi": "10.1000/good",
+              "openalex_id": "https://openalex.org/W-good"
             },
-            "provider": "openalex_search",
+            "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W-good",
             "source_confidence": 0.85,
             "canonical_host": false
-          }
+          },
+          "discovered_via": "openalex_search"
         },
         {
           "url": "https://example.org/neural-attention.pdf",
-          "content_type": "pdf",
-          "discovered_via": "openalex_search",
+          "content_type": "link",
           "identity_context": {
             "title": "Neural Attention for Translation Tasks",
+            "authors": [
+              "Jane Doe"
+            ],
             "year": 2016,
             "identifiers": {
-              "doi": "10.1000/good"
+              "doi": "10.1000/good",
+              "openalex_id": "https://openalex.org/W-good"
             },
-            "provider": "openalex_search",
+            "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W-good",
             "source_confidence": 0.85,
             "canonical_host": false
-          }
+          },
+          "discovered_via": "openalex_search"
         }
       ],
       "title_overlap": 1.0,
@@ -1656,7 +1917,7 @@
           "europepmc",
           "crossref_metadata",
           "openalex_search",
-          "identifier_validation:crossref",
+          "identifier_authority:doi.org",
           "acl_search",
           "openalex",
           "pubmed"
@@ -1697,7 +1958,7 @@
         },
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "incomplete",
@@ -1711,10 +1972,10 @@
           "signals": []
         },
         "fulltext_availability": {
-          "status": "available",
+          "status": "unknown",
           "scope": "provider",
           "observed_by": "openalex_search",
-          "reason": "OpenAlex exposed a fetchable full-text location"
+          "reason": "provider returned no known full-text location"
         }
       },
       "identifier_check": null,
@@ -1750,7 +2011,7 @@
           },
           "identity_search": {
             "resolver": "crossref",
-            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Neural+Attention+for+Translation+Tasks+doe&rows=5&filter=from-pub-date%3A2015%2Cuntil-pub-date%3A2017 | https://api.crossref.org/works?query.bibliographic=Neural+Attention+for+Translation+Tasks+doe&rows=5 | https://api.crossref.org/works?query.bibliographic=Doe+J%2C+Smith+A.+Neural+Attention+for+Translation+Tasks.+EMNLP.+2016.&rows=5",
+            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Neural+Attention+for+Translation+Tasks+doe&rows=5&filter=from-pub-date%3A2015%2Cuntil-pub-date%3A2017 | https://api.crossref.org/works?query.bibliographic=Doe+J%2C+Smith+A.+Neural+Attention+for+Translation+Tasks.+EMNLP.+2016.&rows=5",
             "completion": "complete",
             "outcome": "candidate_incompatible"
           }
@@ -1764,22 +2025,38 @@
           "reason": "OpenAlex title search match",
           "resolution_basis": "metadata_search",
           "existence_confidence": "medium",
-          "fulltext_exists": true,
+          "fulltext_exists": "unknown",
           "fulltext_availability": {
-            "status": "available",
+            "status": "unknown",
             "scope": "provider",
             "observed_by": "openalex_search",
-            "reason": "OpenAlex exposed a fetchable full-text location"
+            "reason": "provider returned no known full-text location"
           },
           "oa_status": "open",
           "fulltext_links": [
             {
               "url": "https://doi.org/10.1000/good",
-              "content_type": "doi"
+              "content_type": "doi",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W-good",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W-good"
+                },
+                "title": "Neural Attention for Translation Tasks"
+              }
             },
             {
               "url": "https://example.org/neural-attention.pdf",
-              "content_type": "pdf"
+              "content_type": "link",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W-good",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W-good"
+                },
+                "title": "Neural Attention for Translation Tasks"
+              }
             }
           ],
           "metadata_match": {
@@ -1792,28 +2069,53 @@
             "matched_year": 2016,
             "venue_overlap": null,
             "matched_venue": null
+          },
+          "matched_authors": [
+            "Jane Doe"
+          ],
+          "matched_year": 2016
+        },
+        {
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/good",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
+          },
+          "enrichment_only": true
+        },
+        {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.1000/good",
+          "record_id": "https://doi.org/api/handles/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
           }
         },
         {
           "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.1000/good"
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/good",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
+          },
+          "enrichment_only": true
         },
         {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
           "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.1000/good"
-        },
-        {
-          "status": "unresolved",
-          "via": "identifier_validation:crossref",
-          "reason": "network: AssertionError",
-          "identifier_type": "doi",
-          "identifier_value": "10.1000/good"
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.1000/good",
+          "record_id": "https://doi.org/api/handles/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
+          }
         },
         {
           "status": "unresolved",
@@ -1822,6 +2124,27 @@
           "error_type": "network",
           "error_reason": "network: AssertionError",
           "retryable": true
+        },
+        {
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/good",
+          "reason": "DOI.org WhichRA registration check: unresolved; network: AssertionError; request_url=https://doi.org/doiRA/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
+          },
+          "enrichment_only": true
+        },
+        {
+          "attempt_kind": "identifier_fallback",
+          "provider_via": "doi.org",
+          "status": "unresolved",
+          "via": "identifier_authority:doi.org",
+          "reason": "DOI.org Handle authority check: unresolved; network: AssertionError; request_url=https://doi.org/api/handles/10.1000/good",
+          "record_id": "https://doi.org/api/handles/10.1000/good",
+          "identifiers": {
+            "doi": "10.1000/good"
+          }
         },
         {
           "via": "europepmc",
@@ -1838,7 +2161,15 @@
           "fulltext_links": [
             {
               "url": "https://doi.org/10.1000/noise",
-              "content_type": "doi"
+              "content_type": "doi",
+              "identity_context": {
+                "provider": "openalex",
+                "provider_record_id": "https://openalex.org/W-noise",
+                "identifiers": {
+                  "openalex_id": "https://openalex.org/W-noise"
+                },
+                "title": "Completely unrelated astronomy survey"
+              }
             }
           ],
           "reason": null
@@ -1851,25 +2182,69 @@
         }
       ],
       "checked_at": "2026-09-13T08:25:57.465629+00:00",
+      "selected_metadata_receipt": {
+        "version": 1,
+        "provider": "openalex",
+        "record_identity": {
+          "scheme": "doi",
+          "value": "10.1000/good"
+        },
+        "selected_title": "Neural Attention for Translation Tasks",
+        "selected_identifiers": [
+          {
+            "scheme": "doi",
+            "value": "10.1000/good"
+          }
+        ],
+        "author_projection": {
+          "source_field": "authorships",
+          "source_array_present": true,
+          "source_item_count": 1,
+          "retained_source_indexes": [
+            0
+          ],
+          "projection_lossless": true,
+          "order_preserved": true,
+          "records": [
+            {
+              "name": "Jane Doe",
+              "literal": "Jane Doe"
+            }
+          ]
+        },
+        "venue_variants": []
+      },
+      "matched_authors": [
+        "Jane Doe"
+      ],
+      "matched_author_records": [
+        {
+          "name": "Jane Doe",
+          "literal": "Jane Doe"
+        }
+      ],
+      "matched_year": 2016,
       "fulltext_availability": {
-        "status": "available",
+        "status": "unknown",
         "scope": "provider",
         "observed_by": "openalex_search",
-        "reason": "OpenAlex exposed a fetchable full-text location"
+        "reason": "provider returned no known full-text location"
       },
       "auxiliary_fulltext_links": [
         {
           "url": "https://doi.org/10.1000/noise",
           "content_type": "doi",
-          "discovered_via": "openalex",
           "identity_context": {
             "title": "Completely unrelated astronomy survey",
             "identifiers": {
-              "doi": "10.1000/noise"
+              "doi": "10.1000/noise",
+              "openalex_id": "https://openalex.org/W-noise"
             },
             "provider": "openalex",
+            "provider_record_id": "https://openalex.org/W-noise",
             "canonical_host": false
-          }
+          },
+          "discovered_via": "openalex"
         }
       ],
       "identity": {
@@ -1884,60 +2259,72 @@
           {
             "url": "https://doi.org/10.1000/good",
             "content_type": "doi",
-            "discovered_via": "openalex_search",
             "identity_context": {
               "title": "Neural Attention for Translation Tasks",
+              "authors": [
+                "Jane Doe"
+              ],
               "year": 2016,
               "identifiers": {
-                "doi": "10.1000/good"
+                "doi": "10.1000/good",
+                "openalex_id": "https://openalex.org/W-good"
               },
-              "provider": "openalex_search",
+              "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W-good",
               "source_confidence": 0.85,
               "canonical_host": false
-            }
+            },
+            "discovered_via": "openalex_search"
           },
           {
             "url": "https://example.org/neural-attention.pdf",
-            "content_type": "pdf",
-            "discovered_via": "openalex_search",
+            "content_type": "link",
             "identity_context": {
               "title": "Neural Attention for Translation Tasks",
+              "authors": [
+                "Jane Doe"
+              ],
               "year": 2016,
               "identifiers": {
-                "doi": "10.1000/good"
+                "doi": "10.1000/good",
+                "openalex_id": "https://openalex.org/W-good"
               },
-              "provider": "openalex_search",
+              "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W-good",
               "source_confidence": 0.85,
               "canonical_host": false
-            }
+            },
+            "discovered_via": "openalex_search"
           }
         ],
         "auxiliary_fulltext_links": [
           {
             "url": "https://doi.org/10.1000/noise",
             "content_type": "doi",
-            "discovered_via": "openalex",
             "identity_context": {
               "title": "Completely unrelated astronomy survey",
               "identifiers": {
-                "doi": "10.1000/noise"
+                "doi": "10.1000/noise",
+                "openalex_id": "https://openalex.org/W-noise"
               },
               "provider": "openalex",
+              "provider_record_id": "https://openalex.org/W-noise",
               "canonical_host": false
-            }
+            },
+            "discovered_via": "openalex"
           }
         ],
         "oa_status": "open",
-        "fulltext_exists": true,
+        "fulltext_exists": "unknown",
         "abstract": null,
         "matched_title": "Neural Attention for Translation Tasks",
         "work_type": null,
         "via": "openalex_search",
         "fulltext_availability": {
-          "status": "available",
+          "status": "unknown",
           "scope": "provider",
           "observed_by": "openalex_search",
-          "reason": "OpenAlex exposed a fetchable full-text location"
+          "reason": "provider returned no known full-text location"
         }
       },
       "retraction": {
@@ -1947,7 +2334,9 @@
           "retracted": false,
           "resolver_via": "openalex_search",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -1976,7 +2365,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_03"
         },
@@ -1986,7 +2377,7 @@
           "detail": {
             "status": "resolved",
             "via": "openalex_search",
-            "attempt_count": 10
+            "attempt_count": 13
           },
           "at": "stage_04"
         }
@@ -2086,9 +2477,9 @@
       "resolution_basis": "metadata_search",
       "existence_confidence": "medium",
       "reason": "arXiv title search match (overlap 1.000)",
-      "reference_status_tag": "weakly_verified",
+      "reference_status_tag": "verified",
       "fabrication_risk": "low",
-      "tag_reason": "metadata/catalog match found, but identifier-level evidence is absent",
+      "tag_reason": "an admitted strong identifier confirms the source identity; it does not confirm every citation detail",
       "evidence_profile": {
         "has_identifier": false,
         "has_searchable_title": true,
@@ -2126,7 +2517,7 @@
         },
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "incomplete",
@@ -2159,7 +2550,7 @@
           "reason": "no metadata candidate on Crossref",
           "identity_search": {
             "resolver": "crossref",
-            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Sequence+to+Sequence+Learning+with+Neural+Networks+sutskever&rows=5&filter=from-pub-date%3A2013%2Cuntil-pub-date%3A2015 | https://api.crossref.org/works?query.bibliographic=Sequence+to+Sequence+Learning+with+Neural+Networks+sutskever&rows=5 | https://api.crossref.org/works?query.bibliographic=Sequence+to+Sequence+Learning+with+Neural+Networks&rows=5 | https://api.crossref.org/works?query.bibliographic=Sutskever+I%2C+Vinyals+O%2C+Le+QV.+Sequence+to+Sequence+Learning+with+Neural+Networks.+2014.&rows=5",
+            "query_contract": "Crossref bounded bibliographic title search; issued request URLs: https://api.crossref.org/works?query.bibliographic=Sequence+to+Sequence+Learning+with+Neural+Networks+sutskever&rows=5&filter=from-pub-date%3A2013%2Cuntil-pub-date%3A2015 | https://api.crossref.org/works?query.bibliographic=Sutskever+I%2C+Vinyals+O%2C+Le+QV.+Sequence+to+Sequence+Learning+with+Neural+Networks.+2014.&rows=5",
             "completion": "complete",
             "outcome": "no_compatible_identity"
           }
@@ -2287,7 +2678,9 @@
           "retracted": false,
           "resolver_via": "arxiv_search",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -2335,7 +2728,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -2379,6 +2774,10 @@
       {
         "match": "raw.githubusercontent.com/acl-org/acl-anthology/master/data/xml/J93.xml",
         "text": "<?xml version='1.0' encoding='UTF-8'?><collection id='J93'><volume id='2' type='journal'><meta><booktitle>Computational Linguistics, Volume 19, Number 2, June 1993</booktitle><year>1993</year><journal-volume>19</journal-volume><journal-issue>2</journal-issue></meta><paper id='4'><title>Building a Large Annotated Corpus of English: The Penn Treebank</title><author><first>Mitchell P.</first><last>Marcus</last></author><author><first>Beatrice</first><last>Santorini</last></author><author><first>Mary Ann</first><last>Marcinkiewicz</last></author><pages>313-330</pages><url>J93-2004</url></paper></volume></collection>"
+      },
+      {
+        "match": "www.ebi.ac.uk/europepmc/webservices/rest/search",
+        "network_error": "offline fixture: Europe PMC unreachable"
       }
     ],
     "expected": {
@@ -2476,7 +2875,7 @@
         "metadata_match": null,
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "incomplete",
@@ -2531,7 +2930,7 @@
           "via": "europepmc",
           "enrichment_only": true,
           "status": "unresolved",
-          "reason": "network: AssertionError"
+          "reason": "network: URLError"
         }
       ],
       "checked_at": "2026-09-13T08:25:58.790490+00:00",
@@ -2610,7 +3009,9 @@
           "retracted": false,
           "resolver_via": "acl_search",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -2658,7 +3059,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -2756,7 +3159,7 @@
         "metadata_match": null,
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "complete",
@@ -2802,6 +3205,12 @@
       "matched_authors": [
         "Thomas S. Kuhn"
       ],
+      "matched_author_records": [
+        {
+          "name": "Thomas S. Kuhn",
+          "literal": "Thomas S. Kuhn"
+        }
+      ],
       "existence_corroboration": "corroborated",
       "book_availability": "unknown",
       "identity": {
@@ -2828,7 +3237,9 @@
           "retracted": false,
           "resolver_via": "openlibrary",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -2873,7 +3284,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -2957,7 +3370,7 @@
         "metadata_match": null,
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "checks_incomplete",
           "identity_status": "not_identified",
           "check_status": "incomplete",
@@ -2978,6 +3391,11 @@
           "via": "openlibrary+googlebooks",
           "reason": "book not found on OpenLibrary or Google Books; web search recommended (opt-in) to corroborate existence",
           "existence_corroboration": "searched_not_found"
+        },
+        {
+          "status": "unverified",
+          "via": "openlibrary+googlebooks",
+          "reason": "no catalog record confirms the cited book; absence is not evidence"
         }
       ],
       "checked_at": "2026-09-13T08:26:00.168078+00:00",
@@ -3006,7 +3424,9 @@
           "retracted": false,
           "resolver_via": "openlibrary+googlebooks",
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -3035,7 +3455,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_03"
         },
@@ -3045,7 +3467,7 @@
           "detail": {
             "status": "unverified",
             "via": "openlibrary+googlebooks",
-            "attempt_count": 1
+            "attempt_count": 2
           },
           "at": "stage_04"
         }
@@ -3067,6 +3489,22 @@
     },
     "responses": [
       {
+        "match": "doi.org/api/handles/10.1000/retracted",
+        "json": {
+          "responseCode": 1,
+          "handle": "10.1000/retracted"
+        }
+      },
+      {
+        "match": "doi.org/doiRA/10.1000/retracted",
+        "json": [
+          {
+            "DOI": "10.1000/retracted",
+            "RA": "Crossref"
+          }
+        ]
+      },
+      {
         "match": "api.crossref.org/works/10.1000/retracted",
         "json": {
           "message": {
@@ -3074,15 +3512,19 @@
               "Treatment effects"
             ],
             "type": "journal-article",
-            "relation": {
-              "is-retracted-by": [
-                {
-                  "id": "10.1000/retraction-notice"
-                }
-              ]
-            }
+            "updated-by": [
+              {
+                "type": "retraction",
+                "DOI": "10.1000/retraction-notice",
+                "source": "publisher"
+              }
+            ]
           }
         }
+      },
+      {
+        "match": "www.ebi.ac.uk/europepmc/webservices/rest/search",
+        "network_error": "offline fixture: Europe PMC unreachable"
       }
     ],
     "expected": {
@@ -3116,6 +3558,7 @@
         "source_type_evidence": [],
         "indexability": "low",
         "checks_completed": [
+          "doi.org",
           "crossref",
           "europepmc",
           "openalex",
@@ -3157,7 +3600,7 @@
         },
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "identified",
           "identity_status": "identified",
           "check_status": "complete",
@@ -3177,10 +3620,21 @@
       "attempts": [
         {
           "status": "resolved",
+          "via": "doi.org",
+          "record_id": "https://doi.org/doiRA/10.1000/retracted",
+          "reason": "DOI.org WhichRA registration check: resolved; agency=crossref; request_url=https://doi.org/doiRA/10.1000/retracted",
+          "identifiers": {
+            "doi": "10.1000/retracted"
+          },
+          "http_status": 200
+        },
+        {
+          "status": "resolved",
           "via": "crossref",
           "matched_title": "Treatment effects",
           "abstract": null,
           "retracted": true,
+          "retraction_basis": "structured",
           "reason": null,
           "metadata_match": {
             "score": 0.0,
@@ -3202,7 +3656,7 @@
           "via": "europepmc",
           "enrichment_only": true,
           "status": "unresolved",
-          "reason": "network: AssertionError"
+          "reason": "network: URLError"
         },
         {
           "via": "openalex",
@@ -3217,7 +3671,7 @@
           "reason": "PMID lookup unavailable"
         }
       ],
-      "checked_at": "2026-09-13T08:26:00.814891+00:00",
+      "checked_at": "2026-12-20T17:16:16.851387+00:00",
       "identity": {
         "scheme": "doi",
         "value": "10.1000/retracted",
@@ -3242,7 +3696,9 @@
           "retracted": true,
           "resolver_via": "crossref",
           "attempt_via": "crossref"
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -3287,7 +3743,9 @@
           "outcome": "retracted",
           "detail": {
             "checked_via": "authority_metadata",
-            "retracted": true
+            "retracted": true,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_05"
         },
@@ -3297,7 +3755,7 @@
           "detail": {
             "status": "resolved",
             "via": "crossref",
-            "attempt_count": 4
+            "attempt_count": 5
           },
           "at": "stage_06"
         }
@@ -3317,7 +3775,18 @@
       "source_type": "unknown",
       "raw_entry": "Smith M. Medical handbook. Publisher, 2010."
     },
-    "responses": [],
+    "responses": [
+      {
+        "match": "openlibrary.org/search.json",
+        "json": {
+          "docs": []
+        }
+      },
+      {
+        "match": "googleapis.com/books/v1/volumes",
+        "json": {}
+      }
+    ],
     "expected": {
       "ref_id": "golden-no-identifier",
       "ref_number": 12,
@@ -3348,7 +3817,9 @@
         "source_type_confidence": "unknown",
         "source_type_evidence": [],
         "indexability": "low",
-        "checks_completed": [],
+        "checks_completed": [
+          "openlibrary+googlebooks"
+        ],
         "minimum_checks_completed": false,
         "best_candidate": null,
         "resolution_basis": "none",
@@ -3357,7 +3828,7 @@
         "metadata_match": null,
         "identifier_fallback": null,
         "bibliographic_adjudication": {
-          "rule_version": "bibliographic-adjudication/v4",
+          "rule_version": "bibliographic-adjudication/v12",
           "outcome": "checks_incomplete",
           "identity_status": "not_identified",
           "check_status": "incomplete",
@@ -3372,7 +3843,13 @@
         }
       },
       "identifier_check": null,
-      "attempts": [],
+      "attempts": [
+        {
+          "status": "unverified",
+          "via": "openlibrary+googlebooks",
+          "reason": "no catalog record confirms the cited book; absence is not evidence"
+        }
+      ],
       "checked_at": "2026-09-13T08:26:01.450010+00:00",
       "identity": {
         "scheme": "none",
@@ -3398,7 +3875,9 @@
           "retracted": false,
           "resolver_via": null,
           "attempt_via": null
-        }
+        },
+        "registry_available": false,
+        "registry_reinstated": false
       },
       "trace": [
         {
@@ -3427,7 +3906,9 @@
           "outcome": "unknown",
           "detail": {
             "checked_via": "none",
-            "retracted": false
+            "retracted": false,
+            "registry_available": false,
+            "registry_reinstated": false
           },
           "at": "stage_03"
         },
@@ -3437,7 +3918,7 @@
           "detail": {
             "status": "unverified",
             "via": null,
-            "attempt_count": 0
+            "attempt_count": 1
           },
           "at": "stage_04"
         }

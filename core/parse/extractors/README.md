@@ -1,6 +1,6 @@
 # Extractors
 
-`core/extractors/` is the single registry for manuscript input formats.
+`core/parse/extractors/` is the single registry for manuscript input formats.
 
 Each extractor is one module, discovered by file drop.
 
@@ -42,7 +42,7 @@ The registry merges file discovery with config order:
 
 ## Add a new format in 3 steps
 
-1. Drop `core/extractors/<name>.py`
+1. Drop `core/parse/extractors/<name>.py`
 2. Add or update its entry in `core/parse/parsers.json`
 3. Run the parser suite
 

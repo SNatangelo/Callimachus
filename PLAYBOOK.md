@@ -7,13 +7,12 @@ everything else is code.
 
 > **Preferred entrypoint: `python run.py`.** It executes this whole procedure for
 > you. It runs the verification jury (jury1 → grounding → jury2) itself and only **pauses**
-> where a human can supply something code cannot: **fetch** (provide a missing full text)
-> and, under `standard_web`, **research** (web hints) — it exposes SQLite-backed tasks you
+> where a human can supply something code cannot: **fetch** (provide a missing full text) — it exposes SQLite-backed tasks you
 > answer through `python run.py tasks`, then
 > `--resume`. It owns the control flow so the pipeline cannot be skipped, and finishes by
 > sealing the report and running the gate `python run.py verify` (exit 0/20). The phases
 > below are the reference for what the driver does; you still MUST end with `core.report` +
-> `core.verify_run` passing. See SKILL.md.
+> `core.verify.verify_run` passing. See SKILL.md.
 
 ## Guiding principle (non-negotiable)
 
@@ -40,9 +39,8 @@ Three axes, never merged, for every source:
 Every verdict is produced at a **tier**, recorded in the `scope` field and translated
 into `reliability`. A source automatically falls to the highest tier for which text is
 available; the user authorizes only *how far down* it can go via the **accuracy grade**
-(`--accuracy`, Phase 0): `maximum`→`fulltext` only · `standard`/`abstract`→down to
-`abstract` · `standard_web`→down to `web_secondhand` (web search as a LAST resort,
-**after** full text and abstract both failed).
+(`--accuracy`, Phase 0): `maximum`→`fulltext` only · `standard`/`standard_web`/`abstract`→down to
+`abstract`.
 
 | tier (`scope`) | what the jury sees | `reliability` |
 |---|---|---|
@@ -50,7 +48,6 @@ available; the user authorizes only *how far down* it can go via the **accuracy 
 | `rag` | **partial** full text: top-k chunks retrieved, for low-context models | medium |
 | `abstract_only` | abstract only | medium |
 | `preview_snippet` | **fragments** of the source: ~1-sentence Google Books preview snippets, targeted to the claim (opt-in, key-gated) | **low** |
-| `web_secondhand` | **not** the source: third-party pages that cite/describe it | **low (indirect)** |
 
 `rag` reads the real source but only partially: a `supports` with a verified passage is
 solid, but an `off_topic`/`partial` is weaker (the passage might not be in the
@@ -79,9 +76,10 @@ cannot be assessed. Active only when `GOOGLE_BOOKS_API_KEY` is set (the key rais
 quota; it does **not** unlock more text); without it the tier is a silent no-op and the
 default pipeline is unchanged. A claim that holds only here can never be ✅ green.
 
-`web_secondhand` is the last tier, opt-in. Grounding there validates passages
-against the **third-party web pages** (not against the source), and the report writes
-"indirect verification". A claim that holds only at this tier can never be ✅ green.
+Third-party pages that cite or describe a source are **not** a tier: they never reach
+jury1 or jury2 and change no verdict. Under `standard_web` only, such pages are looked
+for after Verify, by the driving agent or by the app, and the report lists them as
+indirect pointers (see Phase 4b).
 
 ## The verification jury (the only non-deterministic point), guarded
 
@@ -91,7 +89,7 @@ bracket a deterministic guard:
 
 | Stage | What it does | Guard / gate |
 |---|---|---|
-| **jury1** (`contracts/jury1.py`) | judges the exact claim using its manuscript context only for interpretation; `outcome` + verbatim `evidence` come from the selected source context | **grounding** (`evidence/grounding.py`): every quoted passage must exist in the source, else the verdict is rejected and retried |
+| **jury1** (`contracts/jury1_flow.py`) | judges the exact claim using its manuscript context only for interpretation; `outcome` + verbatim `evidence` come from the selected source context | **grounding** (`evidence/grounding.py`): every quoted passage must exist in the source, else the verdict is rejected and retried |
 | **jury2** (`contracts/jury2.py`, opt-in) | re-judges the claim against **only** the extracted evidence — one boolean `evidence_justifies_outcome` | gated by `CITATION_VERIFIER_VERIFY_JURY2_LEVEL` (off/low/medium/high, **required**) |
 
 Multi-source claims are verified independently per (claim, source) pair like any other —
@@ -141,23 +139,24 @@ runs/<timestamp>/
   | grade | floor (`min_tier`) | abstract behaviour | web | chases full text |
   |---|---|---|---|---|
   | `maximum` | `fulltext` | **never** → else source unverified | no | required |
-  | `maximum_fallback` | `fulltext` | **never when a full text is known to exist**; when full-text *existence is unknown* the abstract is read as a **provisional** basis (flagged, never green) while the gap stays open | no | required |
+  | `maximum_fallback` | `fulltext` | **never when a full text is known to exist**; when full-text *existence is unknown* the abstract is read as a **provisional** basis (flagged, never green) while the gap stays open; accepted when no fuller text exists | no | required |
   | `standard` *(default)* | `abstract` | fallback; a negative on the abstract of a source whose full text exists is **inconclusive** | no | yes |
   | `abstract` | `abstract` | abstract+title **accepted as final** (full text not chased) | no | no |
-  | `standard_web` | `web_secondhand` | same as `standard`, **plus** a post-verify web research LAST resort when full text is missing **and** the abstract is missing OR its verdict is inconclusive (`off_topic`/`partial`/unstable). Delegated to the agent's web tools first (autonomous: per-backend web tool), deterministic web search as fallback; low reliability, indirect, additive to any abstract verdict | last resort | yes |
+  | `standard_web` | `abstract` | same as `standard` | search for the missing full text only (Tavily or Mojeek key required) | yes |
 
   `maximum_fallback` sits between `maximum` and `standard`: it keeps `maximum`'s refusal
   to settle for the abstract **whenever a fuller text is known to exist** (`fulltext_exists
-  == True`), but — instead of leaving a source mute when we cannot even tell whether a
+  == True`; such a pair ends unverified, `fulltext_required_by_regime`), but — instead of leaving a source mute when we cannot even tell whether a
   fuller text exists (`fulltext_exists == "unknown"`) — it verifies the abstract
   **provisionally**. Such a verdict is flagged `provisional` in the SQLite-backed gap summary, the report
   keeps it inconclusive (an abstract-only verdict is never green unless `fulltext_exists ==
   False`), and the source **stays in the gap list** so the user can still provide the full
-  text to make it conclusive. `standard_web` is the only grade that authorises
-  `web_secondhand`; it must be an explicit choice. It chases full text and abstract
-  first, and only falls to a
-  **deterministic** web search (`core/verify/websearch.py`, no model tools required, so it works
-  under any LLM and in the autonomous runner) when nothing else is reachable.
+  text to make it conclusive. When no fuller text exists (`fulltext_exists == False`, e.g.
+  a conference abstract) the abstract is the complete text: it leaves no gap. Under
+  `maximum` this needs the abstract to be held and non-existence to be established (a
+  Europe PMC abstract-only record, a trial registry record, or work-scoped
+  unavailability); the gap report then lists it under `no_fulltext_exists`. A court
+  opinion, UN document or other work whose text was only not located stays a gap.
 - **Contact email (mailto).** *After* the manuscript is provided, ask the user for a
   contact email, **explaining why**: Crossref/Europe PMC/Unpaywall grant higher rate
   limits to the "polite pool", so without it more sources come back `unresolved` (429).
@@ -228,6 +227,9 @@ python run.py parse --input <file> --debug runs/<ts>/parse_debug.md \
     ranked guess on top, and let the user **force** one. Never silently pick a
     low-confidence style: an unverified style is a hidden degradation.
   - The chosen style feeds Phase 3 (`--style`).
+  - An unattended run without `--style` applies the same rule in Parse: it stores
+    the detected style only on `decision="use"`. Otherwise it records
+    `style_confidence`, stores no style, and leaves the style axis unchecked.
 
 ### Manual Parse adjudication (opt-in)
 
@@ -302,26 +304,19 @@ run does not pause.
   resolve → fetch → decode → verify → next. Order is intrinsic (one reference at a time).
 
 If the user provides a **folder** with the full texts (any format:
-PDF/txt/docx/tex/md), map them to the references BEFORE searching online:
+PDF/txt/docx/tex/md), match each file to its reference yourself and supply it through
+that reference's Fetch task, so the trusted authority authenticates and checkpoints it:
 ```
-python run.py provide ingest --run runs/<ts> --dir <folder>
+python run.py tasks list --run runs/<ts> --slot fetch --status pending
+python run.py tasks answer-fetch --run runs/<ts> --task <task_id> --file-path <path>
+python run.py --run runs/<ts> --resume
 ```
-- **Automatic** matching only if strongly corroborated (DOI/PMID in the file, or nearly
-  all the tokens of the entry) → manifest with `mapping=deterministic`.
-- The **ambiguous** ones go to the typed ingest-review rows in `run.sqlite`, **not guessed**. For each
-  one read the file, propose which reference it belongs to and **confirm**:
-  ```
-  python run.py provide map --run runs/<ts> \
-         --ref <ref_id> --file <path>
-  ```
-  The code corroborates (DOI / author+year / title in the file); without corroboration the
-  mapping is rejected (use `--force` only if you are certain).
-- **Unreadable provided files** (scanned, no text layer): NOT a crash. `ingest` keeps the
-  file and lists it under `unreadable` in the typed ingest-review projection; `map` keeps it **associated
-  to the reference you named** and returns `reason=unreadable_pdf` (no crash). Both push it
-  onto the typed OCR queue in `run.sqlite`. **Association needs text**, so an
-  unreadable file cannot be matched until OCR'd: the order is **park → (ask) OCR →
-  associate**. See "OCR queue" below.
+`provide ingest`, `provide map`, and `provide record` are disabled: each refuses with
+"direct source mutation is disabled". A task takes one answer and the first is final, so
+check the file before answering.
+- **Unreadable provided files** (scanned, no text layer): NOT a crash. Fetch parks the
+  file on the typed OCR queue in `run.sqlite`. **Association needs text**, so the order is
+  **park → (ask) OCR → associate**. See "OCR queue" below.
 
 ### Phase 2 — axis 1 (existence) + OA full-text retrieval (streaming, per reference)
 
@@ -493,25 +488,23 @@ with the correct document or `--not-found`. Do not issue the same URL manually
 merely to unblock the ledger: record any recovered source through the normal
 task ingress.
 
-A file/text supplied this way is **force-accepted**: `--resume` ingests it via
-`_register_run_source_text(force=True)`, which bypasses the 0.60 corroboration
-gate that would otherwise reject a non-matching auto-fetch. It is stored with
-`identity_status=externally_corroborated_text`, `mapping=manual`,
-`supplied_by=user`; the corroboration `match_signal`/`match_score` are still
-computed and recorded (inspect them in `source_texts`) but do **not** block. The
-burden of supplying the *correct* document is therefore on the operator — the
-pipeline records provenance, it does not re-verify identity for a hand-supplied
-source.
+A file/text supplied this way is **not force-accepted**. `answer-fetch` goes
+through the controlled task-answer ingress (`provided_fulltext.ingest_task_answer`),
+which stores it with `mapping=controlled_task_answer` and the recorded
+`supplied_by`/`supplied_via` only after the normal full-text admission gate:
+conflicting bibliographic identifiers, a challenge/login page or an
+inconclusive identity reject it, unless the operator explicitly attests the
+identity on the controlled task. The report shows who supplied each source text
+(`supplied by …`). The burden of supplying the *correct* document stays on the
+operator: an attested identity is recorded as such, not re-derived.
 
 For books (`work_type="book"`) or sources where fetch returned `skipped`/`not_found`:
-- **Record abstract** from resolver metadata if available:
-  ```
-  python run.py provide record --run runs/<ts> --ref <ref_id> \
-         --tier abstract --origin crossref --text-file /tmp/abs_<ref_id>.txt --url <doi-url>
-  ```
+- **Abstract** from resolver metadata: Fetch stores it automatically; there is nothing to
+  record by hand.
 - **Recover the book's text when possible.** Books have no Unpaywall-style auto-fetch, but a
   full text can still arrive: user-provided file (PDF → **OCR** if scanned, same opt-in queue),
-  an OA/preview URL via WebFetch, etc. Record it with `--tier fulltext --origin {ocr|webfetch|user}`.
+  an OA/preview URL via WebFetch, etc. Supply it through the reference's Fetch task
+  (`tasks answer-fetch --file-path`, or `--text-file` with `--url` for the page it came from).
   **How that text is then processed depends on the underlying model** (this is the only
   model-aware branch, and it is *declared* in the report):
   - **Strong model with enough context** → treat the book full text like any full paper:
@@ -533,22 +526,6 @@ For books (`work_type="book"`) or sources where fetch returned `skipped`/`not_fo
   On success it stores a `tier=web origin=googlebooks` source of the kept snippets; the
   jury then judges with `scope=preview_snippet` and grounding validates as
   usual. Low reliability (one-sentence OCR window); never green. No key → no-op.
-- **Claims with no full text and a missing/inconclusive abstract**: at accuracy grade
-  `standard_web` the driver runs a post-verify **web_research** phase (`phase_web_research`).
-  It pauses on the RESEARCH slot and asks the agent's web tools (autonomous: a per-backend
-  web tool) for third-party pages, taking back only **untrusted
-  hints** `{url, stance, quote}`. The driver then **re-fetches every url itself and rejects
-  any quote not found on the page** (grounding) — same existence/quote discipline as
-  for cited sources — and records the survivors with `--tier web --origin web_research`. If
-  the agent finds nothing (or no web tool exists), it falls back to a **deterministic** web
-  search (`core/verify/websearch.py`, `--origin websearch`). The jury then judges the retrieved
-  text (`scope=web_secondhand`): low-reliability indirect verification, never green, and
-  **additive** to any abstract verdict already in the ledger. The researchers are a
-  **plug-and-play registry** (`core/verify/researchers/`, auto-discovered like `core/fetch/fallbacks/fetch_modes/`):
-  each module exposes `NAME`/`PRIORITY`/`available(st)`/`produce(st, ref, claims, answer)`
-  and is slotted into the priority-ordered fallback chain. Ships with `agent_findings`
-  (validates the agent's hints, priority 10) and `deterministic` (plain web search, priority
-  90); drop in another `.py` to add a researcher without touching `run.py`.
 - **No text** → the source stays without a verdict (Phase 2.5), never silently substituted.
 
 **Always record what you retrieve online** with its `origin` to keep provenance inspectable.
@@ -558,8 +535,10 @@ For books (`work_type="book"`) or sources where fetch returned `skipped`/`not_fo
 python run.py gaps --run runs/<ts> --accuracy <maximum|standard|abstract|standard_web>
 ```
 Pass the Phase 0 `--accuracy` grade: it sets the floor tier and whether the full text is
-chased. The SQLite-backed gap summary records `accuracy`, `min_tier`, and
-`chase_fulltext`.
+chased. The command prints one JSON summary of counts, including `accuracy`, `min_tier`,
+`chase_fulltext`, and `network_blocked`; it stores nothing. The per-reference list of
+what is missing is `fetch_manual_sources.md` in the run folder and the pending Fetch tasks
+(`tasks list --slot fetch --status pending`).
 
 - **Network-blocked guard (hard stop).** If the gap summary has `network_blocked=true`
   (nothing usable retrieved — no full text, no abstract, no web — **and** ≥1 reference
@@ -570,23 +549,24 @@ chased. The SQLite-backed gap summary records `accuracy`, `min_tier`, and
 
 Availability is read from the **source manifest projection in SQLite**. Procedure:
 1. **Verify first all** sources that already have a `fulltext` in that projection (Phase 4).
-2. The gap summary lists the missing ones, with the reason and the reachable tier. Present
-   the user with **a consolidated list** and ask for the missing full texts. When they
-   arrive, record them (`run.py provide map` for files, `record` for the web) and **re-run
-   `run.py gaps`**: verification **restarts** only on the now-available pairs — the ledger is
-   append-only, nothing already done is redone.
+2. `fetch_manual_sources.md` lists the missing ones. Present the user with **a consolidated
+   list** and ask for the missing full texts. When they arrive, answer each reference's
+   Fetch task (`tasks answer-fetch --file-path`) and `--resume`: verification **restarts**
+   only on the now-available pairs — the ledger is append-only, nothing already done is
+   redone.
 3. For what **remains**, offer the **downgrade** within `min_tier`: `abstract` if
-   available, otherwise — if authorized — `web_secondhand` (`--tier web --origin
-   websearch`, record the `evidence_urls`). It is the weakest tier, indirect.
-- A `not_found` source for which the user provides the text anyway: map with `--force`
-  (provenance `mapping=manual`), but the existence axis **stays `not_found`**, it does not
-  flip. The three axes remain separate.
+   available; otherwise the source stays unverified. Third-party pages do not stand in
+   for it (`standard_web` lists them apart, Phase 4b).
+- A `not_found` source for which the user provides the text anyway: answer its Fetch task,
+  but the existence axis **stays `not_found`**, it does not flip. The three axes remain
+  separate.
 
 ### Phase 3 — axis 2 (style), by type
 ```
 python run.py style-check --style <style> --run runs/<ts>
 ```
 The dispatcher detects the `source_type` of each entry and applies the style module.
+An entry with a DOI counts as an article unless it is printed as a book or a chapter.
 
 ### Phase 4 — axis 3 (support): the verification jury
 For every `citation` with a non-null `ref_id` and available source text, the driver runs
@@ -596,7 +576,10 @@ do **not** hand-run a Verifier prompt or a `passage-guard` command:
 1. The runtime selects the source context (`CITATION_VERIFIER_VERIFY_CONTEXT_MODE`). In
    `auto`, `large` uses the complete source, `medium` switches to extractive RAG only above
    `CITATION_VERIFIER_MAX_SOURCE_CHARS`, and `small` uses extractive RAG. The frozen ranges,
-   hashes, algorithm, and retrieval configuration are recorded. RAG requires the optional
+   hashes, algorithm, and retrieval configuration are recorded. A source sharing no word with
+   the claim is read from its opening, within the same budget, and the configuration records it
+   as `selection: opening_no_word_in_common`, not as a search match, and the report says so
+   for the pair. A first sentence longer than the budget is read as far as it fits. RAG requires the optional
    `requirements-rag.txt`; a missing or wrong pinned dependency stops before jury dispatch.
 2. **jury1** judges the pair — one at a time, isolated: it sees only the claim (+ window)
    and the selected source text, and returns an `outcome` plus the verbatim `evidence`
@@ -608,10 +591,41 @@ do **not** hand-run a Verifier prompt or a `passage-guard` command:
 4. **jury2** (when `CITATION_VERIFIER_VERIFY_JURY2_LEVEL` ≠ `off`) re-judges the claim
    against only the grounded evidence and answers `evidence_justifies_outcome`; on a
    refutal the pair is re-verified, accepted-with-flag, or marked `uncertain` per the level.
+   If jury2 itself fails technically, or its answer is not sure enough, jury1's verdict is
+   kept, unconfirmed and non-crediting.
 
 Every request, dispatch attempt, admissible candidate, and terminal transition is stored
 in typed SQLite relations; a pair whose budget is exhausted surfaces as
 `exhausted`/`uncertain`.
+
+### Phase 4b — third-party pages (`standard_web` only)
+
+After Verify, the run asks for pages by others about each source that could not be read,
+or whose abstract did not settle the citation: one `research:<ref_id>` task per source.
+The task lists the citing sentences with their claim ids (`tasks show`).
+Search the web, then answer with passages copied exactly from the pages. Each finding
+starts with the ids of the claims the passage bears on (comma-separated); claims that say
+different things need findings of their own. A finding without a claim of the task is refused:
+
+```
+python run.py tasks answer-research --run runs/<ts> --task research:<ref_id> \
+  --finding 'c3|URL|supports|exact passage' [--finding 'c3,c7|URL|contradicts|exact passage']
+python run.py tasks answer-research --run runs/<ts> --task research:<ref_id> --not-found
+```
+
+On resume the program reads each page itself and refuses a passage that is not on it, a
+page that does not name the source, the source's own page, a page that prints the citing
+sentence (a copy of the manuscript), a passage about something else or that only names the
+source, and a passage reported both for and against the same sentence; refusals are
+reported too. An accepted page puts a warning beside the citation and an entry in a
+separate section of the report. It is never evidence, never green and changes no verdict.
+
+Runs driven from the desktop app, and `--autonomous` runs with a Verify provider, need
+no agent: the app searches by title, first author and year (Tavily or Mojeek key), the
+Verify provider points at the passages, and the same checks apply. At most 30 sources
+are searched per run, resumes included; one already searched can be tried again. A search that could not be completed (key, search service, pages,
+provider or limit) is reported as "not performed" with its reason, never as nothing
+found, and does not stop the report.
 
 ### Phases 5 & 6 — removed (no Interpreter, no Orchestrator)
 There is no separate multi-source "Interpreter" slot and no LLM "Orchestrator" briefing.
@@ -624,7 +638,7 @@ writes any part of it**.
 python run.py report --run runs/<ts>
 ```
 Produces `report.md` (a fully deterministic projection — **no briefing**) and
-The report command emits its machine-readable CI summary on stdout and stores the authoritative summary in typed SQLite rows (`ci_pass=false` if there are `not_found`, `identifier_mismatch`, retracted sources, or ❌ claims; `unverified` does NOT fail CI).
+The report command emits its machine-readable CI summary on stdout and stores the authoritative summary in typed SQLite rows (`ci_pass=false` if there are `not_found`, `identifier_mismatch`, retracted cited works, or ❌ claims, or if cited claim-source pairs exist but none has a confirmed verdict: unconfirmed proposals, uncertain and exhausted pairs do not count, a verdict kept despite a Jury2 refusal does; `unverified` does NOT fail CI). Pairs whose support was NOT ASSESSABLE (no usable source text, or text rejected by a deterministic guard) are counted in `pairs_not_assessable`.
 
 ### Phase 8 — benchmarking (optional, opt-in)
 Compare the tool's behaviour **across LLMs** and **across runs of the same LLM** — no
@@ -662,9 +676,11 @@ more often.
 ## Prompt — jury1 (one pair, one judgment)
 
 > The driver sends this itself; the **authoritative** prompt and JSON schema live in
-> `core/verify/claim_evidence/contracts/jury1.py` (with `jury2.py` for the second judge).
-> The sketch below is a reference for what jury1 does — treat the contract module as truth
-> if they ever diverge.
+> `core/verify/claim_evidence/contracts/jury1_flow.py` and `contracts/prompts/jury1.json`
+> (with `jury2.py` and `jury2.json` for the second judge). jury1 answers closed questions
+> (support, overclaim, full support, opposite, topic) and code derives the outcome before the
+> explanation is asked. The sketch below summarises the judgment criteria in one prompt —
+> treat the contract module as truth if they ever diverge.
 
 ```
 You are verifying whether a source text supports a specific statement.
@@ -701,28 +717,6 @@ Rules:
 - "off_topic": the text does not address the statement (empty evidence).
 - "non_decidable": cannot be judged from this text; jury1 records a structured `reason`
   (e.g. attribution / material_limit / no_consensus / retrieval_limit).
-```
-
-### jury1 variant — `web_secondhand` tier (indirect verification)
-
-To be used ONLY when the source could not be read and this tier was reached.
-The text passed (`{{web_excerpts}}`) are **third-party** pages that cite/describe
-the source, not the source. The verdict's `scope` = `web_secondhand`, and it populates
-`evidence_urls`.
-
-```
-You could NOT read the original source. Below are excerpts from OTHER web pages
-that cite or describe it. Assess whether they indicate that the source supports
-the statement. This is INDIRECT and less reliable evidence.
-
-STATEMENT: {{claim_sentence}}
-THIRD-PARTY EXCERPTS (with URLs): {{web_excerpts}}
-
-Same JSON as jury1, but:
-- "evidence" = verbatim passages FROM THE THIRD-PARTY EXCERPTS (not from the source);
-- in "explanation" write that this is an indirect assessment;
-- do not declare "supports" if the excerpts do not clearly state the content
-  of the source with respect to the claim.
 ```
 
 ### jury1 variant — `preview_snippet` tier (book preview fragments)
@@ -778,15 +772,14 @@ database with **no LLM-authored briefing**.
   OA full text → Unpaywall → pdf.py), **books** (ISBN/title → OpenLibrary **+**
   Google Books for existence corroboration; claim verification at the opt-in,
   key-gated `preview_snippet` tier — short passages confirmed against Google Books
-  preview fragments, `core/fetch/fallbacks/preview.py` — and/or `web_secondhand` via the base agent's
-  web tools), **webpages** (existence recorded; agent fetches via WebFetch).
+  preview fragments, `core/fetch/fallbacks/preview.py`), **webpages** (existence recorded; agent fetches via WebFetch).
 - **Scanned PDFs**: OCR is available (`core/fetch/extraction/ocr.py`) but **opt-in, per source, on
   user request** — never automatic. Unreadable downloads are parked, not dropped.
   A bundled pure-pip OCR backend (`rapidocr`+`pypdfium2`, models included, no system
   binaries) ships via `requirements-ocr.txt`; system backends are used if present.
-- The deeper web-search level (level 3: book existence corroboration + `web_secondhand`
-  claim support) is done by the **base LLM agent's native web tools** (WebSearch/WebFetch),
-  not an external search API. On a harness without web tools, that tier is simply unavailable.
+- When an agent answers Phase 4b (`standard_web`), third-party pages are found with the
+  **base LLM agent's native web tools** (WebSearch/WebFetch). On a harness without web
+  tools, answer `--not-found`.
 - No chunking for small models: it truncates and records the truncation.
 - Dependencies: stdlib only, plus `pdfminer.six` (PDF extraction). OCR backends
   (`ocrmypdf` or `tesseract`+`poppler`) are optional system tools, needed only for

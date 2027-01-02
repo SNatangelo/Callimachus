@@ -1,0 +1,156 @@
+{
+  "_comment": "Words and names met inside the entries of a bibliography: abbreviations, publishers, cities.",
+  "_comment_small_words_in_journal_names": "Lowercase words allowed inside a journal's name.",
+  "small_words_in_journal_names": [
+    "of", "and", "the", "for", "in", "on", "at", "to", "with", "by", "from", "de", "la", "le", "les",
+    "el", "los", "las", "del", "des", "du", "di", "da", "do", "dos", "das", "e", "y", "et", "und", "der",
+    "die", "den", "für", "zur", "zum", "van", "von", "en", "em", "al", "a", "à", "i", "preprint"
+  ],
+  "_comment_small_words_after_a_quoted_title": "Words in small letters that can follow a title closed by quotation marks: 'Title,' in Book. Any other one goes on with the title: 'Dr. Google,' patients and their questions.",
+  "small_words_after_a_quoted_title": [
+    "in", "accessed", "available", "retrieved", "visited", "doi", "unpublished", "forthcoming", "preprint",
+    "paper", "presented", "manuscript", "thesis", "master's", "master’s", "edited", "ed", "eds", "vol", "no", "pp", "p", "npj", "https", "http"
+  ],
+  "_comment_sentence_openers_not_journals": "Words that open a new sentence, never an abbreviated journal.",
+  "sentence_openers_not_journals": [
+    "Yes", "No", "Maybe", "Not", "Why", "How", "What", "When", "Where", "Who", "Never", "Always", "Now",
+    "Then", "Again", "Please", "Perhaps", "Sometimes"
+  ],
+  "_comment_title_openers_not_journals": "'The Chem.' and 'On Phys.' are cut titles, not journals.",
+  "title_openers_not_journals": [
+    "The", "A", "An", "On", "In", "Of", "For", "From", "To", "How", "What", "Why", "When", "Is", "Are",
+    "Do", "Does"
+  ],
+  "_comment_joining_words_in_abbreviated_journals": "Words that join the abbreviated words of a journal.",
+  "joining_words_in_abbreviated_journals": ["&", "and", "of", "the", "for", "in", "und", "für", "de", "la", "et", "di", "del"],
+  "_comment_words_after_an_address": "They follow a finished web address, so they are not its broken end.",
+  "words_after_an_address": [
+    "accessed", "available", "cited", "from", "at", "in", "on", "and", "or", "the", "retrieved",
+    "online", "internet", "see", "also", "url", "doi", "pmid", "epub", "ahead", "of", "to", "by", "for",
+    "with", "as", "is", "are", "last", "updated", "pdf", "html", "published", "publication", "posted",
+    "release", "released", "version", "edition", "ed", "edn", "date", "dated", "data", "year", "volume",
+    "vol", "issue", "page", "pages", "pp", "no", "article", "report", "press", "website", "web",
+    "access", "consulted", "viewed", "downloaded", "read"
+  ],
+  "_comment_months_and_seasons_before_a_year": "MLA dates an issue with one of these before the year: 'Spring 2017', 'August, 2020'.",
+  "months_and_seasons_before_a_year": [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December", "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec",
+    "Spring", "Summer", "Autumn", "Fall", "Winter", "spring", "summer", "autumn", "fall", "winter"
+  ],
+  "_comment_abbreviations_that_cut_a_title": "A title that ends with one of these was cut at its full stop.",
+  "abbreviations_that_cut_a_title": [
+    "Mt", "Mts", "St", "Ste", "Ft", "Dr", "Prof", "Mr", "Mrs", "Ms", "No", "Nos", "Vol", "Fig", "vs",
+    "cf", "sp", "spp", "var", "ca"
+  ],
+  "_comment_abbreviations_before_a_title_ends": "Their full stop does not end a title.",
+  "abbreviations_before_a_title_ends": [
+    "Dr", "Mr", "Mrs", "Ms", "Prof", "St", "vs", "No", "Vol", "Ed", "Eds", "Jr", "Sr", "Inc", "Co",
+    "Ltd", "al", "Trans", "U.S", "U.K"
+  ],
+  "_comment_abbreviations_in_styled_entries": "Their full stop does not end a field; capitals count.",
+  "abbreviations_in_styled_entries": [
+    "vs", "St", "Dr", "Mr", "Mrs", "No", "Nos", "Vol", "ed", "eds", "cf", "approx", "etc", "Fig", "fig"
+  ],
+  "_comment_abbreviations_in_quoted_entries": "Their full stop does not end a sentence, in entries with the title between quotes.",
+  "abbreviations_in_quoted_entries": [
+    "approx", "vols", "chap", "seqq", "suppl", "introd", "append", "assoc", "dept", "univ", "inst",
+    "proc", "conf", "symp", "transl", "trans", "repr", "illus", "incl", "sect", "figs", "annot", "corp",
+    "bros", "assn"
+  ],
+  "_comment_initials_that_open_a_journal": "The initial that opens an abbreviated journal, with what follows it when the initial alone could close a name ('in the U. S.').",
+  "initials_that_open_a_journal": [
+    "J.", "N. Engl.", "N. Am.", "N. Z.", "S. Afr.", "Q. J.", "Q. Rev.", "C. R.", "Z."
+  ],
+  "_comment_words_of_an_answer": "A title that answers other authors has these words ('Reply to Smith, Jones, et al'); an author list never has.",
+  "words_of_an_answer": ["reply to", "response to", "rejoinder to", "comment on", "comments on", "commentary on"],
+  "_comment_whole_words_that_open_a_journal": "A journal that opens with one of these is written in full.",
+  "whole_words_that_open_a_journal": ["Journal", "Proceedings", "Annals", "Transactions", "Bulletin", "Archives", "Acta"],
+  "_comment_cities_of_publication": "Cities printed before or after a publisher without a state or country.",
+  "cities_of_publication": ["New York", "London", "Boston", "Chicago", "Oxford", "Paris", "Berlin"],
+  "_comment_publishers_in_quoted_entries": "Publishers named in entries with the title between quotes; the longer names first.",
+  "publishers_in_quoted_entries": [
+    "SAGE", "Sage", "John Wiley and Sons", "John Wiley & Sons", "John Wiley", "Wiley and Sons",
+    "Wiley & Sons", "Wiley", "Springer", "Elsevier", "Routledge", "Jossey-Bass", "Continuum", "Corwin",
+    "Emerald", "Palgrave Macmillan", "Palgrave", "Macmillan", "McGraw-Hill", "McGraw Hill", "Pearson",
+    "Peter Lang", "W. W. Norton", "W.W. Norton", "Norton", "Guilford", "Brill", "Penguin",
+    "Taylor and Francis", "Taylor & Francis"
+  ],
+  "_comment_publishers_in_mla_books": "Whole publisher names of an MLA book entry, initials and commas included; only the exact name counts.",
+  "publishers_in_mla_books": [
+    "Alfred A. Knopf", "Knopf", "Allen Lane", "Atheneum", "Bloomsbury", "Boni & Liveright",
+    "Charles Scribner's Sons", "Chatto & Windus", "Doubleday", "E. P. Dutton", "Dutton", "Faber and Faber",
+    "Faber & Faber", "Farrar, Straus and Giroux", "G. P. Putnam's Sons", "Hamish Hamilton", "Harcourt, Brace",
+    "Harcourt, Brace and Company", "Harcourt Brace", "Harcourt", "Harper & Brothers", "Harper & Row",
+    "HarperCollins", "Heinemann", "William Heinemann", "Henry Holt", "Houghton Mifflin",
+    "Houghton Mifflin Harcourt", "J. B. Lippincott", "Jonathan Cape", "Little, Brown", "Liveright",
+    "McClelland & Stewart", "Methuen", "New Directions", "Pantheon", "Picador", "Random House", "Scribner",
+    "Secker & Warburg", "Simon & Schuster", "Victor Gollancz", "Viking", "Vintage", "Weidenfeld & Nicolson"
+  ],
+  "_comment_words_that_end_a_publisher": "The last word of a publisher's name: 'Beacon Press'.",
+  "words_that_end_a_publisher": ["Books", "Press", "Publishers", "Publishing", "Verlag"],
+  "_comment_marks_in_a_list_of_names": "Words of a list of names that are no name: 'Mack, Robert, ed., and Li, Wei, Jr.'.",
+  "marks_in_a_list_of_names": ["ed.", "eds.", "Jr."],
+  "_comment_shortened_words_that_open_a_place": "'St. Louis: Mosby' opens with one of these.",
+  "shortened_words_that_open_a_place": ["St", "Mt", "Ft"],
+  "_comment_publishers_in_author_year_lists": "A line of an author-year list holding one of these is the end of a book.",
+  "publishers_in_author_year_lists": [
+    "Press", "Wiley", "Springer", "Elsevier", "Routledge", "MIT Press", "SAGE", "University Press"
+  ],
+  "_comment_publishers_on_a_line_of_their_own": "The same, for a line that holds only the publisher.",
+  "publishers_on_a_line_of_their_own": [
+    "Press", "Wiley", "Springer", "Elsevier", "Routledge", "SAGE", "Publisher", "Publishers",
+    "Publishing"
+  ],
+  "_comment_publishers_and_venues_in_list_notices": "The same, when a reference list is checked.",
+  "publishers_and_venues_in_list_notices": [
+    "Press", "Publishers", "Verlag", "Elsevier", "Springer", "Wiley", "Proceedings", "Conference",
+    "Thesis", "thesis"
+  ],
+  "_comment_signals_before_a_back_reference": "May stand before 'id.', 'ibid.', 'Ivi' or a short form in a note.",
+  "signals_before_a_back_reference": [
+    "see", "see also", "see e.g.", "see for example", "see for instance", "see also e.g.",
+    "see also for example", "see generally", "see further", "see especially", "but see", "but see also",
+    "but see e.g.", "cf", "but cf", "see also cf", "compare", "accord", "contra", "e.g.", "cfr", "vedi",
+    "si veda", "voir", "véase", "vgl"
+  ],
+  "_comment_same_author_words": "'Id.' and its forms: before a title they name another work of the same author.",
+  "same_author_words": ["id", "idem", "ead", "eadem"],
+  "_comment_same_author_alone_words": "With a page and nothing else they point back. 'Id.' is read apart.",
+  "same_author_alone_words": ["idem", "ead", "eadem"],
+  "_comment_same_place_words": "Italian 'Ivi': the work of the note before.",
+  "same_place_words": ["ivi"],
+  "_comment_cited_work_marks": "The work already cited: 'Brownlie, op. cit., 12.'",
+  "cited_work_marks": ["op. cit", "op.cit", "op cit"],
+  "_comment_places_numbered_after_id": "After 'Id.,' one of these with a number or letter is a place in the same work, not a title.",
+  "places_numbered_after_id": [
+    "at", "p", "pp", "pag", "page", "pages", "art", "arts", "article", "articles", "ch", "chs", "chap",
+    "chapter", "part", "pt", "annex", "appendix", "app", "vol", "para", "paras", "paragraph", "section",
+    "sec", "s", "ss", "rule", "rules", "r", "n", "nn", "note", "notes", "fn", "comment", "cmt", "principle",
+    "recital", "clause", "title", "tit", "book", "table", "tbl", "fig", "figure", "schedule", "sched",
+    "exhibit", "ex", "item", "box", "col", "cap", "point", "question", "q"
+  ],
+  "_comment_places_named_after_id": "The same, without a number.",
+  "places_named_after_id": [
+    "preamble", "commentary", "comment", "separate opinion", "dissenting opinion", "concurring opinion",
+    "emphasis added", "emphasis in original", "emphasis original", "declaration", "judgment"
+  ],
+  "_comment_court_phrases_after_id": "After 'Id.,' these open a place or remark about the same decision, not a title.",
+  "court_phrases_after_id": [
+    "the court", "court", "grand chamber", "chamber", "the judgment", "judgment", "advisory opinion",
+    "separate opinion", "dissenting opinion", "concurring opinion", "the opinion", "opinion", "the decision",
+    "decision", "order", "declaration", "joined cases", "case", "the tribunal", "tribunal", "the committee",
+    "the commission", "annex"
+  ],
+  "_comment_words_before_a_year_that_are_no_place": "After 'Id., <words>,' one of these and a year is a part of the same legal source ('Session 1984'), not the place where a book came out ('Torino 1986').",
+  "words_before_a_year_that_are_no_place": [
+    "merits", "report", "reports", "yearbook", "session", "act", "resolution", "statute", "convention", "protocol",
+    "treaty", "charter", "constitution", "code", "award", "memorial", "counter-memorial", "reply", "rejoinder",
+    "pleadings", "transcript", "minutes", "summary", "foreword", "introduction", "communication", "directive",
+    "regulation", "ruling", "term", "edition", "version", "draft", "series", "document", "doc", "since", "in",
+    "recueil", "hansard", "annuaire", "proceedings", "records", "hearings", "supplement", "bulletin", "gazette",
+    "journal", "digest", "budget", "census", "council", "assembly", "conference", "statement"
+  ],
+  "_comment_unpublished_work_marks": "A work not out yet has one of these in place of a year.",
+  "unpublished_work_marks": ["forthcoming", "in press", "in corso di stampa", "à paraître"]
+}

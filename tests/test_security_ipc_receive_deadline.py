@@ -205,6 +205,33 @@ class ReceiveDeadlineTests(unittest.TestCase):
         self.assertEqual(connection.timeout_history[-2], 6.0)
         self.assertIsNone(connection.timeout)
 
+    def test_a_caller_that_hangs_up_does_not_stop_the_service(self) -> None:
+        gone_early, gone_late, valid = _Connection(), _Connection(), _Connection()
+        gone_late.sendall = mock.Mock(side_effect=BrokenPipeError("caller left"))
+        listener = _Listener([gone_early, gone_late, valid])
+        request = {"operation": "check"}
+        with (
+            mock.patch.dict(
+                _SERVICE,
+                {
+                    "_prepare_socket": lambda _path: (listener, "unused.sock"),
+                    "receive_frame": mock.Mock(
+                        side_effect=[ConnectionResetError("caller left"), request, request],
+                    ),
+                },
+            ),
+        ):
+            _SERVICE["serve"](
+                socket_path="unused.sock",
+                authority=object(),
+                trusted_writer_uids=frozenset(),
+                max_requests=2,
+            )
+
+        self.assertEqual(listener.accepted, 3)
+        self.assertTrue(all(item.closed for item in (gone_early, gone_late, valid)))
+        self.assertIn(b'"ok":true', b"".join(valid.sent_data))
+
     def test_expired_connection_is_closed_and_next_connection_is_served(self) -> None:
         timed_out, valid = _Connection(), _Connection()
         listener = _Listener([timed_out, valid])

@@ -10,6 +10,8 @@ import html
 import json
 import urllib.error
 
+from ._article_search import supports_article_search as supports
+
 NAME = "lens_search"
 CREDENTIAL_SPECS = ({
     "provider": "lens",
@@ -21,15 +23,6 @@ MANIFEST = {
     "origin": "lens",
 }
 OPTIONAL_STAGE = True
-
-
-def supports(ref: dict) -> bool:
-    from core.resolve import service as resolve_mod
-
-    return (
-        not ref.get("url")
-        and resolve_mod._article_like_resolution_candidate(ref)
-    )
 
 
 def _headers(resolve_mod) -> dict[str, str] | None:
@@ -126,7 +119,7 @@ def _fulltext_meta(resolve_mod, rec: dict) -> dict:
     publication_type = rec.get("publication_type")
     oa_status = "open" if out_links and (colour or any(l.get("content_type") == "pdf" for l in out_links)) else "unknown"
     return {
-        "fulltext_exists": True if out_links else "unknown",
+        "fulltext_exists": True if resolve_mod._links_have_fulltext(out_links) else "unknown",
         "oa_status": oa_status,
         "work_type": publication_type,
         "fulltext_links": out_links,
@@ -191,6 +184,21 @@ def enrich(ref: dict) -> dict | None:
 
 
 def discover(ref: dict) -> dict | None:
+    """Title search; a result reached after dropping the year filter says so.
+
+    The attempt store is typed and closed, so the provenance is carried in the
+    attempt's persisted ``reason`` text, not in an extra field.
+    """
+    state = {"year_filter_dropped": False}
+    result = _discover(ref, state)
+    if state["year_filter_dropped"] and isinstance(result, dict):
+        reason = result.get("reason")
+        note = "the cited year matched no record: searched again without the year"
+        result = {**result, "reason": f"{reason}; {note}" if isinstance(reason, str) and reason else note}
+    return result
+
+
+def _discover(ref: dict, state: dict) -> dict | None:
     from core.resolve import service as resolve_mod
 
     headers = _headers(resolve_mod)
@@ -203,14 +211,23 @@ def discover(ref: dict) -> dict | None:
             "via": NAME,
             "reason": "no usable title for Lens search",
         }
-    payload = _title_query(title, ref.get("year"))
-    try:
+    year = ref.get("year")
+
+    def _search(search_year: int | None) -> list:
         _status, body = resolve_mod._post_json(
             "https://api.lens.org/scholarly/search",
-            payload,
+            _title_query(title, search_year),
             headers_extra=headers,
         )
-        results = (json.loads(body).get("data") or [])
+        return json.loads(body).get("data") or []
+
+    try:
+        results = _search(year)
+        if not results and year is not None:
+            # Same as the other title-search providers: a cited year that
+            # matches no record (a typo such as 2105) must not hide the title.
+            state["year_filter_dropped"] = True
+            results = _search(None)
         if not results:
             return {"status": "unverified", "via": NAME, "reason": "no results on Lens"}
         best_rec = None

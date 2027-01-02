@@ -44,6 +44,57 @@ class TestDriverLease(unittest.TestCase):
             finally:
                 first.close()
 
+    def test_stale_driver_lease_interrupts_previous_and_claims_replacement(self):
+        with tempfile.TemporaryDirectory() as run:
+            previous_repo = _create_repo(run)
+            try:
+                previous = previous_repo.claim_driver_session(
+                    pid=101, host="host-a", stale_after_seconds=120
+                )
+                self.assertIsNotNone(previous)
+                with previous_repo._conn:
+                    previous_repo._conn.execute(
+                        "UPDATE run_sessions SET heartbeat_at=? WHERE session_id=?",
+                        ("2000-01-01T00:00:00+00:00", previous),
+                    )
+
+                resumed_repo = RunRepository.open(run)
+                try:
+                    resumed = resumed_repo.claim_driver_session(
+                        pid=202, host="host-b", stale_after_seconds=120
+                    )
+                    self.assertIsNotNone(resumed)
+                    self.assertNotEqual(resumed, previous)
+
+                    sessions = resumed_repo._conn.execute(
+                        "SELECT session_id, status, ended_at, pid, host "
+                        "FROM run_sessions ORDER BY started_at, rowid"
+                    ).fetchall()
+                    self.assertEqual(len(sessions), 2)
+                    self.assertEqual(
+                        (sessions[0]["session_id"], sessions[0]["status"]),
+                        (previous, "interrupted"),
+                    )
+                    self.assertIsNotNone(sessions[0]["ended_at"])
+                    self.assertEqual(
+                        (sessions[1]["session_id"], sessions[1]["status"],
+                         sessions[1]["ended_at"], sessions[1]["pid"],
+                         sessions[1]["host"]),
+                        (resumed, "active", None, 202, "host-b"),
+                    )
+                    self.assertEqual(
+                        resumed_repo._conn.execute(
+                            "SELECT COUNT(*) FROM run_sessions "
+                            "WHERE status='active' AND ended_at IS NULL"
+                        ).fetchone()[0],
+                        1,
+                    )
+                    self.assertEqual(resumed_repo.get_run().status, "active")
+                finally:
+                    resumed_repo.close()
+            finally:
+                previous_repo.close()
+
 
 def test_exited_driver_reconciliation_requires_exact_captured_identity():
     with tempfile.TemporaryDirectory() as run:

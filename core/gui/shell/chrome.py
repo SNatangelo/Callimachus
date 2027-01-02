@@ -3,50 +3,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Application-owned window controls, shared by Windows, Linux and macOS."""
 from __future__ import annotations
-import ctypes
 import sys
 import weakref
 import warnings
-from ctypes import wintypes
-
-
-class _MonitorInfo(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
-class _NccalcsizeParams(ctypes.Structure):
-    _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
-
-
-_WS_POPUP = 0x80000000
-_WS_CAPTION = 0x00C00000
-_WS_THICKFRAME = 0x00040000
-_WS_SYSMENU = 0x00080000
-_WS_MINIMIZEBOX = 0x00020000
-_WS_MAXIMIZEBOX = 0x00010000
-_WS_OVERLAPPEDWINDOW = (
-    _WS_CAPTION | _WS_THICKFRAME | _WS_SYSMENU
-    | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX
-)
-
-_WM_NCCALCSIZE = 0x0083
-_WM_NCHITTEST = 0x0084
-_HTCLIENT = 1
-_HTCAPTION = 2
-_HTLEFT = 10
-_HTRIGHT = 11
-_HTTOP = 12
-_HTTOPLEFT = 13
-_HTTOPRIGHT = 14
-_HTBOTTOM = 15
-_HTBOTTOMLEFT = 16
-_HTBOTTOMRIGHT = 17
-_RESIZE_BORDER = 7
 _MAC_NATIVE_LEADING_RESERVE = 72
 
 
@@ -82,194 +41,6 @@ def _paint_smooth_corners(painter, QtCore, QtGui, rect, radius=6):
     painter.restore()
 
 
-def _native_frame_style(style: int) -> int:
-    """Keep the Qt client window while restoring Windows' snap/resize styles."""
-    return (int(style) & 0xFFFFFFFF & ~_WS_POPUP) | _WS_OVERLAPPEDWINDOW
-
-
-def _apply_windows_frame(target, *, user32=None, platform_name=None) -> bool:
-    """Add the native overlapped-window styles without changing Qt flags."""
-    if (platform_name or sys.platform) != "win32":
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        if user32 is None:
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-        get_style = getattr(user32, "GetWindowLongPtrW", None)
-        set_style = getattr(user32, "SetWindowLongPtrW", None)
-        if get_style is None:
-            get_style = user32.GetWindowLongW
-        if set_style is None:
-            set_style = user32.SetWindowLongW
-        hwnd = wintypes.HWND(int(target.winId()))
-        try:
-            get_style.argtypes = (wintypes.HWND, ctypes.c_int)
-            get_style.restype = ctypes.c_ssize_t
-            set_style.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t)
-            set_style.restype = ctypes.c_ssize_t
-            user32.SetWindowPos.argtypes = (
-                wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                ctypes.c_int, ctypes.c_int, wintypes.UINT,
-            )
-            user32.SetWindowPos.restype = wintypes.BOOL
-        except AttributeError:
-            # Test doubles do not expose ctypes function metadata.
-            pass
-
-        current = int(get_style(hwnd, -16)) & 0xFFFFFFFF
-        updated = _native_frame_style(current)
-        set_style(hwnd, -16, updated)
-        frame_changed = (
-            0x0001  # SWP_NOSIZE
-            | 0x0002  # SWP_NOMOVE
-            | 0x0004  # SWP_NOZORDER
-            | 0x0010  # SWP_NOACTIVATE
-            | 0x0020  # SWP_FRAMECHANGED
-        )
-        return bool(user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, frame_changed))
-    except (AttributeError, OSError, TypeError, ValueError):
-        return False
-
-
-def _native_message_hwnd(message) -> int:
-    """Read the HWND field exposed by ctypes.wintypes.MSG."""
-    return int(message.hWnd or 0)
-
-
-def _set_maximized_work_area(message, *, user32=None) -> bool:
-    """Use the monitor work area as the client rect for maximized windows."""
-    try:
-        if user32 is None:
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-        try:
-            user32.IsZoomed.argtypes = (wintypes.HWND,)
-            user32.IsZoomed.restype = wintypes.BOOL
-            user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
-            user32.MonitorFromWindow.restype = wintypes.HANDLE
-            user32.GetMonitorInfoW.argtypes = (
-                wintypes.HANDLE, ctypes.POINTER(_MonitorInfo),
-            )
-            user32.GetMonitorInfoW.restype = wintypes.BOOL
-        except AttributeError:
-            # Test doubles do not expose ctypes function metadata.
-            pass
-
-        hwnd = _native_message_hwnd(message)
-        if not user32.IsZoomed(hwnd):
-            return True
-        monitor = user32.MonitorFromWindow(hwnd, 2)  # nearest monitor
-        if not monitor:
-            return False
-        monitor_info = _MonitorInfo()
-        monitor_info.cbSize = ctypes.sizeof(monitor_info)
-        if not user32.GetMonitorInfoW(monitor, ctypes.byref(monitor_info)):
-            return False
-
-        if message.wParam:
-            params = ctypes.cast(
-                int(message.lParam), ctypes.POINTER(_NccalcsizeParams),
-            ).contents
-            client_rect = params.rgrc[0]
-        else:
-            client_rect = ctypes.cast(
-                int(message.lParam), ctypes.POINTER(wintypes.RECT),
-            ).contents
-        work_rect = monitor_info.rcWork
-        client_rect.left = work_rect.left
-        client_rect.top = work_rect.top
-        client_rect.right = work_rect.right
-        client_rect.bottom = work_rect.bottom
-        return True
-    except (AttributeError, OSError, TypeError, ValueError):
-        return False
-
-
-def _windows_hit_test(window, header, global_pos, QtCore, QtWidgets):
-    """Return a Win32 hit-test code for a main window's custom frame."""
-    point = window.mapFromGlobal(global_pos)
-    bounds = window.rect()
-    if not bounds.contains(point):
-        return None
-
-    if not window.isMaximized() and not window.isFullScreen():
-        x, y = point.x(), point.y()
-        left = x < _RESIZE_BORDER
-        right = x >= bounds.width() - _RESIZE_BORDER
-        top = y < _RESIZE_BORDER
-        bottom = y >= bounds.height() - _RESIZE_BORDER
-        if top and left:
-            return _HTTOPLEFT
-        if top and right:
-            return _HTTOPRIGHT
-        if bottom and left:
-            return _HTBOTTOMLEFT
-        if bottom and right:
-            return _HTBOTTOMRIGHT
-        if left:
-            return _HTLEFT
-        if right:
-            return _HTRIGHT
-        if top:
-            return _HTTOP
-        if bottom:
-            return _HTBOTTOM
-
-    header_origin = header.mapTo(window, QtCore.QPoint(0, 0))
-    header_rect = QtCore.QRect(header_origin, header.size())
-    if header_rect.contains(point):
-        navigation = getattr(window, "_atlas_navigation_controller", None)
-        if navigation is not None and navigation.is_overlay and navigation.overlay.isVisible():
-            # The main drawer reparents its toggle out of this header. Keep
-            # header presses client-side until it closes, so the moved toggle
-            # and outside-dismissal receive clicks instead of native drag input.
-            return _HTCLIENT
-        for control in header.findChildren(QtWidgets.QAbstractButton):
-            if not control.isVisible():
-                continue
-            control_origin = control.mapToGlobal(QtCore.QPoint(0, 0))
-            control_rect = QtCore.QRect(control_origin, control.size())
-            if control_rect.contains(global_pos):
-                return _HTCLIENT
-        return _HTCAPTION
-    return _HTCLIENT
-
-
-def _qt_resize_edges(window, position, QtCore):
-    """Return the resizable Qt window-system edges at a client position."""
-    if window.isMaximized() or window.isFullScreen():
-        return None
-    bounds = window.rect()
-    if not bounds.contains(position):
-        return None
-
-    minimum = window.minimumSize()
-    maximum = window.maximumSize()
-    horizontal = minimum.width() < maximum.width()
-    vertical = minimum.height() < maximum.height()
-    x, y = position.x(), position.y()
-    border = 12 if sys.platform.startswith("linux") else _RESIZE_BORDER
-    horizontal_border = min(border, bounds.width() // 2)
-    vertical_border = min(border, bounds.height() // 2)
-    edges = None
-    for active, edge in (
-        (horizontal and x < horizontal_border, QtCore.Qt.Edge.LeftEdge),
-        (
-            horizontal and x >= bounds.width() - horizontal_border,
-            QtCore.Qt.Edge.RightEdge,
-        ),
-        (vertical and y < vertical_border, QtCore.Qt.Edge.TopEdge),
-        (
-            vertical and y >= bounds.height() - vertical_border,
-            QtCore.Qt.Edge.BottomEdge,
-        ),
-    ):
-        if active:
-            edges = edge if edges is None else edges | edge
-    return edges
-
-
 def configure_style(QtWidgets):
     app = QtWidgets.QApplication.instance()
     if app is None or app.property("atlasStyleReady"):
@@ -285,7 +56,7 @@ def configure_style(QtWidgets):
 
 
 def install(window, QtCore, QtGui, QtWidgets, text):
-    from core.gui.atlas_icons import icon
+    from core.gui.presentation.icons import icon
 
     class Chrome(QtCore.QObject):
         def __init__(self):
@@ -321,49 +92,6 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 self.managed.add(target)
                 target.destroyed.connect(lambda *_args: self.managed.discard(target))
 
-        def safe_area_margins(self, target):
-            handle = target.windowHandle()
-            return handle.safeAreaMargins() if handle is not None else QtCore.QMargins()
-
-        def update_main_safe_area(self):
-            # Branding is ordinary client content below the native titlebar.
-            header = window.brand_logo.parentWidget()
-            header.layout().setContentsMargins(10, 6, 10, 6)
-            shell = window.centralWidget()
-            if shell is not None and shell.layout() is not None:
-                layout = shell.layout()
-                margins = layout.contentsMargins()
-                top = 0 if window.isFullScreen() else 8
-                if margins.top() != top:
-                    layout.setContentsMargins(margins.left(), top, margins.right(), margins.bottom())
-
-        def install_macos_frame(self, target, *, expanded=False, main=False):
-            # Use integer masks: enum inversion may omit unrelated Qt hints.
-            cleared = (QtCore.Qt.WindowType.FramelessWindowHint
-                       | QtCore.Qt.WindowType.ExpandedClientAreaHint
-                       | QtCore.Qt.WindowType.NoTitleBarBackgroundHint)
-            flags = QtCore.Qt.WindowType(int(target.windowFlags()) & ~int(cleared))
-            flags |= QtCore.Qt.WindowType.WindowCloseButtonHint
-            flags |= QtCore.Qt.WindowType.WindowTitleHint
-            if expanded:
-                flags |= QtCore.Qt.WindowType.ExpandedClientAreaHint
-                flags |= QtCore.Qt.WindowType.NoTitleBarBackgroundHint
-            target.setWindowFlags(flags)
-            if not main:
-                target.setAttribute(
-                    QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, False,
-                )
-            if expanded:
-                target.setAttribute(
-                    QtCore.Qt.WidgetAttribute.WA_LayoutOnEntireRect, True,
-                )
-            if main:
-                target.setUnifiedTitleAndToolBarOnMac(False)
-                target.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, False)
-                central = target.centralWidget()
-                if central is not None:
-                    central.setAttribute(QtCore.Qt.WidgetAttribute.WA_LayoutOnEntireRect, False)
-
         def button(self, parent, key, label, callback):
             button = QtWidgets.QToolButton(parent)
             button.setObjectName("windowClose" if key == "close" else "windowControl")
@@ -379,8 +107,10 @@ def install(window, QtCore, QtGui, QtWidgets, text):
         def attach(self, target, header, layout=None, *, main=False, expanded=False):
             self.manage(target)
             if self.native_macos:
-                self.install_macos_frame(
-                    target, expanded=expanded, main=main,
+                from core.gui.platforms.window_frame import macos as macos_frame
+
+                macos_frame.install_macos_frame(
+                    target, QtCore, expanded=expanded, main=main,
                 )
             else:
                 target.setWindowFlag(QtCore.Qt.WindowType.FramelessWindowHint, True)
@@ -498,79 +228,23 @@ def install(window, QtCore, QtGui, QtWidgets, text):
             # QWidget.winId() from nativeEventFilter can re-enter Qt while it
             # is creating or updating the window handle.
             target_hwnd = int(target.winId())
+            from core.gui.platforms.window_frame import windows as windows_frame
 
-            class NativeFrameFilter(QtCore.QAbstractNativeEventFilter):
-                def __init__(self):
-                    super().__init__()
-                    self.target_ref = weakref.ref(target)
-                    self.header_ref = weakref.ref(header)
-                    self.target_hwnd = target_hwnd
-
-                def nativeEventFilter(self, event_type, message):
-                    active_window = self.target_ref()
-                    active_header = self.header_ref()
-                    if active_window is None or active_header is None:
-                        return False, 0
-                    try:
-                        import ctypes
-                        from ctypes import wintypes
-
-                        raw_message = ctypes.cast(
-                            int(message), ctypes.POINTER(wintypes.MSG),
-                        ).contents
-                        if _native_message_hwnd(raw_message) != self.target_hwnd:
-                            return False, 0
-                        if raw_message.message == _WM_NCCALCSIZE:
-                            # Keep normal windows fully client-side. Maximized
-                            # windows use the monitor work area, in native pixels.
-                            if not _set_maximized_work_area(raw_message):
-                                return False, 0
-                            return True, 0
-                        if raw_message.message == _WM_NCHITTEST:
-                            result = _windows_hit_test(
-                                active_window, active_header, QtGui.QCursor.pos(),
-                                QtCore, QtWidgets,
-                            )
-                            if result is not None:
-                                return True, int(result)
-                    except (AttributeError, OSError, TypeError, ValueError):
-                        return False, 0
-                    return False, 0
-
-            self.native_event_filter = NativeFrameFilter()
+            self.native_event_filter = windows_frame.create_native_frame_filter(
+                target, header, target_hwnd, QtCore, QtGui, QtWidgets,
+            )
             app = QtWidgets.QApplication.instance()
             app.installNativeEventFilter(self.native_event_filter)
-            if not _apply_windows_frame(target):
+            if not windows_frame._apply_windows_frame(target):
                 warnings.warn(
                     "Callimachus could not restore native Windows frame styles; "
                     "native snap behavior may be unavailable.",
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            if QtWidgets.QApplication.platformName().lower() not in {"offscreen", "minimal"}:
-                try:
-                    from ctypes import wintypes
-
-                    dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
-                    set_window_attribute = dwmapi.DwmSetWindowAttribute
-                    corner_preference = wintypes.DWORD(2)  # DWMWCP_ROUND
-                    set_window_attribute.argtypes = (
-                        wintypes.HWND,
-                        wintypes.DWORD,
-                        ctypes.c_void_p,
-                        wintypes.DWORD,
-                    )
-                    set_window_attribute.restype = ctypes.c_long
-                    # Windows versions without this DWM attribute keep their
-                    # default corners; native-frame startup must still succeed.
-                    set_window_attribute(
-                        wintypes.HWND(target_hwnd),
-                        33,  # DWMWA_WINDOW_CORNER_PREFERENCE
-                        ctypes.byref(corner_preference),
-                        ctypes.sizeof(corner_preference),
-                    )
-                except (AttributeError, OSError, TypeError, ValueError):
-                    pass
+            windows_frame._set_dwm_corner_preference(
+                target_hwnd, QtWidgets.QApplication.platformName(),
+            )
 
         def toggle_maximized(self):
             window.showNormal() if window.isMaximized() else window.showMaximized()
@@ -651,7 +325,11 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 theme_style = window.styleSheet()
                 target._atlas_theme_prefix = theme_style
                 target.setStyleSheet(theme_style)
-                self.install_macos_frame(target, expanded=False)
+                from core.gui.platforms.window_frame import macos as macos_frame
+
+                macos_frame.install_macos_frame(
+                    target, QtCore, expanded=False,
+                )
                 if target.layout() is not None:
                     target.layout().setContentsMargins(20, 18, 20, 18)
                 if isinstance(target, QtWidgets.QMessageBox):
@@ -720,14 +398,17 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 layout.setContentsMargins(20, 18, 20, 18)
             for name in ("qt_msgbox_label", "qt_msgbox_informativelabel"):
                 label = target.findChild(QtWidgets.QLabel, name)
-                if label is not None:
-                    label.setWordWrap(True)
-                    label.setMinimumHeight(0)
-                    label.setMaximumHeight(16777215)
-                    label_width = max(100, width - 100)
-                    if label.width() != label_width:
-                        label.setFixedWidth(label_width)
-                    label.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
+                if label is None:
+                    continue
+                if not label.text() and target.property("fitMessageButtons"):
+                    label.hide()
+                    continue
+                label.setWordWrap(True)
+                label_width = max(100, width - 100)
+                label.setFixedWidth(label_width)
+                label.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
+                label.setMinimumHeight(label.heightForWidth(label_width))
+                label.setMaximumHeight(16777215)
 
             if button_box is not None:
                 if not hasattr(target, "_atlas_native_message_button_orientation"):
@@ -806,7 +487,9 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 and target.objectName() != "reportExportProgressDialog"
             )
             if self.native_macos:
-                safe = self.safe_area_margins(target)
+                from core.gui.platforms.window_frame import macos as macos_frame
+
+                safe = macos_frame.safe_area_margins(target, QtCore)
                 margins = (
                     max(16, safe.left()),
                     16,
@@ -880,6 +563,9 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 row.insertWidget(0 if compact_navigation else row.count(), close_button)
 
         def eventFilter(self, receiver, event):
+            # The application also filters events of windows and pointing devices.
+            if not isinstance(receiver, QtWidgets.QWidget):
+                return False
             kind = event.type()
             resize_edges = None
             resize_target = None
@@ -890,8 +576,10 @@ def install(window, QtCore, QtGui, QtWidgets, text):
             ):
                 resize_target = self.resize_target(receiver)
                 if resize_target is not None:
+                    from core.gui.platforms.window_frame import linux as linux_frame
+
                     global_pos = event.globalPosition().toPoint()
-                    resize_edges = _qt_resize_edges(
+                    resize_edges = linux_frame._qt_resize_edges(
                         resize_target,
                         resize_target.mapFromGlobal(global_pos),
                         QtCore,
@@ -902,10 +590,8 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                             resize_target, receiver, global_pos
                         )
                     ):
-                        handle = resize_target.windowHandle()
-                        if (
-                            handle is not None
-                            and handle.startSystemResize(resize_edges)
+                        if linux_frame.start_system_resize(
+                            resize_target, resize_edges,
                         ):
                             return True
             managed_events = {
@@ -969,12 +655,14 @@ def install(window, QtCore, QtGui, QtWidgets, text):
             ):
                 self.dialog(receiver)
             if (
-                self.native_macos
-                and kind in self.native_message_fit_events
+                kind in self.native_message_fit_events
                 and isinstance(receiver, QtWidgets.QWidget)
             ):
                 message = receiver if isinstance(receiver, QtWidgets.QMessageBox) else receiver.window()
-                if isinstance(message, QtWidgets.QMessageBox) and message in self.managed:
+                if (
+                    isinstance(message, QtWidgets.QMessageBox) and message in self.managed
+                    and (self.native_macos or message.property("fitMessageButtons"))
+                ):
                     self.schedule_native_message_fit(message)
 
             reference = self.headers.get(receiver)
@@ -998,7 +686,8 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                 key = "window-restore" if window.isMaximized() else "window-maximize"
                 self.maximize_button.setProperty("atlasIcon", key)
                 self.maximize_button.setIcon(icon(QtCore, QtGui, key, "#e6edf6" if window._dark else "#455374"))
-                window._atlas_size_grip.setVisible(not window.isMaximized())
+                if not self.native_macos:
+                    window._atlas_size_grip.setVisible(not window.isMaximized())
                 self.update_main_corner_mask(window)
                 self.update_outline(window)
             if (
@@ -1011,7 +700,9 @@ def install(window, QtCore, QtGui, QtWidgets, text):
                     QtCore.QEvent.Type.WindowStateChange,
                 }
             ):
-                self.update_main_safe_area()
+                from core.gui.platforms.window_frame import macos as macos_frame
+
+                macos_frame.update_main_safe_area(window)
             if receiver is window and kind == QtCore.QEvent.Type.Resize:
                 if self.native_macos:
                     return False

@@ -45,9 +45,14 @@ def test_ollama_generation_uses_the_same_canonical_loopback_host(monkeypatch):
     monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
     calls = []
     monkeypatch.setattr(ollama, "get_json_post", lambda: lambda url, *_args, **_kwargs: calls.append(url) or {"message": {"content": "ok"}})
+    # 2a93150c: loopback generation first checks /api/version on the same host.
+    version_hosts = []
+    monkeypatch.setattr(ollama, "_require_supported_loopback_version", lambda host, _headers: version_hosts.append(host))
+    monkeypatch.setattr(ollama, "_loopback_context_limits", lambda *_args: None)
     assert ollama._is_loopback_host("0.0.0.0")
     assert ollama._call_ollama_local("system", "user", "local-model") == "ok"
     assert calls == ["http://127.0.0.1:11434/api/chat"]
+    assert version_hosts == ["http://127.0.0.1:11434"]
 
 
 def test_codex_catalog_keeps_new_models_available_without_selecting_them(monkeypatch):

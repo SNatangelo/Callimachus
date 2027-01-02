@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 """One provider-visible attempt with typed, non-semantic failure mapping."""
+from contextlib import contextmanager
 from dataclasses import replace
 import json
 import math
@@ -9,29 +10,43 @@ import time
 from typing import Any
 
 from core.verify.backends._chat_transport import (
+    llm_timeout,
+    llm_tools_timeout,
+    largest_prompt_bytes,
+    prompt_cache_breaks,
     reset_trace_context,
     set_trace_context,
+    structured_output_schema,
 )
 from core.verify.backends.errors import (
     AuthError,
     BackendError,
     BackendTimeoutError,
     ConfigError,
+    ContextWindowExceededError,
     LaneError,
     RateLimitError,
+    RequestRefusedError,
     TransientError,
 )
 
+from ...contracts.citation_markers import annotate_jury1_markers
 from ...contracts.jury1_flow import (
+    JURY1_EXPLANATION_OUTPUT_SCHEMA,
+    JURY1_GATE_OUTPUT_SCHEMAS,
     JURY1_PROMPT_SPEC,
     build_jury1_flow_payload,
+    jury1_cache_breaks,
+    jury1_largest_payload_bytes,
     parse_support_gate_response,
     parse_contrary_gate_response,
     parse_explanation_evidence_response,
     parse_full_support_gate_response,
+    parse_overclaim_gate_response,
     parse_topic_gate_response,
 )
 from ...contracts.jury2 import (
+    JURY2_OUTPUT_SCHEMA,
     JURY2_PROMPT_SPEC,
     build_jury2_payload,
     parse_jury2_response,
@@ -49,6 +64,7 @@ from ...domain.replies import (
     ExplanationEvidenceAnswer,
     Jury2Answer,
     FullSupportGateAnswer,
+    OverclaimGateAnswer,
     TopicGateAnswer,
     normalise_jury_reply,
 )
@@ -65,6 +81,26 @@ from core.verify.source_spans import build_catalog
 from .answer_codec import answer_hash, durable_answer, persisted_answer
 from .credentials import CredentialError, CredentialResolver
 from .registry import ProviderRegistry, RegistryError
+
+
+# Stages whose answers are offered a provider-enforced JSON Schema.  A stage
+# absent here sends none; backends that cannot enforce a schema ignore it.
+_OUTPUT_SCHEMAS = {
+    **JURY1_GATE_OUTPUT_SCHEMAS,
+    "explanation_evidence": JURY1_EXPLANATION_OUTPUT_SCHEMA,
+    "jury2": JURY2_OUTPUT_SCHEMA,
+}
+
+
+@contextmanager
+def _call_hints(request: LogicalRequest):
+    """What a backend may use besides the text, valid for this call only."""
+    with (
+        structured_output_schema(_OUTPUT_SCHEMAS.get(request.stage)),
+        prompt_cache_breaks(request.cache_breaks),
+        largest_prompt_bytes(request.largest_payload_bytes),
+    ):
+        yield
 
 
 class ClaimEvidenceTransport:
@@ -114,12 +150,13 @@ class ClaimEvidenceTransport:
                 assignment.credential_alias,
                 assignment.credential_fingerprint,
             )
-            raw = adapter.call(
-                request.system_prompt,
-                request.payload.decode("utf-8"),
-                assignment.model,
-                secret,
-            )
+            with _call_hints(request):
+                raw = adapter.call(
+                    request.system_prompt,
+                    request.payload.decode("utf-8"),
+                    assignment.model,
+                    secret,
+                )
             decision = self._parse_decision(request, assignment, raw)
         except (CredentialError, AuthError):
             return _failure(request, assignment, "credential_invalid", status=401)
@@ -143,6 +180,13 @@ class ClaimEvidenceTransport:
             )
         except ContractError as exc:
             return _protocol_failure(request, assignment, exc.code, raw)
+        except ContextWindowExceededError:
+            # Per-prompt and refused before sending: an ordinary attempt (a
+            # retry may land on a lane with a larger window), never a lane-wide
+            # disable, recorded under its own cause.
+            return _failure(request, assignment, "context_window_exceeded")
+        except RequestRefusedError:
+            return _failure(request, assignment, "provider_failure", status=400)
         except BackendError as exc:
             cause = "transport" if exc.retryable else "provider_failure"
             return _failure(request, assignment, cause)
@@ -150,6 +194,7 @@ class ClaimEvidenceTransport:
             return _failure(request, assignment, "transport")
         answer_type = {
             "support_gate": SupportGateAnswer,
+            "overclaim_gate": OverclaimGateAnswer,
             "full_support_gate": FullSupportGateAnswer,
             "contrary_gate": ContraryGateAnswer,
             "topic_gate": TopicGateAnswer,
@@ -170,15 +215,24 @@ class ClaimEvidenceTransport:
                 request.stage, raw, request.payload,
                 self._provider_confidence_threshold, assignment.model,
             )
+        if request.stage == "jury2":
+            return parse_jury2_response(raw, request.payload)
         parser = {
             "support_gate": parse_support_gate_response,
+            "overclaim_gate": parse_overclaim_gate_response,
             "full_support_gate": parse_full_support_gate_response,
             "contrary_gate": parse_contrary_gate_response,
             "topic_gate": parse_topic_gate_response,
             "explanation_evidence": parse_explanation_evidence_response,
-            "jury2": parse_jury2_response,
         }[request.stage]
         return parser(raw)
+
+def attempt_wall_ms() -> int:
+    """Scheduler wall for one physical attempt: the longest backend HTTP
+    timeout (Ollama floors at 900 s) plus a minute, so the transport's own
+    timeout fires before the scheduler abandons a live call."""
+    return (max(llm_timeout(), llm_tools_timeout(), 900) + 60) * 1000
+
 
 class AuditedTransport:
     """Persist one physical attempt around an injected provider transport."""
@@ -321,12 +375,21 @@ class RunRequestFactory:
         self._context_mode = context.mode
         self._failure_counts = dict(failure_counts or {})
         catalog = build_catalog(source_text)
-        visible_spans = catalog.visible_spans(context.text)
+        visible_spans = catalog.visible_spans(context.visible_raw_ranges())
         aliases = catalog.selection_aliases(visible_spans)
         self._source_spans = [
             {"span_id": alias, "text": span.text}
             for alias, span in zip(aliases, visible_spans)
         ]
+        # Aliases are fixed over the full visible set; exclusion filters by
+        # canonical id so grounding keeps resolving the same aliases.
+        self._canonical_span_ids = [span.id for span in visible_spans]
+        # Markers are tokenised for the Jury1 payload only; the task payload,
+        # Jury2, BM25 and the claim hash keep the raw parser text.
+        self._jury1_texts = annotate_jury1_markers(
+            task["claim_id"], payload["claim"], payload["claim_context"],
+            payload["citation_marker"],
+            repository.sentence_marker_claims(task["claim_id"]))
         self._fingerprint_version = repository.fingerprint_version()
         self._base = {
             "source_hash": context.source_hash,
@@ -343,10 +406,25 @@ class RunRequestFactory:
             "policy_hash": config.execution_policy_hash,
         }
 
+    def has_selectable_spans(self, excluded_span_ids: tuple[str, ...]) -> bool:
+        return bool(self._selectable_spans(excluded_span_ids))
+
+    def _selectable_spans(
+        self, excluded_span_ids: tuple[str, ...],
+    ) -> list[dict[str, Any]]:
+        excluded = set(excluded_span_ids)
+        return [
+            row for row, canonical in zip(
+                self._source_spans, self._canonical_span_ids
+            )
+            if canonical not in excluded
+        ]
+
     def jury1_flow_request(
         self,
         stage: str,
         candidate_cycle: int,
+        excluded_span_ids: tuple[str, ...] = (),
         *,
         determined_outcome: str | None = None,
     ) -> LogicalRequest:
@@ -354,13 +432,19 @@ class RunRequestFactory:
             task_id=stage,
             cited_source_mode=self._context_mode,
             source_hash=self._context.source_hash,
-            source_spans=self._source_spans,
-            claim=self._scope_payload["claim"],
-            claim_context=self._scope_payload["claim_context"],
-            citation_marker=self._scope_payload["citation_marker"],
+            source_spans=self._selectable_spans(excluded_span_ids),
+            claim=self._jury1_texts.claim,
+            claim_context=self._jury1_texts.claim_context,
+            citation_marker=self._jury1_texts.citation_marker,
             determined_outcome=determined_outcome,
         )
-        return self._request(stage, candidate_cycle, payload, None)
+        request = self._request(stage, candidate_cycle, payload, None)
+        # The whole cycle counts only before it has an answer: later calls, also
+        # after a Resume, are judged on their own size and keep what was answered.
+        largest = jury1_largest_payload_bytes(payload) if stage == "support_gate" else 0
+        return replace(
+            request, cache_breaks=jury1_cache_breaks(payload),
+            largest_payload_bytes=largest)
 
     def prior_technical_failures(
         self, stage: str, candidate_cycle: int,
@@ -370,7 +454,10 @@ class RunRequestFactory:
     def jury2_request(self, candidate: CandidateRecord) -> LogicalRequest:
         return self._request(
             "jury2", candidate.cycle,
-            build_jury2_payload(self._claim, candidate), candidate
+            build_jury2_payload(
+                self._claim, self._scope_payload["citation_marker"], candidate
+            ),
+            candidate,
         )
 
     def _request(self, stage: str, cycle: int, payload: dict[str, Any],
@@ -387,6 +474,7 @@ class RunRequestFactory:
             "claim_id": self._task["claim_id"],
             "ref_id": self._task["ref_id"],
             "scope": self._task.get("scope", ""),
+            "input_generation": self._task.get("input_generation", ""),
             "candidate_id": candidate_id, "candidate_cycle": cycle,
             "stage": stage, "payload": payload,
             "payload_hash": payload_fingerprint(payload, version=self._fingerprint_version),

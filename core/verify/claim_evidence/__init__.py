@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Stefano Natangelo
 # SPDX-License-Identifier: AGPL-3.0-only
 """Public boundary for the current claim-evidence verifier."""
+from .runtime import ProviderRateLimitedError
 from .config import (
     ClaimEvidenceConfig,
     ProviderEnvSpec,
@@ -13,7 +14,7 @@ from .evidence.retrieval import (
     Bm25DependencyUnavailable,
     Bm25RetrievalLimitError,
 )
-from .runtime import ClaimEvidenceRuntime
+from .runtime import ClaimEvidenceRuntime, FrozenConfigMismatch
 
 __all__ = [
     "ClaimEvidenceConfig",
@@ -25,5 +26,7 @@ __all__ = [
     "Bm25RetrievalLimitError",
     "ConfigError",
     "ContractError",
+    "FrozenConfigMismatch",
+    "ProviderRateLimitedError",
     "resolve_context_settings",
 ]

@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Callimachus Capture</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header id="captureHeader" class="brand-header">
+    <div class="brand-lockup">
+      <div class="brand-mark">
+        <img class="brand-light" src="assets/logo.png" alt="Callimachus">
+        <img class="brand-dark" src="assets/logo-dark.png" alt="Callimachus">
+      </div>
+      <h1 class="visually-hidden">Source capture</h1>
+    </div>
+    <span id="connectionStatus" class="status hidden" role="status" aria-live="polite"></span>
+    <div class="header-actions">
+      <button id="themeToggle" class="quiet" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"><span class="capture-icon icon-theme" aria-hidden="true"></span></button>
+      <button id="refreshButton" class="quiet" type="button" aria-label="Refresh" title="Refresh"><span class="capture-icon icon-refresh" aria-hidden="true"></span></button>
+    </div>
+  </header>
+  <div id="connectionGuide" class="capture-result standalone-connection-guide hidden" role="status" aria-live="polite" aria-atomic="true">
+    <svg class="capture-result-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"></circle>
+      <path id="connectionGuideIcon"></path>
+    </svg>
+    <div><strong id="connectionGuideTitle"></strong><p id="connectionGuideDetail"></p></div>
+  </div>
+  <p id="chromePageNotice" class="hint hidden" role="status">Capture is unavailable on Chrome pages.</p>
+  <p id="guidedRequestNotice" class="hint hidden" role="status"></p>
+  <div id="panelSkeleton" class="panel-skeleton skeleton-reveal hidden">
+    <span class="visually-hidden" role="status">Opening this page…</span>
+    <div class="card skeleton-destination" aria-hidden="true"><span class="skeleton-shape skeleton-heading"></span></div>
+    <div class="card" aria-hidden="true">
+      <span class="skeleton-shape skeleton-heading"></span>
+      <div class="skeleton-row"><span class="skeleton-shape skeleton-field"></span><span class="skeleton-shape skeleton-field"></span><span class="skeleton-shape skeleton-field"></span></div>
+      <div class="skeleton-row"><span class="skeleton-shape skeleton-field"></span><span class="skeleton-shape skeleton-field"></span></div>
+    </div>
+    <div class="card" aria-hidden="true">
+      <span class="skeleton-shape skeleton-heading"></span>
+      <span class="skeleton-shape skeleton-label"></span>
+      <span class="skeleton-shape skeleton-field skeleton-text"></span>
+      <div class="skeleton-row">
+        <div class="skeleton-wide"><span class="skeleton-shape skeleton-label"></span><span class="skeleton-shape skeleton-field"></span></div>
+        <div><span class="skeleton-shape skeleton-label"></span><span class="skeleton-shape skeleton-field"></span></div>
+      </div>
+      <span class="skeleton-shape skeleton-label"></span>
+      <span class="skeleton-shape skeleton-field"></span>
+      <span class="skeleton-shape skeleton-label"></span>
+      <span class="skeleton-shape skeleton-field"></span>
+    </div>
+  </div>
+  <main id="captureContent">
+    <div class="destination-help">
+    <details id="guidedDestination" class="card hidden">
+      <summary id="guidedDestinationLabel">Capture destination</summary>
+      <div class="destination-options">
+        <button id="destinationLibrary" type="button" class="secondary">Save to Library</button>
+        <label for="guidedSourceSearch">Find a source in this run</label>
+        <input id="guidedSourceSearch" type="search" aria-controls="guidedSourceOptions"
+               placeholder="Title, author, year or DOI">
+        <div id="guidedSourceOptions" class="guided-source-options" aria-label="Sources in Guided Fetch"></div>
+        <p id="guidedDestinationStatus" class="hint" role="status"></p>
+      </div>
+    </details>
+      <button class="info-tooltip" type="button" aria-label="About capture destination" aria-describedby="destinationHelp">i</button>
+      <span id="destinationHelp" class="metadata-tooltip" role="tooltip">Send to a Guided Fetch source in the current analysis, or save to your Library.</span>
+    </div>
+    <section id="requestCard" class="card hidden" aria-label="Callimachus request">
+      <div id="activeRequestSummary" class="active-target" aria-live="polite"></div>
+      <details id="citationCard" class="citation hidden"></details>
+      <div id="identityReview" class="hidden"></div>
+      <button id="saveToLibraryInstead" class="quiet">Save to Library instead</button>
+    </section>
+
+    <section id="sourceCard" class="card source-card" aria-labelledby="sourceHeading">
+      <div class="section-heading capture-heading help-heading">
+        <h2 id="sourceHeading"><span class="capture-icon icon-download" aria-hidden="true"></span>Capture source</h2>
+        <button class="info-tooltip" type="button" aria-label="About capture formats and text type" aria-describedby="captureHelp">i</button>
+        <span id="captureHelp" class="metadata-tooltip" role="tooltip">Text captures visible text; HTML saves the rendered page; PDF captures a document. Choose Abstract for an abstract alone, or Full text for the complete source.</span>
+      </div>
+      <div id="siteAccess" class="site-access hidden" role="status">
+        <span class="capture-icon icon-lock" aria-hidden="true"></span>
+        <div>
+          <strong>This is a new site</strong>
+          <p>Chrome gives Callimachus access one site at a time. Allow all sites once, or click the Callimachus icon in the toolbar on each new site.</p>
+          <button id="allowAllSites" type="button">Allow on all sites</button>
+          <small>Pages are read only when you use this panel.</small>
+        </div>
+      </div>
+      <div id="pageChoices" class="page-actions">
+        <button type="button" data-page-kind="text"><span class="capture-icon icon-file" aria-hidden="true"></span>Text</button>
+        <button type="button" data-page-kind="html"><span class="capture-icon icon-browser" aria-hidden="true"></span>HTML</button>
+        <button type="button" data-page-kind="pdf"><span class="capture-icon icon-download" aria-hidden="true"></span>PDF</button>
+      </div>
+      <fieldset id="sourceTier" class="capture-tier">
+        <legend class="visually-hidden">Source type</legend>
+        <label><input type="radio" name="sourceTier" id="tierFullText" value="fulltext" checked>Full text</label>
+        <label><input type="radio" name="sourceTier" id="tierAbstract" value="abstract">Abstract</label>
+      </fieldset>
+      <div id="libraryMatch" class="library-match hidden">
+        <div role="status" aria-live="polite">
+          <p id="libraryMatchStatus"></p>
+          <div id="libraryMatchLoading" class="hidden" aria-hidden="true">
+            <span class="skeleton-shape skeleton-badge"></span>
+            <span class="skeleton-shape skeleton-line"></span>
+            <span class="skeleton-shape skeleton-line skeleton-short"></span>
+          </div>
+          <div id="libraryMatchRecord" class="library-match-record hidden">
+            <strong id="libraryMatchTitle"></strong>
+            <small id="libraryMatchDetails"></small>
+          </div>
+        </div>
+        <button id="libraryLookupRetry" class="quiet hidden" type="button">Retry Library check</button>
+      </div>
+      <p id="pdfProgress" class="busy-status hidden" role="status"></p>
+      <div id="pdfDoiWarning" class="doi-warning hidden">
+        <p id="pdfDoiText" role="status"></p>
+        <label id="pdfDoiChoice"><input type="checkbox" id="pdfDoiConfirm" aria-describedby="pdfDoiText">Use it for this citation anyway</label>
+      </div>
+      <div id="detectedPdf" class="detected-pdf hidden">
+        <div class="detected-pdf-label" role="status" aria-live="polite">
+          <span class="capture-icon icon-download" aria-hidden="true"></span>
+          <div><strong id="detectedPdfHeading">PDF downloaded</strong><small id="detectedPdfName"></small></div>
+        </div>
+        <button id="useDetectedPdf" type="button">Confirm and save</button>
+      </div>
+    </section>
+    <p id="message" role="status" aria-live="polite"></p>
+    <div id="taskHelp" class="capture-result hidden" role="status" aria-atomic="true">
+      <svg class="capture-result-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path id="taskHelpIcon"></path>
+      </svg>
+      <div>
+        <strong id="taskHelpTitle"></strong>
+        <p id="taskHelpDetail"></p>
+      </div>
+    </div>
+
+    <section id="previewCard" class="card hidden">
+      <div class="section-heading help-heading">
+        <h2><span class="capture-icon icon-file" aria-hidden="true"></span>Page capture</h2>
+        <button class="info-tooltip" type="button" aria-label="About the captured file" aria-describedby="capturePreviewHelp">i</button>
+        <span id="capturePreviewHelp" class="metadata-tooltip" role="tooltip">Preview the file and send it to the selected destination. Save copy only downloads it. For Guided Fetch, Received is delivery; Applied is use in the run.</span>
+      </div>
+      <div id="previewSummary" class="preview-summary"></div>
+      <details>
+        <summary>Show preview</summary>
+        <pre id="previewText" class="preview-text"></pre>
+      </details>
+      <div id="captureDoiWarning" class="doi-warning hidden">
+        <p id="captureDoiText" role="status"></p>
+        <label id="captureDoiChoice"><input type="checkbox" id="captureDoiConfirm" aria-describedby="captureDoiText">Use it for this citation anyway</label>
+      </div>
+      <div class="button-row">
+        <button id="useMainButton">Use this capture</button>
+        <button id="saveCopyButton" class="quiet">Save copy to Downloads</button>
+      </div>
+    </section>
+
+    <section id="metadataCard" class="card">
+      <div class="section-heading metadata-heading">
+        <h2><span class="capture-icon icon-folder" aria-hidden="true"></span>Bibliographic metadata</h2>
+        <button id="metadataInfo" class="info-tooltip" type="button" aria-label="About bibliographic metadata" aria-describedby="metadataHelp">i</button>
+        <span id="metadataHelp" class="metadata-tooltip" role="tooltip"></span>
+      </div>
+      <div id="metadataLoading" class="skeleton-reveal hidden">
+        <span class="visually-hidden" role="status">Reading page metadata…</span>
+        <div aria-hidden="true">
+          <span class="skeleton-shape skeleton-label"></span>
+          <span class="skeleton-shape skeleton-field skeleton-text"></span>
+          <div class="skeleton-row">
+            <div class="skeleton-wide"><span class="skeleton-shape skeleton-label"></span><span class="skeleton-shape skeleton-field"></span></div>
+            <div><span class="skeleton-shape skeleton-label"></span><span class="skeleton-shape skeleton-field"></span></div>
+          </div>
+          <span class="skeleton-shape skeleton-label"></span>
+          <span class="skeleton-shape skeleton-field"></span>
+          <span class="skeleton-shape skeleton-label"></span>
+          <span class="skeleton-shape skeleton-field"></span>
+        </div>
+      </div>
+      <p id="metadataNotice" class="hint hidden" role="status"></p>
+      <button id="retrieveMetadata" class="secondary hidden" type="button">Retrieve metadata</button>
+      <div id="metadataEditor" class="hidden">
+        <div id="metadataFields" class="metadata-grid"></div>
+        <div id="peopleFields" class="people-grid"></div>
+        <div id="metadataPublicationFields" class="publication-fields"></div>
+        <div id="metadataExtraFields" class="metadata-extra-fields"></div>
+        <div id="libraryActions" class="hidden">
+          <div id="documentReviewReason" class="hidden">
+            <label for="reviewReason">Why this document?</label>
+            <textarea id="reviewReason" rows="2"></textarea>
+          </div>
+          <div class="button-row">
+            <button id="reviewIdentityButton">Review document identity</button>
+            <button id="saveLibraryButton" class="secondary">Save document to Library</button>
+            <button id="saveBibliographyButton" class="secondary">Save bibliography only</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+  <script src="capture-helpers.js"></script>
+  <script src="handoff.js"></script>
+  <script src="metadata-fields.js"></script>
+  <script src="panel/state.js"></script>
+  <script src="panel/connection.js"></script>
+  <script src="panel/destinations.js"></script>
+  <script src="panel/identity-review.js"></script>
+  <script src="panel/requests.js"></script>
+  <script src="panel/drafts.js"></script>
+  <script src="panel/doi-mismatch.js"></script>
+  <script src="panel/site-access.js"></script>
+  <script src="panel/selection.js"></script>
+  <script src="panel/library-match.js"></script>
+  <script src="panel/controls.js"></script>
+  <script src="panel/source-form.js"></script>
+  <script src="panel/capture.js"></script>
+  <script src="panel/pdf-origin.js"></script>
+  <script src="panel/downloads.js"></script>
+  <script src="panel/pdf-capture.js"></script>
+  <script src="panel/library-save.js"></script>
+  <script src="panel/page-metadata.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

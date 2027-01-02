@@ -97,13 +97,14 @@ class TestHumanReportProjection(unittest.TestCase):
                 "coverage": {"claim_count": 2},
             },
             "resolve_map": {
-                "r1": {"status": "resolved", "title": "First source"},
+                "r1": {"status": "resolved", "reference_status_tag": "verified", "title": "First source"},
                 "r2": {"status": "unverified", "title": "Second source"},
             },
             "manifest": {"entries": [
                 {"ref_id": "r1", "source_text_id": "source-1", "tier": "fulltext"},
                 {"ref_id": "r2", "source_text_id": "source-2", "tier": "abstract"},
             ]},
+            "current_text_availability_by_ref": {"r1": "fulltext", "r2": "abstract"},
             "fetch_attempts_by_ref": {"r1": [{"attempt_id": "fetch-1", "attempt_order": 1}]},
             "verification_pair_states": [
                 {"claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "status": "accepted",
@@ -135,6 +136,205 @@ class TestHumanReportProjection(unittest.TestCase):
             "unreadable": {"entries": []},
         }
 
+    def _single_claim_projection(self, rows, *, availability=None, manifest=None):
+        projection = self._run_projection()
+        projection["parse_effective"]["claims"] = [
+            claim for claim in projection["parse_effective"]["claims"] if claim["id"] == "c1"
+        ]
+        projection["parse_effective"]["citations"] = [
+            {"claim_id": "c1", "ref_id": "r1", "ref_number": 1},
+            {"claim_id": "c1", "ref_id": "r2", "ref_number": 2},
+        ]
+        projection["verification_pair_states"] = []
+        projection["verification_projection"] = rows
+        if availability is not None:
+            projection["current_text_availability_by_ref"] = availability
+        if manifest is not None:
+            projection["manifest"] = {"entries": manifest}
+        return projection
+
+    @staticmethod
+    def _row(ref_id, outcome, scope="fulltext_complete", **extra):
+        return {"claim_id": "c1", "ref_id": ref_id, "scope": scope,
+                "semantic_outcome": outcome,
+                "result_class": "positive" if outcome == "supports" else "negative",
+                "crediting": outcome == "supports", "operational_complete": True,
+                "resolution": "jury2_accepted", **extra}
+
+    def test_a_verdict_jury2_did_not_settle_never_makes_the_overall_result_green_or_red(self):
+        codes = {"jury2_technical": "pertinence_unchecked",
+                 "jury2_provider_uncertain": "pertinence_uncertain"}
+        for resolution, assurance in codes.items():
+            with self.subTest(assurance=assurance):
+                [other] = set(codes.values()) - {assurance}
+                self._never_green_or_red(resolution, assurance, f"technical.claim.{other}")
+
+    def _never_green_or_red(self, resolution, assurance, other_code):
+        def assessment(*rows):
+            return self._assessment(
+                self._single_claim_projection(list(rows)))["overview"]["assessment"]
+
+        def unchecked(ref_id, outcome):
+            return {**self._row(ref_id, outcome), "crediting": False,
+                    "assurance": assurance, "resolution": resolution}
+
+        code = f"technical.claim.{assurance}"
+        passed = {"assurance": "jury2_passed"}
+        for outcome in ("supports", "partial", "contradicts"):
+            with self.subTest(outcome=outcome):
+                result = assessment(
+                    self._row("r1", "supports", **passed), unchecked("r2", outcome))
+                self.assertNotIn(result["state"], ("green", "red"))
+                self.assertEqual(result["hard_findings"], 0)
+                self.assertIn(code, result["reason_codes"])
+                self.assertNotIn(other_code, result["reason_codes"])
+                self.assertNotIn("technical.claim.contested_assurance", result["reason_codes"])
+        contested = assessment(
+            self._row("r1", "supports", **passed),
+            {**self._row("r2", "contradicts"), "assurance": "contested"})
+        self.assertNotIn(code, contested["reason_codes"])
+        self.assertIn("technical.claim.contested_assurance", contested["reason_codes"])
+        ordinary = assessment(
+            self._row("r1", "supports", **passed), self._row("r2", "supports", **passed))
+        self.assertNotIn(code, ordinary["reason_codes"])
+
+    def test_sources_say_no_full_text_exists_only_when_it_is_a_fact(self):
+        projection = self._run_projection()
+        projection["resolve_map"] = {
+            "r1": {"status": "resolved", "via": "courtlistener", "fulltext_exists": False,
+                   "abstract": "An abstract."},
+            "r2": {"status": "resolved", "via": "europepmc", "fulltext_exists": False,
+                   "abstract": "An abstract."},
+        }
+        sources = {row["reference"]["id"]: row for row in self._assessment(projection)["sources"]}
+        self.assertFalse(sources["r1"]["no_full_text_exists"])
+        self.assertTrue(sources["r2"]["no_full_text_exists"])
+
+    def test_a_held_full_text_overrides_a_record_saying_none_exists(self):
+        projection = self._run_projection()
+        projection["resolve_map"] = {
+            ref_id: {"status": "resolved", "via": "europepmc", "fulltext_exists": False,
+                     "abstract": "An abstract."}
+            for ref_id in ("r1", "r2")
+        }
+        projection["manifest"] = {"entries": [
+            {"ref_id": "r1", "tier": "fulltext", "origin": "user", "stored_as": "r1.txt"},
+            {"ref_id": "r2", "tier": "fulltext", "origin": "user", "stored_as": "r2.txt"},
+        ]}
+        # r2's file is gone: like the Markdown report, the record speaks again.
+        projection["current_text_availability_by_ref"] = {"r1": "fulltext", "r2": "abstract"}
+        sources = {row["reference"]["id"]: row for row in self._assessment(projection)["sources"]}
+        self.assertFalse(sources["r1"]["no_full_text_exists"])
+        self.assertTrue(sources["r2"]["no_full_text_exists"])
+
+    def test_a_pair_judged_on_the_opening_is_marked(self):
+        projection = self._single_claim_projection(
+            [self._row("r1", "supports"), self._row("r2", "supports")])
+        projection["opening_judged_pairs"] = [["c1", "r2", "fulltext_complete"]]
+        pairs = {row["ref_id"]: row for row in self._assessment(projection)["pairs"]}
+        self.assertFalse(pairs["r1"]["judged_on_opening"])
+        self.assertTrue(pairs["r2"]["judged_on_opening"])
+
+    @staticmethod
+    def _findings(result):
+        """The colour and what it rests on, without what was left open."""
+        return {
+            key: value for key, value in result["overview"]["assessment"].items()
+            if not key.startswith(("sources_", "claims_", "citations_"))
+        }
+
+    def _assessment(self, projection):
+        from core.report.human.projection import build_human_report_projection
+
+        return build_human_report_projection(projection).as_dict()
+
+    def test_d1_d5_unavailable_source_is_left_open_and_has_its_own_reason(self):
+        result = self._assessment(self._single_claim_projection(
+            [self._row("r1", "supports")],
+            availability={"r1": "fulltext", "r2": "absent"},
+        ))
+        assessment = result["overview"]["assessment"]
+        # The claim was judged on its other source; what was not is said, not held against the paper.
+        self.assertEqual(assessment["state"], "green")
+        self.assertEqual((assessment["sources_not_judged"], assessment["sources_cited"]), (1, 2))
+        self.assertIn("technical.claim.source_unavailable", assessment["reason_codes"])
+        self.assertNotIn("technical.claim.incomplete_pair_coverage", assessment["reason_codes"])
+        pair = next(item for item in result["pairs"] if item["ref_id"] == "r2")
+        self.assertEqual(pair["support_assessability"], "source_unavailable")
+        self.assertEqual(pair["operational_status"], "not_started")
+
+    def test_d2_guard_rejected_source_is_not_assessable_not_unresolved(self):
+        rejected = {"claim_id": "c1", "ref_id": "r2", "scope": "fulltext_complete",
+                    "semantic_outcome": None, "result_class": "unresolved",
+                    "crediting": False, "operational_complete": True,
+                    "resolution": "retracted_source"}
+        result = self._assessment(self._single_claim_projection(
+            [self._row("r1", "supports"), rejected],
+        ))
+        codes = result["overview"]["assessment"]["reason_codes"]
+        # The text exists: the report must not ask the reader to supply it.
+        self.assertIn("technical.claim.source_rejected", codes)
+        self.assertNotIn("technical.claim.source_unavailable", codes)
+        actions = {item["action"] for item in result["remediation"]["guidance"]}
+        self.assertIn("replace_retracted_source", actions)
+        self.assertNotIn("provide_source_text", actions)
+        self.assertNotIn("technical.claim.no_semantic_outcome", codes)
+        self.assertEqual(result["overview"]["assessment"]["state"], "green")
+        self.assertEqual(result["overview"]["assessment"]["sources_not_judged"], 1)
+        pair = next(item for item in result["pairs"] if item["ref_id"] == "r2")
+        self.assertEqual(pair["support_assessability"], "source_rejected")
+
+    def test_contaminated_claim_is_not_reported_as_a_refused_or_missing_text(self):
+        rows = [self._row("r1", "supports"), {
+            **self._row("r2", None), "result_class": "unresolved", "crediting": False,
+            "resolution": "structural_claim_contamination"}]
+        assessment = self._assessment(self._single_claim_projection(rows))["overview"]["assessment"]
+        codes = assessment["reason_codes"]
+        self.assertNotIn("technical.claim.source_rejected", codes)
+        self.assertNotIn("technical.claim.source_unavailable", codes)
+        self.assertIn("technical.claim.no_semantic_outcome", codes)
+        # The claim was judged on its other source; what was not is said, not held against the paper.
+        self.assertEqual(assessment["state"], "green")
+        self.assertEqual((assessment["sources_not_judged"], assessment["sources_cited"]), (1, 2))
+
+    def test_d4_all_off_topic_is_hard_only_with_full_coverage(self):
+        partial = self._assessment(self._single_claim_projection(
+            [self._row("r1", "off_topic")],
+            availability={"r1": "fulltext", "r2": "absent"},
+        ))["overview"]["assessment"]
+        self.assertNotIn("hard.claim.all_off_topic", partial["reason_codes"])
+        self.assertIn("review.claim.off_topic", partial["reason_codes"])
+        full = self._assessment(self._single_claim_projection(
+            [self._row("r1", "off_topic"), self._row("r2", "off_topic")],
+        ))["overview"]["assessment"]
+        self.assertIn("hard.claim.all_off_topic", full["reason_codes"])
+
+    def test_d9_negative_on_preview_snippet_is_review_not_hard(self):
+        result = self._assessment(self._single_claim_projection([
+            self._row("r1", "contradicts", scope="preview_snippet"),
+            self._row("r2", "off_topic", scope="preview_snippet"),
+        ]))
+        codes = result["overview"]["assessment"]["reason_codes"]
+        self.assertFalse([code for code in codes if code.startswith("hard.claim")])
+        self.assertIn("review.claim.low_reliability_evidence", codes)
+        self.assertEqual(result["overview"]["assessment"]["state"], "grey")
+
+    def test_d7_support_only_from_externally_corroborated_text_is_review(self):
+        manifest = [
+            {"ref_id": "r1", "source_text_id": "source-1", "tier": "fulltext",
+             "identity_status": "externally_corroborated_text"},
+            {"ref_id": "r2", "source_text_id": "source-2", "tier": "fulltext",
+             "identity_status": "externally_corroborated_text"},
+        ]
+        result = self._assessment(self._single_claim_projection(
+            [self._row("r1", "supports"), self._row("r2", "supports")], manifest=manifest,
+        ))
+        assessment = result["overview"]["assessment"]
+        self.assertIn("review.claim.low_reliability_evidence", assessment["reason_codes"])
+        self.assertEqual(assessment["state"], "grey")
+        pair = next(item for item in result["pairs"] if item["ref_id"] == "r1")
+        self.assertEqual(pair["low_reliability_basis"], "externally corroborated text")
+
     def test_review_labels_are_informational_and_do_not_change_assessment_or_concerns(self):
         from core.report.human.projection import build_human_report_projection
 
@@ -160,12 +360,218 @@ class TestHumanReportProjection(unittest.TestCase):
             ["incomplete_bibliographic_source", "not_found_after_completed_searches", "no_compatible_article_at_cited_coordinates"],
         )
         self.assertIsNone(source["bibliographic_concern"])
+        # Not-found evidence stays a grey verdict with informational notes, never an accusation.
+        self.assertEqual(source["bibliographic_verdict"]["level"], 0)
+        self.assertEqual(
+            [item["code"] for item in source["bibliographic_verdict"]["findings"]],
+            ["incomplete_bibliographic_source", "not_found_after_completed_searches", "no_compatible_article_at_cited_coordinates"],
+        )
         self.assertEqual(result["overview"]["sources_completed_search_review"], 1)
         self.assertEqual(result["overview"]["sources_coordinate_lookup_review"], 1)
         self.assertEqual(result["overview"]["sources_incomplete_bibliographic_source"], 1)
         self.assertEqual(result["overview"]["sources_suspected_fabricated"], 0)
         self.assertEqual(result["overview"]["sources_elevated_bibliographic_suspicion"], 0)
         self.assertEqual(result["overview"]["assessment"], assessment_before)
+
+    def test_native_identity_controls_confirmation_of_resolved_candidates(self):
+        from core.report.human.projection import build_human_report_projection
+
+        for identity_status, confirmed in (
+            ("not_identified", 0), ("identified", 1), ("identified_with_errors", 1),
+        ):
+            with self.subTest(identity_status=identity_status):
+                projection = self._run_projection()
+                projection["resolve_map"]["r1"]["evidence_profile"] = {
+                    "bibliographic_adjudication": {"identity_status": identity_status},
+                }
+                overview = build_human_report_projection(projection).as_dict()["overview"]
+                self.assertEqual(overview["sources_identity_confirmed"], confirmed)
+                self.assertEqual(overview["sources_identity_not_automatically_confirmed"], 2 - confirmed)
+                self.assertFalse(any("identity_confirmed_automatically" in item for item in
+                                     build_human_report_projection(projection).as_dict()["sources"]))
+                # A record report.md calls not verified is never a confirmed source.
+                projection["resolve_map"]["r1"]["reference_status_tag"] = "weak_metadata_match"
+                result = build_human_report_projection(projection).as_dict()
+                self.assertEqual(result["overview"]["sources_identity_confirmed"], 0)
+                flagged = [item["reference"]["id"] for item in result["sources"]
+                           if item.get("identity_confirmed_automatically") is False]
+                self.assertEqual(flagged, ["r1"] if confirmed else [])
+
+    def test_hard_identifier_error_labels_bind_refutations_to_the_original_identifier(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["parse_effective"]["references"].extend([
+            {"id": "r3", "ref_number": 3, "title": "Unrecovered DOI source", "doi": "10.5555/unrecovered"},
+            {"id": "r4", "ref_number": 4, "title": "Wrong ISBN target source", "isbn": "978-1-5555-0000-1"},
+            {"id": "r5", "ref_number": 5, "title": "Technical source", "doi": "10.5555/technical"},
+            {"id": "r6", "ref_number": 6, "title": "Search miss source", "doi": "10.5555/search-miss"},
+            {"id": "r7", "ref_number": 7, "title": "No identifier source"},
+            {"id": "r8", "ref_number": 8, "title": "Candidate DOI source", "doi": "10.5555/cited-original"},
+            {"id": "r9", "ref_number": 9, "title": "Blank identifier source", "doi": "   "},
+            {"id": "r10", "ref_number": 10, "title": "Recovery marker without admitted identity", "doi": "10.5555/unadmitted"},
+        ])
+        projection["parse_effective"]["references"][0]["doi"] = "10.5555/cited-original"
+        projection["parse_effective"]["citations"].append(
+            {"claim_id": "c1", "ref_id": "r2", "ref_number": 2}
+        )
+
+        def adjudication(outcome, identity_status, refutations=()):
+            return {
+                "outcome": outcome,
+                "identity_status": identity_status,
+                "check_status": "complete",
+                "correction_status": "identified" if identity_status == "identified_with_errors" else "not_found",
+                "refutations": list(refutations),
+            }
+
+        def refutation(kind, field, cited_value):
+            return {
+                "kind": kind, "field": field, "cited_value": cited_value,
+                "observed_value": None, "source": "identifier_validation",
+                "basis": "typed native identifier refutation",
+            }
+
+        recovered_adjudication = adjudication(
+            "identified_with_errors", "identified_with_errors",
+            [refutation("identifier_not_found", "doi", "10.5555/cited-original")],
+        )
+        projection["resolve_map"]["r2"].update({
+            "status": "not_found",
+            "identifier_error_recovered": True,
+            "identity": {"scheme": "doi", "value": "10.5555/corrected"},
+            "evidence_profile": {"bibliographic_adjudication": recovered_adjudication},
+        })
+        projection["resolve_map"].update({
+            "r3": {
+                "status": "unverified",
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                    [refutation("identifier_not_found", "doi", "10.5555/unrecovered")],
+                )},
+            },
+            "r4": {
+                "status": "identifier_mismatch",
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                    [refutation("identifier_targets_other_work", "isbn", "978-1-5555-0000-1")],
+                )},
+            },
+            "r5": {
+                "status": "unverified",
+                "attempts": [
+                    {"via": "crossref", "status": "http_error", "http_status": 400},
+                    {"via": "openalex", "status": "rate_limited", "http_status": 429},
+                ],
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "checks_incomplete", "not_identified",
+                )},
+            },
+            "r6": {
+                "status": "unverified",
+                "attempts": [{"identity_search": {
+                    "resolver": "crossref", "completion": "complete",
+                    "outcome": "no_compatible_identity",
+                }}],
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "checks_incomplete", "not_identified",
+                )},
+            },
+            "r7": {
+                "status": "not_found",
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                )},
+            },
+            "r8": {
+                "status": "not_found",
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                    [refutation("identifier_not_found", "doi", "10.5555/candidate")],
+                )},
+            },
+            "r9": {
+                "status": "not_found",
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                    [refutation("identifier_not_found", "doi", "   ")],
+                )},
+            },
+            "r10": {
+                "status": "not_found",
+                "identifier_error_recovered": True,
+                "evidence_profile": {"bibliographic_adjudication": adjudication(
+                    "refuted", "not_identified",
+                )},
+            },
+        })
+
+        result = build_human_report_projection(projection).as_dict()
+        sources = {item["reference"]["id"]: item for item in result["sources"]}
+
+        self.assertEqual(
+            [label["code"] for label in sources["r2"]["bibliographic_review_labels"]],
+            ["hard_identifier_error"],
+        )
+        self.assertEqual(
+            sources["r2"]["bibliographic_review_labels"][0]["identifier_findings"],
+            [{
+                "kind": "identifier_not_found",
+                "field": "doi",
+                "cited_value": "10.5555/cited-original",
+                "observed_value": None,
+                "source": "identifier_validation",
+                "basis": "typed native identifier refutation",
+            }],
+        )
+        self.assertEqual(sources["r2"]["resolve"]["identity"]["value"], "10.5555/corrected")
+        self.assertTrue(sources["r2"]["resolve"]["identifier_error_recovered"])
+        self.assertEqual(
+            sources["r2"]["resolve"]["evidence_profile"]["bibliographic_adjudication"],
+            recovered_adjudication,
+        )
+        self.assertEqual(sources["r2"]["resolve"]["status"], "not_found")
+        self.assertEqual(sources["r10"]["resolve"]["status"], "not_found")
+        self.assertTrue(sources["r10"]["resolve"]["identifier_error_recovered"])
+        self.assertEqual(
+            sources["r10"]["resolve"]["evidence_profile"]["bibliographic_adjudication"]["identity_status"],
+            "not_identified",
+        )
+        self.assertEqual(result["overview"]["source_identity_counts"], {
+            "identifier_mismatch": 1,
+            "not_found": 5,
+            "resolved": 1,
+            "unverified": 3,
+        })
+        self.assertEqual(result["overview"]["sources_identity_confirmed"], 2)
+        self.assertEqual(result["overview"]["sources_identity_not_automatically_confirmed"], 8)
+        self.assertEqual(len(sources["r2"]["claim_ids"]), 2)
+        self.assertEqual(sources["r3"]["bibliographic_review_labels"][0]["code"], "hard_identifier_error")
+        self.assertEqual(sources["r4"]["bibliographic_review_labels"][0]["code"], "hard_identifier_error")
+        for ref_id in ("r1", "r5", "r6", "r7", "r8", "r9"):
+            self.assertNotIn(
+                "hard_identifier_error",
+                [label["code"] for label in sources[ref_id]["bibliographic_review_labels"]],
+                ref_id,
+            )
+        self.assertEqual(result["overview"]["sources_hard_identifier_error"], 3)
+
+    def test_authors_printed_but_unread_keep_the_source_below_green(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        reference = next(item for item in projection["parse_effective"]["references"] if item["id"] == "r1")
+        reference["raw_entry"] = "Ada North. First source. 2021."
+        projection["resolve_map"]["r1"] = {
+            "status": "resolved", "title": "First source", "reference_status_tag": "verified",
+            "bibliographic_integrity": {"fields": {"title": {"status": "match"}, "year": {"status": "match"}}},
+        }
+        source = next(
+            item for item in build_human_report_projection(projection).as_dict()["sources"] if item["reference"]["id"] == "r1")
+        self.assertEqual(source["bibliographic_verdict"], {
+            "level": 2, "code": "verified_fields_unchecked",
+            "findings": [{"code": "field_not_assessed", "params": {"field": "authors"}}],
+        })
 
     def test_author_list_discrepancy_requires_review_without_refuting_identity(self):
         from core.report.human.projection import build_human_report_projection
@@ -202,7 +608,7 @@ class TestHumanReportProjection(unittest.TestCase):
         self.assertEqual(source["resolve"]["status"], "resolved")
         self.assertIsNone(source["bibliographic_concern"])
         self.assertEqual(source["bibliographic_review_labels"][0]["code"], "author_list_discrepancy")
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "yellow",
             "hard_findings": 0,
             "review_findings": 1,
@@ -250,6 +656,7 @@ class TestHumanReportProjection(unittest.TestCase):
             "references_cited": 2,
             "citations_total": 3,
             "orphan_citations": 1,
+            "source_correction_unresolved": 0,
             "pairs_total": 2,
             "pairs_completed": 2,
             "pairs_by_semantic_outcome": {"no_outcome": 1, "supports": 1},
@@ -263,16 +670,28 @@ class TestHumanReportProjection(unittest.TestCase):
             "sources_completed_search_review": 0,
             "sources_coordinate_lookup_review": 0,
             "sources_incomplete_bibliographic_source": 0,
+            "sources_hard_identifier_error": 0,
             "sources_retracted": 0,
+            "sources_retraction_unchecked": 0,
+            "sources_retraction_registry_unavailable": 0,
             "table_only_citations": 1,
             "assessment": {
                 "state": "yellow",
-                "hard_findings": 1,
-                "review_findings": 0,
+                "sources_not_verified": 1,
+                "sources_not_judged": 1,
+                "sources_cited": 2,
+                "claims_not_judged": 1,
+                "claims_citing": 2,
+                "sources_uncited": 0,
+                "citations_without_source": 1,
+                "citations_total": 3,
+                "hard_findings": 0,
+                "review_findings": 2,
                 "minor_findings": 0,
                 "technical_findings": 1,
                 "reason_codes": [
-                    "hard.claim.orphan_citation",
+                    "review.claim.orphan_citation",
+                    "review.manuscript.sources_not_identified",
                     "technical.claim.no_semantic_outcome",
                 ],
             },
@@ -292,8 +711,12 @@ class TestHumanReportProjection(unittest.TestCase):
         ])
         self.assertEqual(first["claims"][1]["pair_ids"], [{
             "claim_id": "c1", "claim_display_id": "C2",
-            "ref_id": "r1", "source_display_id": "[1]",
+            "ref_id": "r1", "scope": "fulltext_complete",
+            "source_display_id": "[1]",
         }])
+        self.assertEqual(first["sources"][0]["current_text_availability"], "fulltext")
+        self.assertEqual(first["pairs"][0]["current_text_availability"], "abstract")
+        self.assertEqual(first["pairs"][0]["operational_status"], "exhausted")
         self.assertEqual([pair["claim_id"] for pair in first["pairs"]], ["c2", "c1"])
         self.assertEqual(
             [(pair["claim_display_id"], pair["source_display_id"]) for pair in first["pairs"]],
@@ -309,16 +732,58 @@ class TestHumanReportProjection(unittest.TestCase):
              "citation": {"claim_id": "c2", "marker_raw": "[missing]", "ref_id": None}},
             {"entity": "pair", "claim_id": "c2", "claim_display_id": "C1",
              "ref_id": "r2", "source_display_id": "[2]", "source_display_citation": "Second source",
-             "result_class": "unresolved", "semantic_outcome": None, "resolution": None},
+             "scope": "abstract_only", "result_class": "unresolved",
+             "semantic_outcome": None, "resolution": None},
             {"entity": "source", "ref_id": "r2", "source_display_id": "[2]",
              "source_display_citation": "Second source", "identity_status": "unverified"},
         ])
+
+    def test_claim_report_retains_each_scope_and_separates_current_text_from_used_basis(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["current_text_availability_by_ref"]["r1"] = "absent"
+        projection["verification_pair_states"].append({
+            "claim_id": "c1", "ref_id": "r1", "scope": "abstract_only",
+            "status": "uncertain", "terminal_at": "2026-01-02T00:00:00Z",
+        })
+        projection["verification_projection"].append({
+            "claim_id": "c1", "ref_id": "r1", "scope": "abstract_only",
+            "semantic_outcome": "partial", "result_class": "incomplete",
+            "crediting": False, "operational_complete": True,
+        })
+
+        result = build_human_report_projection(projection).as_dict()
+        pair_rows = [
+            pair for pair in result["pairs"]
+            if pair["claim_id"] == "c1" and pair["ref_id"] == "r1"
+        ]
+        claim = next(item for item in result["claims"] if item["claim"]["id"] == "c1")
+
+        self.assertEqual(
+            {pair["scope"]: pair["verification"]["semantic_outcome"] for pair in pair_rows},
+            {"fulltext_complete": "supports", "abstract_only": "partial"},
+        )
+        self.assertEqual(
+            {pair["scope"]: pair["operational_status"] for pair in pair_rows},
+            {"fulltext_complete": "accepted", "abstract_only": "uncertain"},
+        )
+        self.assertEqual({pair["current_text_availability"] for pair in pair_rows}, {"absent"})
+        self.assertEqual(
+            {item["scope"] for item in claim["pair_ids"] if item["ref_id"] == "r1"},
+            {"fulltext_complete", "abstract_only"},
+        )
+        self.assertNotIn("semantic_outcome", claim)
 
     def test_claimless_link_silent_marker_is_coverage_not_a_report_pair(self):
         from core.report.human.projection import build_human_report_projection
         from core.report.human.render import render_human_report
 
         projection = self._run_projection()
+        # c2 would be left with no citation at all, which is an orphan claim.
+        projection["parse_effective"]["claims"] = [
+            claim for claim in projection["parse_effective"]["claims"] if claim["id"] == "c1"
+        ]
         projection["parse_effective"]["citations"] = [
             {"claim_id": "c1", "ref_id": "r1", "ref_number": 1},
             {
@@ -382,7 +847,7 @@ class TestHumanReportProjection(unittest.TestCase):
         }
         value = build_human_report_projection(projection).as_dict()["remediation"]
         assert any(item["finding_kind"] == "terminal_cause" and item["code"] == "protocol_invalid" for item in value["guidance"])
-        attribution = next(item for item in value["guidance"] if item["code"] == "hard.claim.orphan_citation")
+        attribution = next(item for item in value["guidance"] if item["code"] == "review.claim.orphan_citation")
         assert attribution["child_run_command"] is None
         assert attribution["child_run_routes"][0]["child_start_command"].endswith("--manual-review")
         footnote = next(item for item in value["guidance"] if item["code"] == "footnote_source_review")
@@ -406,6 +871,27 @@ class TestHumanReportProjection(unittest.TestCase):
             f"{project_venv_executable()} run.py --remediate-completed "
             "{PARENT_RUN} --run {CHILD_RUN}"
         )
+
+    def test_an_uncertain_jury2_asks_to_compare_the_passages_and_a_failed_one_to_retry(self):
+        from core.report.human.projection import _remediation_projection
+
+        for resolution, assurance, expected in (
+            ("jury2_provider_uncertain", "pertinence_uncertain",
+             ("compare_passages_with_claim", "manual_check")),
+            ("jury2_technical", "pertinence_unchecked", ("retry_verification", "retry")),
+        ):
+            with self.subTest(resolution=resolution):
+                value = _remediation_projection(
+                    {"reason_codes": [f"technical.claim.{assurance}"]},
+                    [{"claim_id": "c1", "ref_id": "r1", "verification": {
+                        "resolution": resolution, "semantic_outcome": "supports"}}],
+                    {"remediation": {"interventions": [], "child_run": None}},
+                )
+                self.assertEqual(
+                    [(row["finding_kind"], row["action"], row["mechanism"])
+                     for row in value["guidance"]],
+                    [("assessment_reason", *expected), ("terminal_resolution", *expected)],
+                )
 
     def test_current_projection_never_guesses_title_from_manuscript_prose(self):
         from core.report.human.projection import build_human_report_projection
@@ -435,7 +921,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "green",
             "hard_findings": 0,
             "review_findings": 0,
@@ -467,7 +953,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "yellow",
             "hard_findings": 0,
             "review_findings": 1,
@@ -476,7 +962,57 @@ class TestHumanReportProjection(unittest.TestCase):
             "reason_codes": ["review.manuscript.low_reference_coverage"],
         })
 
-    def test_assessment_is_yellow_for_partial_unresolved_and_one_hard_claim(self):
+    def test_assessment_requires_review_for_missing_latex_input(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["parse_effective"]["coverage"] = {
+            "warning": None, "fatal": False, "missing_latex_inputs": ["intro"],
+        }
+        projection["verification_projection"][1].update({
+            "semantic_outcome": "supports",
+            "result_class": "positive",
+            "crediting": True,
+        })
+
+        result = build_human_report_projection(projection).as_dict()
+
+        self.assertIn("review.manuscript.missing_latex_input",
+                      result["overview"]["assessment"]["reason_codes"])
+
+    def test_a_possible_citation_left_out_is_listed_without_changing_the_state(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["verification_projection"][1].update({
+            "semantic_outcome": "supports",
+            "result_class": "positive",
+            "crediting": True,
+        })
+        before = build_human_report_projection(projection).as_dict()["overview"]
+        projection["parse_effective"].setdefault("_debug", {})["extract"] = {
+            "possible_citations": ["The score fell to 10²."]}
+        after = build_human_report_projection(projection).as_dict()["overview"]
+
+        self.assertNotIn("possible_citations", before)
+        self.assertEqual(after["possible_citations"], ["The score fell to 10²."])
+        self.assertEqual(after["assessment"], before["assessment"])
+
+    def test_an_unread_reference_list_is_told_without_changing_the_state(self):
+        from core.report.human.projection import build_human_report_projection
+
+        notice = {"kind": "not_linked", "count": 2, "lists": "Chapter 1"}
+        projection = self._run_projection()
+        before = build_human_report_projection(projection).as_dict()["overview"]
+        projection["parse_effective"].setdefault("_debug", {})["extract"] = {
+            "reference_list_notices": [notice]}
+        after = build_human_report_projection(projection).as_dict()["overview"]
+
+        self.assertNotIn("reference_list_notices", before)
+        self.assertEqual(after.pop("reference_list_notices"), [notice])
+        self.assertEqual(after, before)
+
+    def test_assessment_is_grey_when_half_of_the_claims_are_not_judged(self):
         from core.report.human.projection import build_human_report_projection
 
         projection = self._run_projection()
@@ -485,16 +1021,18 @@ class TestHumanReportProjection(unittest.TestCase):
             "result_class": "incomplete",
         })
 
+        projection["resolve_map"]["r2"]["reference_status_tag"] = "verified"
+
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
-            "state": "yellow",
-            "hard_findings": 1,
-            "review_findings": 1,
+        self.assertEqual(self._findings(result), {
+            "state": "grey",
+            "hard_findings": 0,
+            "review_findings": 2,
             "minor_findings": 0,
             "technical_findings": 1,
             "reason_codes": [
-                "hard.claim.orphan_citation",
+                "review.claim.orphan_citation",
                 "review.claim.partial_support",
                 "technical.claim.no_semantic_outcome",
             ],
@@ -519,7 +1057,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "green",
             "hard_findings": 0,
             "review_findings": 0,
@@ -535,29 +1073,29 @@ class TestHumanReportProjection(unittest.TestCase):
         from core.report.human.projection import build_human_report_projection
 
         result = build_human_report_projection(
-            self._support_mix_projection(partials=1)
+            self._support_mix_projection(partials=2)
         ).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "green",
             "hard_findings": 0,
             "review_findings": 0,
-            "minor_findings": 1,
+            "minor_findings": 2,
             "technical_findings": 0,
             "reason_codes": ["minor.claim.partial_support"],
         })
 
-    def test_assessment_is_yellow_when_partial_support_exceeds_ten_percent(self):
+    def test_assessment_is_yellow_when_partial_support_exceeds_a_quarter(self):
         from core.report.human.projection import build_human_report_projection
 
         result = build_human_report_projection(
-            self._support_mix_projection(partials=2)
+            self._support_mix_projection(partials=3)
         ).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "yellow",
             "hard_findings": 0,
-            "review_findings": 2,
+            "review_findings": 3,
             "minor_findings": 0,
             "technical_findings": 0,
             "reason_codes": ["review.claim.partial_support"],
@@ -573,7 +1111,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "red",
             "hard_findings": 2,
             "review_findings": 0,
@@ -603,7 +1141,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "red",
             "hard_findings": 1,
             "review_findings": 0,
@@ -615,7 +1153,10 @@ class TestHumanReportProjection(unittest.TestCase):
             ],
         })
 
-    def test_report_promotes_persisted_high_and_elevated_bibliographic_signals(self):
+    def test_report_ignores_retired_coverage_and_keeps_elevated_review_only(self):
+        # Decision 4: the retired coverage "high" level and coverage-era
+        # conclusions project nothing; a complete year-inventory absence is a
+        # review-only elevated flag that never counts as fabricated.
         from core.report.human.projection import build_human_report_projection
 
         projection = self._run_projection()
@@ -629,58 +1170,54 @@ class TestHumanReportProjection(unittest.TestCase):
             })
         projection["resolve_map"]["r1"] = {
             "status": "unverified",
-            "evidence_profile": {"resolver_coverage": {
-                "suspicion_level": "high",
-                "conclusion": "fresh_covered_same_resolver_complete_article_miss",
-                "authority": {
-                    "canonical_title": "Journal of Tests", "issns": ["1234-5678"],
+            "evidence_profile": {
+                "resolver_coverage": {
+                    "suspicion_level": "high",
+                    "conclusion": "fresh_covered_same_resolver_complete_article_miss",
+                    "authority": {
+                        "canonical_title": "Journal of Tests", "issns": ["1234-5678"],
+                    },
                 },
-                "observations": [{
-                    "resolver": "pubmed", "fresh": True, "status": "covered",
-                    "completion": "complete", "http_status": 200,
-                }],
-                "article_lookups": [{
-                    "resolver": "pubmed", "completion": "complete",
-                    "match_status": "no_compatible_article", "http_status": 200,
-                    "scope": "canonical journal/year/volume/first locator",
-                }],
-            }},
+                "bibliographic_suspicion": {
+                    "suspicion_level": "elevated",
+                    "conclusion": "unconfirmed_or_unrecognized_journal_with_completed_bibliographic_misses",
+                    "providers": ["crossref", "openalex"],
+                },
+            },
         }
         projection["resolve_map"]["r2"] = {
             "status": "unverified",
             "evidence_profile": {"bibliographic_suspicion": {
                 "suspicion_level": "elevated",
-                "conclusion": "unconfirmed_or_unrecognized_journal_with_completed_bibliographic_misses",
+                "conclusion": "complete_year_inventory_absence_with_completed_identity_misses",
                 "providers": ["crossref", "openalex"],
             }},
         }
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["sources_suspected_fabricated"], 1)
+        self.assertEqual(result["overview"]["sources_suspected_fabricated"], 0)
         self.assertEqual(
             result["overview"]["sources_elevated_bibliographic_suspicion"], 1,
         )
-        self.assertEqual(result["overview"]["assessment"], {
-            "state": "red",
-            "hard_findings": 1,
+        self.assertEqual(self._findings(result), {
+            "state": "yellow",
+            "hard_findings": 0,
             "review_findings": 1,
             "minor_findings": 0,
             "technical_findings": 0,
-            "reason_codes": [
-                "hard.source.high_fabrication_suspicion",
-                "review.source.elevated_bibliographic_suspicion",
-            ],
+            "reason_codes": ["review.source.elevated_bibliographic_suspicion"],
         })
         concerns = {
             item["reference"]["id"]: item["bibliographic_concern"]
             for item in result["sources"]
         }
-        self.assertEqual(concerns["r1"]["level"], "high_fabrication_suspicion")
-        self.assertEqual(concerns["r1"]["resolver"], "pubmed")
+        self.assertIsNone(concerns["r1"])
         self.assertEqual(
             concerns["r2"]["level"], "elevated_bibliographic_suspicion",
         )
+        self.assertEqual(concerns["r2"]["basis"], "complete_year_inventory_absence")
+        self.assertEqual(concerns["r2"]["resolver"], "crossref")
         self.assertEqual(concerns["r2"]["providers"], ["crossref", "openalex"])
 
     def test_report_distinguishes_positive_refutation_from_search_absence(self):
@@ -739,6 +1276,27 @@ class TestHumanReportProjection(unittest.TestCase):
         self.assertEqual(concern["basis"], "documented_refutation")
         self.assertEqual(concern["refutation_kind"], "absent_from_complete_issue")
         self.assertIsNone(concern["observed_work"])
+
+    def test_report_summarizes_issue_rosters_without_changing_the_run_records(self):
+        projection = self._run_projection()
+        members = [{"record_id": f"m{n}", "title": f"Work {n}"} for n in range(3)]
+        sources = [{"role": "issue", "url": "https://dblp.org/db/conf/x/x2021", "response_sha256": "aa"}]
+        attestation = {
+            "provider": "dblp_venue_edition", "status": "complete", "target_status": "present",
+            "target_member_order": 1, "members": members, "sources": sources,
+        }
+        absent = {**attestation, "provider": "other", "target_status": "absent", "target_member_order": None}
+        projection["resolve_map"]["r1"]["evidence_profile"] = {"issue_attestations": [attestation, absent]}
+        from core.report.human.projection import build_human_report_projection
+
+        report = build_human_report_projection(projection).as_dict()
+        source = next(item for item in report["sources"] if item["reference"]["id"] == "r1")
+        present, missing = source["resolve"]["evidence_profile"]["issue_attestations"]
+        self.assertNotIn("members", present)
+        self.assertEqual((present["members_count"], present["target_member"]), (3, members[1]))
+        self.assertEqual((present["status"], present["sources"]), ("complete", sources))
+        self.assertEqual((missing["members_count"], missing["target_member"]), (3, None))
+        self.assertEqual(attestation["members"], members)
 
     def test_elevated_issue_absence_keeps_incomplete_identity_provenance(self):
         from core.report.human.projection import build_human_report_projection
@@ -802,7 +1360,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         result = build_human_report_projection(projection).as_dict()
 
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "red",
             "hard_findings": 2,
             "review_findings": 0,
@@ -830,7 +1388,7 @@ class TestHumanReportProjection(unittest.TestCase):
         result = build_human_report_projection(projection).as_dict()
 
         self.assertEqual(result["overview"]["sources_retracted"], 1)
-        self.assertEqual(result["overview"]["assessment"], {
+        self.assertEqual(self._findings(result), {
             "state": "yellow",
             "hard_findings": 1,
             "review_findings": 0,
@@ -845,6 +1403,117 @@ class TestHumanReportProjection(unittest.TestCase):
                 for item in result["attention"]
                 if item["entity"] == "source"
             ],
+        )
+
+    def test_foreign_record_retraction_is_not_the_cited_source_retraction(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["parse_effective"]["citations"] = projection["parse_effective"]["citations"][:2]
+        for row in projection["verification_projection"][:2]:
+            row.update({"semantic_outcome": "supports", "result_class": "positive",
+                        "crediting": True})
+        projection["resolve_map"]["r2"].update(
+            {"status": "identifier_mismatch", "retracted": True}
+        )
+
+        result = build_human_report_projection(projection).as_dict()
+        source = next(item for item in result["sources"] if item["reference"]["id"] == "r2")
+
+        self.assertEqual(result["overview"]["sources_retracted"], 0)
+        self.assertFalse(source["cited_work_retracted"])
+        self.assertTrue(source["foreign_record_retracted"])
+        codes = result["overview"]["assessment"]["reason_codes"]
+        self.assertNotIn("hard.source.retracted", codes)
+        self.assertIn("hard.source.identifier_mismatch", codes)
+        self.assertIn("review.source.foreign_record_retracted", codes)
+        self.assertIn("r2", [item["ref_id"] for item in result["attention"]
+                             if item["entity"] == "source"])
+
+    def test_recovered_identifier_error_retraction_is_the_cited_work(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["resolve_map"]["r2"].update({
+            "status": "identifier_mismatch", "retracted": True,
+            "reference_status_tag": "verified_with_identifier_error",
+        })
+
+        result = build_human_report_projection(projection).as_dict()
+
+        self.assertEqual(result["overview"]["sources_retracted"], 1)
+        self.assertNotIn(
+            "review.source.foreign_record_retracted",
+            result["overview"]["assessment"]["reason_codes"],
+        )
+
+    def _retraction_check_projection(self, outcome, *, doi="10.1000/x"):
+        projection = self._run_projection()
+        projection["parse_effective"]["citations"] = projection["parse_effective"]["citations"][:2]
+        for row in projection["verification_projection"][:2]:
+            row.update({"semantic_outcome": "supports", "result_class": "positive",
+                        "crediting": True})
+        if doi:
+            projection["parse_effective"]["references"][0]["doi"] = doi
+        projection["resolve_map"]["r2"].update({
+            "status": "resolved", "retracted": False,
+            "retraction_checks": [{
+                "stage": "retraction_check", "outcome": outcome,
+                "detail": {"checked_via": "none", "retracted": False}, "at": "stage_09",
+            }],
+        })
+        projection["resolve_map"]["r1"].update({
+            "status": "resolved", "retracted": False,
+            "retraction_checks": [{
+                "stage": "retraction_check", "outcome": "not_retracted",
+                "detail": {"checked_via": "crossref", "retracted": False}, "at": "stage_09",
+            }],
+        })
+        projection["parse_effective"]["references"][1]["doi"] = "10.1000/y"
+        return projection
+
+    def test_unchecked_retraction_gets_review_reason_and_count(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._retraction_check_projection("unknown")
+        result = build_human_report_projection(projection).as_dict()
+        sources = {item["reference"]["id"]: item for item in result["sources"]}
+
+        self.assertEqual(result["overview"]["sources_retraction_unchecked"], 1)
+        self.assertTrue(sources["r2"]["retraction_check_missing"])
+        self.assertTrue(sources["r2"]["retraction_check_expected"])
+        self.assertFalse(sources["r1"]["retraction_check_missing"])
+        self.assertFalse(sources["r1"]["retraction_check_expected"])
+        assessment = result["overview"]["assessment"]
+        self.assertEqual(assessment["state"], "green")
+        self.assertEqual(assessment["review_findings"], 1)
+        self.assertEqual(assessment["reason_codes"], ["review.source.retraction_not_checked"])
+        self.assertEqual(
+            [item["ref_id"] for item in result["attention"] if item["entity"] == "source"],
+            ["r2"],
+        )
+
+    def test_checked_retraction_adds_no_reason_or_count(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._retraction_check_projection("not_retracted")
+        projection["resolve_map"]["r2"]["retraction_checks"][0]["outcome"] = "not_retracted"
+        result = build_human_report_projection(projection).as_dict()
+
+        self.assertEqual(result["overview"]["sources_retraction_unchecked"], 0)
+        self.assertEqual(result["overview"]["assessment"]["reason_codes"], [])
+        self.assertEqual(result["attention"], [])
+
+    def test_unchecked_retraction_without_doi_or_pmid_is_counted_but_not_a_reason(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._retraction_check_projection("unknown", doi=None)
+        result = build_human_report_projection(projection).as_dict()
+
+        self.assertEqual(result["overview"]["sources_retraction_unchecked"], 1)
+        self.assertNotIn(
+            "review.source.retraction_not_checked",
+            result["overview"]["assessment"]["reason_codes"],
         )
 
     def test_projection_rejects_citation_to_unknown_source(self):
@@ -946,7 +1615,6 @@ class TestHumanReportProjection(unittest.TestCase):
             "logical_request_id": "request-guarded",
             "candidate_cycle": 3,
             "stage": "explanation_evidence",
-            "jury1_outcome": "supports",
             "cause": "grounding/decision_or_context_invalid",
             "state_cause": "grounding_invalid",
         }])
@@ -963,20 +1631,22 @@ class TestHumanReportProjection(unittest.TestCase):
         projection["verification_raw"].update({
             "candidates": [{
                 "candidate_id": "candidate-b", "claim_id": "c1", "ref_id": "r1",
+                "scope": "fulltext_complete",
                 "origin_logical_request_id": "proposal-b", "candidate_cycle": 2,
                 "outcome": "supports", "explanation": "The source supports the claim.",
                 "outcome_fields": {"supported_part": "The central proposition."},
+                "explanation_fields": {"unsupported_content": None, "narrative_reason": "A measured qualification.", "citation_role": "finding"},
                 "evidence": ["Supporting passage."],
             }],
             "candidate_events": [{
                 "event_id": "jury2-c-yes", "candidate_id": "candidate-b",
                 "event_type": "jury2_yes", "created_at": "2026-01-01T00:00:05Z",
-                "payload": {"logical_request_id": "jury2-c"},
+                "payload": {"logical_request_id": "jury2-c", "answer": True, "passages": [{"id": "p1", "fits_claim": True, "reason": "Fits.", "provider_confidence": None}]},
             }],
             "logical_requests": [
-                {"logical_request_id": "gate-a", "claim_id": "c1", "ref_id": "r1", "stage": "support_gate", "candidate_cycle": 1},
-                {"logical_request_id": "proposal-b", "claim_id": "c1", "ref_id": "r1", "stage": "explanation_evidence", "candidate_cycle": 2},
-                {"logical_request_id": "jury2-c", "claim_id": "c1", "ref_id": "r1", "stage": "jury2", "candidate_id": "candidate-b", "candidate_cycle": 2},
+                {"logical_request_id": "gate-a", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "support_gate", "candidate_cycle": 1},
+                {"logical_request_id": "proposal-b", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "explanation_evidence", "candidate_cycle": 2, "payload": {"cited_source_mode": "full_text"}},
+                {"logical_request_id": "jury2-c", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "jury2", "candidate_id": "candidate-b", "candidate_cycle": 2},
             ],
             "dispatch_attempts": [
                 {"dispatch_attempt_id": "attempt-a", "logical_request_id": "gate-a", "provider_id": "provider-a", "model_id": "model-a"},
@@ -995,7 +1665,7 @@ class TestHumanReportProjection(unittest.TestCase):
 
         self.assertEqual(pair["verdict_provenance"], {
             "proposal": {"logical_request_id": "proposal-b", "provider_id": "provider-b", "model_id": "model-b"},
-            "jury2_reviews": [{"event_type": "jury2_yes", "logical_request_id": "jury2-c", "provider_id": "provider-c", "model_id": "model-c"}],
+            "jury2_reviews": [{"event_type": "jury2_yes", "logical_request_id": "jury2-c", "provider_id": "provider-c", "model_id": "model-c", "passages": [{"id": "p1", "fits_claim": True}]}],
             "finalizer": {
                 "status": "accepted",
                 "terminal_outcome": "supports",
@@ -1008,12 +1678,71 @@ class TestHumanReportProjection(unittest.TestCase):
             "outcome": "supports",
             "explanation": "The source supports the claim.",
             "supported_content": "The central proposition.",
+            "unsupported_content": None,
             "incompatible_proposition": None,
-            "reason": None,
-            "provider_confidence": None,
+            "narrative_reason": "A measured qualification.",
+            "citation_role": "finding",
+            "discrepancies": [],
+            "diagnostics_status": None,
+            "overclaim": False,
+            "non_decidable_reason": None,
+            "verification_basis": "full_text",
             "evidence": ["Supporting passage."],
         })
         self.assertNotIn("model-a", pair["verdict_provenance"].__repr__())
+
+    def test_nonbinding_terminal_flags_each_non_fitting_jury2_passage_without_its_reason(self):
+        from core.report.human.projection import build_human_report_projection
+
+        projection = self._run_projection()
+        projection["verification_pair_states"][0].update({
+            "terminal_outcome": "supports",
+            "terminal_cause": "jury2_rejected_nonbinding",
+            "winner_call_id": "candidate-b",
+        })
+        projection["verification_raw"].update({
+            "candidates": [{
+                "candidate_id": "candidate-b", "claim_id": "c1", "ref_id": "r1",
+                "scope": "fulltext_complete",
+                "origin_logical_request_id": "proposal-b", "candidate_cycle": 2,
+                "outcome": "supports", "explanation": "The source supports the claim.",
+                "outcome_fields": {"supported_part": "The central proposition."},
+                "explanation_fields": {"unsupported_content": None, "narrative_reason": "A measured qualification.", "citation_role": "finding"},
+                "evidence": ["Supporting passage."],
+            }],
+            "candidate_events": [{
+                "event_id": "jury2-c-no", "candidate_id": "candidate-b",
+                "event_type": "jury2_no", "created_at": "2026-01-01T00:00:05Z",
+                "payload": {"logical_request_id": "jury2-c", "answer": False, "passages": [{"id": "p1", "fits_claim": True, "reason": "Fits.", "provider_confidence": None}, {"id": "p2", "fits_claim": False, "reason": "Unrelated.", "provider_confidence": None}]},
+            }],
+            "logical_requests": [
+                {"logical_request_id": "gate-a", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "support_gate", "candidate_cycle": 1},
+                {"logical_request_id": "proposal-b", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "explanation_evidence", "candidate_cycle": 2, "payload": {"cited_source_mode": "full_text"}},
+                {"logical_request_id": "jury2-c", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "jury2", "candidate_id": "candidate-b", "candidate_cycle": 2},
+            ],
+            "dispatch_attempts": [
+                {"dispatch_attempt_id": "attempt-a", "logical_request_id": "gate-a", "provider_id": "provider-a", "model_id": "model-a"},
+                {"dispatch_attempt_id": "attempt-b", "logical_request_id": "proposal-b", "provider_id": "provider-b", "model_id": "model-b"},
+                {"dispatch_attempt_id": "attempt-c", "logical_request_id": "jury2-c", "provider_id": "provider-c", "model_id": "model-c"},
+            ],
+            "dispatch_events": [
+                {"event_id": "completed-a", "logical_request_id": "gate-a", "dispatch_attempt_id": "attempt-a", "event_type": "completed", "payload": {"technical_result": "answer_received"}},
+                {"event_id": "completed-b", "logical_request_id": "proposal-b", "dispatch_attempt_id": "attempt-b", "event_type": "completed", "payload": {"technical_result": "answer_received"}},
+                {"event_id": "completed-c", "logical_request_id": "jury2-c", "dispatch_attempt_id": "attempt-c", "event_type": "completed", "payload": {"technical_result": "answer_received"}},
+            ],
+        })
+
+        result = build_human_report_projection(projection).as_dict()
+        pair = next(item for item in result["pairs"] if item["claim_id"] == "c1")
+
+        review = pair["verdict_provenance"]["jury2_reviews"][0]
+        self.assertEqual(review["event_type"], "jury2_no")
+        self.assertEqual(
+            review["passages"],
+            [{"id": "p1", "fits_claim": True}, {"id": "p2", "fits_claim": False}],
+        )
+        self.assertNotIn("Unrelated.", repr(pair["verdict_provenance"]))
+
 
     def test_projection_links_rejected_jury2_cycle_to_its_jury1_verdict(self):
         from core.report.human.projection import build_human_report_projection
@@ -1028,12 +1757,14 @@ class TestHumanReportProjection(unittest.TestCase):
             "candidates": [
                 {
                     "candidate_id": "candidate-a", "claim_id": "c1", "ref_id": "r1",
+                    "scope": "fulltext_complete",
                     "origin_logical_request_id": "proposal-a", "candidate_cycle": 1,
                     "outcome": "partial", "explanation": "Only part was supported.",
                     "outcome_fields": {}, "evidence": ["First passage."],
                 },
                 {
                     "candidate_id": "candidate-b", "claim_id": "c1", "ref_id": "r1",
+                    "scope": "fulltext_complete",
                     "origin_logical_request_id": "proposal-b", "candidate_cycle": 2,
                     "outcome": "supports", "explanation": "The source supports the claim.",
                     "outcome_fields": {}, "evidence": ["Second passage."],
@@ -1044,21 +1775,28 @@ class TestHumanReportProjection(unittest.TestCase):
                     "event_id": "jury2-a-no", "candidate_id": "candidate-a",
                     "event_type": "jury2_no", "created_at": "2026-01-01T00:00:03Z",
                     "payload": {
-                        "logical_request_id": "jury2-a",
-                        "reason": "The selected passage did not establish the comparison.",
+                        "logical_request_id": "jury2-a", "answer": False,
+                        "passages": [
+                            {"id": "p1", "fits_claim": True, "reason": "Fits.", "provider_confidence": None},
+                            {
+                                "id": "p2", "fits_claim": False,
+                                "reason": "The selected passage did not establish the comparison.",
+                                "provider_confidence": None,
+                            },
+                        ],
                     },
                 },
                 {
                     "event_id": "jury2-b-yes", "candidate_id": "candidate-b",
                     "event_type": "jury2_yes", "created_at": "2026-01-01T00:00:06Z",
-                    "payload": {"logical_request_id": "jury2-b"},
+                    "payload": {"logical_request_id": "jury2-b", "answer": True, "passages": [{"id": "p1", "fits_claim": True, "reason": "Fits.", "provider_confidence": None}]},
                 },
             ],
             "logical_requests": [
-                {"logical_request_id": "proposal-a", "claim_id": "c1", "ref_id": "r1", "stage": "explanation_evidence", "candidate_cycle": 1},
-                {"logical_request_id": "jury2-a", "claim_id": "c1", "ref_id": "r1", "stage": "jury2", "candidate_id": "candidate-a", "candidate_cycle": 1},
-                {"logical_request_id": "proposal-b", "claim_id": "c1", "ref_id": "r1", "stage": "explanation_evidence", "candidate_cycle": 2},
-                {"logical_request_id": "jury2-b", "claim_id": "c1", "ref_id": "r1", "stage": "jury2", "candidate_id": "candidate-b", "candidate_cycle": 2},
+                {"logical_request_id": "proposal-a", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "explanation_evidence", "candidate_cycle": 1},
+                {"logical_request_id": "jury2-a", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "jury2", "candidate_id": "candidate-a", "candidate_cycle": 1},
+                {"logical_request_id": "proposal-b", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "explanation_evidence", "candidate_cycle": 2},
+                {"logical_request_id": "jury2-b", "claim_id": "c1", "ref_id": "r1", "scope": "fulltext_complete", "stage": "jury2", "candidate_id": "candidate-b", "candidate_cycle": 2},
             ],
             "dispatch_attempts": [
                 {"dispatch_attempt_id": "attempt-proposal-a", "logical_request_id": "proposal-a", "provider_id": "provider-a", "model_id": "jury1-a"},
@@ -1091,7 +1829,14 @@ class TestHumanReportProjection(unittest.TestCase):
                 "logical_request_id": "jury2-a",
                 "provider_id": "provider-b",
                 "model_id": "jury2-a",
-                "reason": "The selected passage did not establish the comparison.",
+                "reason": "p2: The selected passage did not establish the comparison.",
+                "passages": [
+                    {"id": "p1", "fits_claim": True, "reason": "Fits."},
+                    {
+                        "id": "p2", "fits_claim": False,
+                        "reason": "The selected passage did not establish the comparison.",
+                    },
+                ],
             },
         }])
 
@@ -1202,8 +1947,8 @@ class TestHumanReportProjection(unittest.TestCase):
         self.assertEqual(lineage["provenance"]["parent_journal_sha256"], "d" * 64)
         self.assertEqual(lineage["provenance"]["source_inventory_sha256"], "e" * 64)
         overview = projected["overview"]
-        self.assertIn("hard.claim.orphan_citation", overview["assessment"]["reason_codes"])
-        orphan = next(item for item in remediation["guidance"] if item["code"] == "hard.claim.orphan_citation")
+        self.assertIn("review.claim.orphan_citation", overview["assessment"]["reason_codes"])
+        orphan = next(item for item in remediation["guidance"] if item["code"] == "review.claim.orphan_citation")
         self.assertTrue(orphan["preserve_automatic_finding"])
         serialized = json.dumps(projected, sort_keys=True)
         for sentinel in ("SENTINEL_ANSWER", "/private/answer.txt"):
@@ -1268,12 +2013,23 @@ class TestHumanReportProjection(unittest.TestCase):
         self.assertEqual(manuscript["input_path"], "/private/input.pdf")
         self.assertEqual(source["resolve_map"]["r1"]["diagnostic"], "resolver saw `/private/resolve.json`")
 
+    def test_projection_keeps_manuscript_sentences_with_slash_prose(self):
+        from core.report.human.projection import build_human_report_projection
+
+        source = self._run_projection()
+        sentence = "Dosing was 5 mg /kg and the signal /noise ratio was stable and/or improved [1]."
+        source["parse_effective"]["claims"][1]["sentence"] = sentence
+        projected = build_human_report_projection(source).as_dict()
+        claim = next(item for item in projected["claims"] if item["claim"]["id"] == "c1")
+        self.assertEqual(claim["claim"]["sentence"], sentence)
+        self.assertNotIn("[local path omitted]", claim["focus_text"])
+
     def test_projection_omits_backticked_posix_paths_without_redacting_safe_text(self):
         from core.report.human.privacy import sanitize_local_paths
 
         self.assertEqual(
             sanitize_local_paths("Missing file `/private/input.pdf`"),
-            "[local path omitted]",
+            "Missing file `[local path omitted]`",
         )
         for value in (
             "https://example.test/public/path",
@@ -1418,3 +2174,14 @@ class TestHumanReportProjection(unittest.TestCase):
         ]["credentials"]
         self.assertFalse(_core_row(credentials)["present_at_start"])
         self.assertTrue(_core_row(credentials)["used"])
+
+
+def test_decision_carries_the_overclaim_name_only_when_recorded():
+    from core.report.human.projection_verdicts import _candidate_decision
+
+    state = {"winner_call_id": "w", "claim_id": "c1", "ref_id": "r1", "scope": ""}
+    for explained, expected in (({"overclaim": True}, True), ({}, False), (None, False)):
+        candidate = {"claim_id": "c1", "ref_id": "r1", "scope": "", "outcome": "partial",
+                     "explanation_fields": explained}
+        decision = _candidate_decision(state, {"w": candidate}, requests_by_id={})
+        assert (decision["outcome"], decision["overclaim"]) == ("partial", expected)
