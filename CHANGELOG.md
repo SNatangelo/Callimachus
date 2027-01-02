@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0 — Unreleased
+## 3.0.0 — 2027-01-02
 
 Callimachus 3.0 adds a Chrome extension for source capture and Guided Fetch, turns the Library into a persistent bibliographic catalogue, and introduces source corrections with selective reanalysis. Bibliographic integrity checks compare each citation with the publication it identifies, and the Jury gains a single-step first reading, a combined verdict for sentences that cite several sources, semantic diagnostics, rate-limit resilience and an optional AI summary. The desktop interface has been redesigned.
 
